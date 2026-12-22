@@ -3,7 +3,9 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using DreamAssistant.Core;
 
 namespace DreamAssistant.Desktop;
@@ -126,6 +128,7 @@ public partial class MainWindow
             Require(Descendants<TextBlock>(PageHost).All(t => !t.Text.StartsWith("最高分路线 ·", StringComparison.Ordinal)),
                 "survival_input_change_clears_stale_route");
             routineGroup = "普通任务";
+            await CheckOnboardingAsync(Require);
             Go("settings"); UpdateLayout();
             Require(onlineIcons==null && Descendants<CheckBox>(PageHost).Any(b=>b.Content?.ToString()?.StartsWith("缺图时从 4399")==true &&
                 b.IsChecked==false && !b.IsEnabled),"online_icons_opt_in_and_offline_isolation");
@@ -2228,7 +2231,9 @@ public partial class MainWindow
             var automatic=Descendants<CheckBox>(PageHost).Single(b=>b.Content?.ToString()?.StartsWith("启动时检查并下载")==true);
             automatic.IsChecked=false;automatic.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Require(!updates.Automatic,"github_auto_check_can_disable");
+            CheckUpdateDialogs(Require);
             repository.Text="";sourceSave.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Require(availableUpdate==null && ReadSkippedUpdateVersion()==null,"changing_repository_resets_update_and_skip");
             Require(updates.Repository==UpdatePreferences.BuiltIn && repository.Text=="" && !Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"检查更新")).IsEnabled,"restore_default_source_offline");
             Require(UpdatePreferences.Load(store.DirectoryPath,AppContext.BaseDirectory)==updates && (updates.Repository=="" || !File.ReadAllText(Path.Combine(store.DirectoryPath,"updates.json")).Contains(updates.Repository)), "default_source_not_in_preferences");
             ShowReleaseNotice(true,"同版本更改公告");
@@ -2259,6 +2264,207 @@ public partial class MainWindow
         }
         File.WriteAllText(Path.Combine(captureDirectory!, "ui-checks.json"), System.Text.Json.JsonSerializer.Serialize(new { total = results.Count, passed = results.Count, method = "in_process_WPF_control_events_not_OS_mouse", results }, JsonFormat.Options));
     }
+    private void CheckUpdateDialogs(Action<bool,string> require)
+    {
+        const string repo="example/Zaomeng";
+        var version=new Version(ReleaseUpdate.Current.Major+1,2,0);
+        string tag=$"https://github.com/{repo}/releases/tag/v{version}";
+        string asset=$"https://github.com/{repo}/releases/download/v{version}/Zaomeng-Windows.zip";
+        var release=new ReleaseUpdate(repo,version,
+            "本次更新\n• 新增新手引导，可在设置中随时重看。\n• 优化日常方案的编排与运行记录。\n• 改进更新提示，支持跳过本次版本。",
+            new string('A',64),24326963,new Uri(asset));
+        static Button Find(DependencyObject root,string label)=>Descendants<Button>(root).Single(b=>Equals(b.Content,label));
+        static void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        try
+        {
+            ApplyTheme("dark");
+            ClearSkippedUpdateVersion();
+            availableUpdate=release;
+            lastOpenedUpdateUrl=null;
+            bool promptValid=false;
+            WithAutoDialog(()=>ShowUpdateAvailableDialog(release,false),"暂不更新",dialog=>{
+                var mute=Descendants<CheckBox>(dialog).Single(b=>Equals(b.Content,"下次更新前不再提醒此版本"));
+                Click(Find(dialog,"前往发布页"));
+                promptValid=dialog.Title=="发现新版本" && dialog.IsVisible && lastOpenedUpdateUrl==tag &&
+                    Find(dialog,"暂不更新").IsVisible && Find(dialog,"立即更新").IsDefault && mute.IsChecked==false;
+                CaptureVisual(dialog,Path.Combine(captureDirectory!,"update-available-dark.png"));
+                mute.IsChecked=true;
+            });
+            UpdateLayout();
+            require(promptValid && File.ReadAllText(Path.Combine(store.DirectoryPath,"skipped-update-version.txt"))==version.ToString()
+                && IsUpdateMuted(version) && !IsUpdateMuted(new Version(version.Major,2,1))
+                && Find(PageHost,$"查看 v{version} 更新").IsVisible,"update_available_dialog_supports_skip_version_and_release_link");
+
+            bool reopened=false;
+            WithAutoDialog(()=>Click(Find(PageHost,$"查看 v{version} 更新")),"暂不更新",dialog=>{
+                var mute=Descendants<CheckBox>(dialog).Single(b=>Equals(b.Content,"下次更新前不再提醒此版本"));
+                reopened=mute.IsChecked==true;
+                mute.IsChecked=false;
+            });
+            require(reopened && !File.Exists(SkippedUpdatePath),"settings_can_reopen_and_unmute_update");
+
+            var longRelease=release with {Notes=string.Join("\n",Enumerable.Repeat(release.Notes,12))};
+            bool scrolls=false;
+            WithAutoDialog(()=>ShowUpdateAvailableDialog(longRelease,true),"暂不更新",dialog=>{
+                var scroll=Descendants<ScrollViewer>(dialog).Single(s=>s.Content is TextBlock t && t.Text==longRelease.Notes);
+                scrolls=scroll.ActualHeight<=220 && scroll.ScrollableHeight>0 && Find(dialog,"立即重启并安装").IsDefault;
+                Descendants<CheckBox>(dialog).Single(b=>Equals(b.Content,"下次更新前不再提醒此版本")).IsChecked=true;
+            });
+            require(scrolls && IsUpdateMuted(version),"downloaded_update_limits_long_notes_and_offers_restart");
+
+            lastOpenedUpdateUrl=null;
+            bool linksValid=false;
+            WithAutoDialog(()=>ShowUpdateFailureDialog("下载更新失败","连接 GitHub 时下载中断，请检查网络后重试。",repo,release),
+                "前往手动下载",dialog=>{
+                    var urls=Descendants<TextBox>(dialog).Where(t=>t.IsReadOnly).Select(t=>t.Text);
+                    linksValid=urls.SequenceEqual([tag,asset]) && Find(dialog,"复制链接").IsVisible &&
+                        Find(dialog,"前往手动下载").IsDefault && Find(dialog,"关闭").IsVisible;
+                    CaptureVisual(dialog,Path.Combine(captureDirectory!,"update-failed-dark.png"));
+                });
+            require(linksValid && lastOpenedUpdateUrl==tag,"update_failure_dialog_exposes_manual_download_links");
+
+            const string latest="https://github.com/example/Zaomeng/releases/latest";
+            Click(Find(PageHost,"前往发布页"));
+            bool pageValid=lastOpenedUpdateUrl==latest;
+            lastOpenedUpdateUrl=null;
+            WithAutoDialog(()=>ShowUpdateFailureDialog("检查更新失败","连接 GitHub 超时，请检查网络后重试。",repo),
+                "前往手动下载",dialog=>pageValid &= Descendants<TextBox>(dialog).Single() is {IsReadOnly:true,Text:latest});
+            require(pageValid && lastOpenedUpdateUrl==latest,"settings_and_check_failure_link_to_latest_release");
+        }
+        finally
+        {
+            lastOpenedUpdateUrl=null;
+            ApplyTheme(state.Theme);
+        }
+    }
+
+    private async Task CheckOnboardingAsync(Action<bool, string> require)
+    {
+        var original = (state.Theme, dirty, page, FooterStatus.Text, Width, Height, materialTrialActive);
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        Button Find(DependencyObject root, string label) => Descendants<Button>(root).Single(b => Equals(b.Content, label));
+        void Replay()
+        {
+            Go("settings");
+            UpdateLayout();
+            Click(Find(PageHost, "新手引导"));
+        }
+        async Task CheckStep(int number, string expectedPage, FrameworkElement target)
+        {
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Rect Bounds(FrameworkElement element) => element.TransformToVisual(OnboardingLayer).TransformBounds(new Rect(element.RenderSize));
+            // WPF rounds the border's size to physical pixels, unlike the scrim geometry.
+            static bool Aligned(Rect a, Rect b) => Math.Abs(a.Left - b.Left) <= 0.5 && Math.Abs(a.Top - b.Top) <= 0.5 &&
+                Math.Abs(a.Right - b.Right) <= 0.5 && Math.Abs(a.Bottom - b.Bottom) <= 0.5;
+            var layer = new Rect(OnboardingLayer.RenderSize);
+            var card = Bounds(OnboardingCard);
+            var expected = Bounds(target);
+            expected.Inflate(5, 5);
+            expected.Intersect(new Rect(4, 4, layer.Width - 8, layer.Height - 8));
+            var control = target == FooterActions ? SaveButton : target;
+            var center = control.TranslatePoint(new Point(control.ActualWidth / 2, control.ActualHeight / 2), this);
+            var hit = InputHitTest(center) as DependencyObject;
+            if (!OnboardingLayer.IsVisible || page != expectedPage || onboardingStep != number - 1 ||
+                OnboardingLayer.InputHitTest(new Point(10, 10)) != OnboardingScrim ||
+                !Descendants<TextBlock>(OnboardingCard).Any(t => t.Text == $"新手引导 · {number} / 6") ||
+                OnboardingScrim.Data is not CombinedGeometry { GeometryCombineMode: GeometryCombineMode.Exclude,
+                    Geometry2: RectangleGeometry { Rect: var hole } } geometry ||
+                geometry.Geometry1.Bounds != layer || hole != expected || !Aligned(Bounds(OnboardingSpotlight), hole) ||
+                Math.Abs(card.Width - 352) > 0.5 || card.Height <= 0 || !Rect.Inflate(layer, -16, -16).Contains(card) ||
+                Rect.Inflate(hole, 13, 13).IntersectsWith(card) || hit == null || (hit != control && !control.IsAncestorOf(hit)))
+                throw new InvalidDataException($"Onboarding step {number}: page={page}, layer={layer}, expected={expected}, " +
+                    $"spotlight={Bounds(OnboardingSpotlight)}, card={card}, hit={hit}");
+        }
+
+        try
+        {
+            require(WorkspaceState.Create(catalog).Theme == "dark", "default_workspace_theme_is_dark");
+            state.Theme = "dark";
+            ApplyTheme(state.Theme);
+            Go("settings");
+            UpdateLayout();
+            require(BuildLabel.VerticalAlignment == VerticalAlignment.Center && BuildLabel.ActualHeight is > 0 and < 24 &&
+                BuildLabel.Parent is Border { VerticalAlignment: VerticalAlignment.Center, ActualHeight: > 0 and < 24 },
+                "titlebar_badge_is_vertically_centered");
+            var buttons = Descendants<Button>(PageHost).Select(b => b.Content).ToList();
+            require(buttons.IndexOf("玄墨深色") >= 0 && buttons.IndexOf("玄墨深色") < buttons.IndexOf("宣纸浅色") &&
+                buttons.Contains("新手引导"), "settings_lists_dark_theme_first_and_has_onboarding_replay");
+            Descendants<ScrollViewer>(PageHost).First().ScrollToBottom();
+            Capture(Path.Combine(captureDirectory!, "settings-about-dark.png"));
+            if (firstRunOnboardingPending || HasCompletedOnboarding()) throw new InvalidDataException("Expected a fresh capture profile.");
+
+            // Simulate first run only in this isolated fixture. Update checks remain offline in capture mode.
+            firstRunOnboardingPending = true;
+            ShowUnreadNotice(this, EventArgs.Empty);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            if (releaseNotice is not { IsVisible: true } || OnboardingLayer.IsVisible)
+                throw new InvalidDataException("Onboarding must wait for the startup notice.");
+            releaseNotice.Close();
+            await CheckStep(1, "daily", AccountButton);
+            Click(Find(OnboardingCard, "跳过引导"));
+            if (OnboardingLayer.IsVisible || firstRunOnboardingPending || ShouldAutoStartOnboarding() ||
+                File.ReadAllText(OnboardingPath) != "v1") throw new InvalidDataException("First-run skip failed.");
+
+            materialTrialActive = true;
+            Replay();
+            if (OnboardingLayer.IsVisible || page != "settings") throw new InvalidDataException("Replay interrupted an active run.");
+            materialTrialActive = false;
+            FooterStatus.Text = original.Text;
+            Click(Find(PageHost, "新手引导"));
+            await CheckStep(1, "daily", AccountButton);
+            Capture(Path.Combine(captureDirectory!, "onboarding-step1-dark.png"));
+            Click(AccountButton);
+            if (page != "account") throw new InvalidDataException("Account navigation failed during onboarding.");
+            Click(Find(OnboardingCard, "下一步"));
+            UpdateLayout();
+            await CheckStep(2, "daily", Find(PageHost, "导入日常方案"));
+            Capture(Path.Combine(captureDirectory!, "onboarding-step2-dark.png"));
+            Click(Find(OnboardingCard, "下一步"));
+            await CheckStep(3, "farming", FarmingNav);
+            Width = MinWidth;
+            Height = MinHeight;
+            await CheckStep(3, "farming", FarmingNav);
+            Click(Find(OnboardingCard, "下一步"));
+            await CheckStep(4, "inventory", InventoryNav);
+            Click(Find(OnboardingCard, "上一步"));
+            await CheckStep(3, "farming", FarmingNav);
+            Click(Find(OnboardingCard, "下一步"));
+            await CheckStep(4, "inventory", InventoryNav);
+            Click(Find(OnboardingCard, "下一步"));
+            await CheckStep(5, "daily", FooterActions);
+            Width = original.Width;
+            Height = original.Height;
+            await CheckStep(5, "daily", FooterActions);
+            Click(Find(OnboardingCard, "下一步"));
+            await CheckStep(6, "daily", ThemeToggle);
+            if (state.Theme != "dark" || OnboardingScrim.Fill.ToString() != "#8C090B0E")
+                throw new InvalidDataException("Expected dark onboarding.");
+            Click(ThemeToggle);
+            await CheckStep(6, "daily", ThemeToggle);
+            if (state.Theme != "light" || OnboardingScrim.Fill.ToString() != "#5C1B1713")
+                throw new InvalidDataException("Onboarding did not switch to light.");
+            Capture(Path.Combine(captureDirectory!, "onboarding-step6-light.png"));
+            Click(Find(OnboardingCard, "开始使用"));
+            if (OnboardingLayer.IsVisible || File.ReadAllText(OnboardingPath) != "v1" || ShouldAutoStartOnboarding())
+                throw new InvalidDataException("Onboarding completion was not persisted.");
+            Replay();
+            await CheckStep(1, "daily", AccountButton);
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(this), 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            RaiseEvent(escape);
+            require(escape.Handled && !OnboardingLayer.IsVisible && !ShouldAutoStartOnboarding() && HasCompletedOnboarding(),
+                "onboarding_tour_steps_spotlight_bounds_and_persists_completion");
+        }
+        finally
+        {
+            if (OnboardingLayer.IsVisible) FinishOnboarding();
+            (state.Theme, dirty, page, FooterStatus.Text, Width, Height, materialTrialActive) = original;
+            ApplyTheme(state.Theme);
+            RenderPage();
+            UpdateLayout();
+        }
+    }
+
     private void CheckFeatureLinks(Action<bool,string> Require)
     {
         var old=(catalogQuery,catalogGroup,selectedFeature,routineGroup,routineQuery,inventoryGroup,companionGroup);

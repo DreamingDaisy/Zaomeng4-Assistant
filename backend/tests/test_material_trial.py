@@ -38,6 +38,31 @@ class MaterialTests(unittest.TestCase):
                 self.assertEqual(t.begin(r,send)['status'],'entered');self.assertEqual(t.settle(r['runId'],send)['status'],'confirmed')
                 self.assertEqual([x[0] for x in calls],[m.CREATE]+[m.BOSS]*m.MAP_RULES[mid]['bossNotices']+[m.FINISH,m.SETTLE])
                 self.assertEqual(calls[-1][1]['completed'],0 if non_clear else 16777217)
+    def test_mainline_room_requires_ordinary_parent_and_matching_mode(self):
+        rooms={rule['previousMap']:mid for mid,rule in m.MAP_RULES.items() if rule.get('mainlineRoom')}
+        self.assertEqual(len(rooms),22)
+        self.assertEqual([rooms[i] for i in (48,60,62,64)],[1026,1044,1047,1049])
+        for root,room in rooms.items():
+            for mode in (True,False):
+                t=m.MaterialTrial()
+                def send(route,body):
+                    if route!=m.CREATE:return {'code':200}
+                    value=entry();value['drops']['id']=body['mid'];return value
+                def play(mid,**kwargs):
+                    r=dict(request(),mapId=mid,doNotClear=mode)|kwargs
+                    self.assertEqual(t.begin(r,send)['status'],'entered')
+                    self.assertEqual(t.settle(r['runId'],send)['status'],'confirmed')
+                with self.assertRaises(ValueError):play(room)
+                for _ in range(2):
+                    play(root)
+                    with self.assertRaises(ValueError):play(room,doNotClear=not mode)
+                    play(room)
+                    with self.assertRaises(ValueError):play(room)
+                for key,entrance in m.SPECIAL_ENTRANCES.items():
+                    if entrance['phases'][0]==root and entrance['kind'] in ('materials','secondArt'):
+                        play(root,entranceId=key)
+                        with self.assertRaises(ValueError):play(room)
+
     def test_all_nightmare_phases_clear_modes_and_resource_check(self):
         import time
         for mid in [k for k,v in m.MAP_RULES.items() if v.get('name','').startswith('噩梦') and v.get('staminaCost',0)>0 and not v.get('continuation')]:

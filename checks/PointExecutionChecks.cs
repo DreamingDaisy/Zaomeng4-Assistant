@@ -46,7 +46,7 @@ internal static class PointExecutionChecks
                 var backend=new Backend { Wallet=150,Exhausted=true };
                 var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[task,main] });
                 Require(result.Status=="partial" && result.Tasks[0].Confirmed==1 && result.PointsSpent==100);
-                Require(backend.Begins.Count==(policy=="skip"?2:1));
+                Require(backend.Begins.Count==(policy=="skip"?3:1));
             }
         });
         Test("points_each_task_has_its_own_budget_and_queue_reports_sum",async()=>

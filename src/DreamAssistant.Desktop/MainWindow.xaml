@@ -45,8 +45,10 @@
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <ContentControl Template="{StaticResource BrandSeal}" Focusable="False"/>
             <TextBlock Text="造梦行囊" FontWeight="SemiBold" FontSize="15" Margin="9,0,10,0" VerticalAlignment="Center"/>
-            <Border Background="{DynamicResource TintBrush}" BorderBrush="{DynamicResource TintBorderBrush}" BorderThickness="1" CornerRadius="9" Padding="7,1">
-              <TextBlock x:Name="BuildLabel" Text="任务管理" Foreground="{DynamicResource AccentBrush}" FontSize="10"/>
+            <Border Background="{DynamicResource TintBrush}" BorderBrush="{DynamicResource TintBorderBrush}" BorderThickness="1"
+                    VerticalAlignment="Center" CornerRadius="6" Padding="8,2">
+              <TextBlock x:Name="BuildLabel" Text="任务管理" Foreground="{DynamicResource AccentBrush}"
+                         VerticalAlignment="Center" FontSize="11" FontWeight="Medium"/>
             </Border>
           </StackPanel>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -128,9 +130,9 @@
       </Grid>
       <Border Grid.Row="2" Background="{DynamicResource TitleBarBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
         <DockPanel Margin="16,0,10,0">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+          <StackPanel x:Name="FooterActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
             <Button Content="检查方案" Style="{StaticResource Compact}" Margin="0,0,7,0" Click="CheckPlan"/>
-            <Button x:Name="SaveButton" Content="保存方案" Style="{StaticResource PrimaryButton}" local:UiProps.KeycapText="Ctrl+S"
+            <Button x:Name="SaveButton" Content="保存配置" Style="{StaticResource PrimaryButton}" local:UiProps.KeycapText="Ctrl+S"
                     Height="28" Padding="11,0" FontSize="12" Margin="0,0,7,0" Click="SaveClicked"/>
             <Button x:Name="StartPlanButton" Content="开始方案" Style="{StaticResource Compact}" Click="StartPlanClicked"
                     IsEnabled="False" ToolTipService.ShowOnDisabled="True" local:UiProps.IconData="M4 2 L14 8 4 14 Z"/>
@@ -146,6 +148,27 @@
           </DockPanel>
         </DockPanel>
       </Border>
+      <Grid x:Name="OnboardingLayer" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="100" ClipToBounds="True">
+        <Path x:Name="OnboardingScrim" Stretch="None"/>
+        <Border x:Name="OnboardingSpotlight" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top"
+                CornerRadius="8" BorderThickness="1.5" BorderBrush="{DynamicResource AccentBrush}">
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.35"
+                              Color="{Binding BorderBrush.Color, ElementName=OnboardingSpotlight}"/>
+          </Border.Effect>
+        </Border>
+        <!-- Keep the text out of the shadow bitmap at fractional display scales. -->
+        <Border HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="10" IsHitTestVisible="False"
+                Background="{DynamicResource CardBrush}" RenderTransform="{Binding RenderTransform, ElementName=OnboardingCard}"
+                Width="{Binding ActualWidth, ElementName=OnboardingCard}" Height="{Binding ActualHeight, ElementName=OnboardingCard}">
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.35"/>
+          </Border.Effect>
+        </Border>
+        <Border x:Name="OnboardingCard" HorizontalAlignment="Left" VerticalAlignment="Top" Width="352"
+                CornerRadius="10" BorderThickness="1" Padding="18,16"
+                Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource TintBorderBrush}"/>
+      </Grid>
     </Grid>
   </Border>
 </Window>

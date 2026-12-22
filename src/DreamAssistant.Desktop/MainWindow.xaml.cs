@@ -53,6 +53,8 @@ public partial class MainWindow : Window
             throw new InvalidDataException("布局检查需要独立的空白 --data-dir，不能使用已有工作区。");
         store = new(dataDirectory ?? Path.Combine(AppContext.BaseDirectory, "UserData"), catalog);
         workspaceLease = store.AcquireLease();
+        bool existingWorkspace = File.Exists(store.FilePath) || File.Exists(store.BackupPath);
+        firstRunOnboardingPending = !readOnlyUseBuild && captureDirectory is null && !existingWorkspace && !HasCompletedOnboarding();
         state = store.Load();
         InitializeComponent();
         if (readOnlyUseBuild)
@@ -412,7 +414,7 @@ public partial class MainWindow : Window
         if(!readOnlyUseBuild)stack.Children.Add(BuildUpdateSettings());
         var appearance = new StackPanel(); appearance.Children.Add(Text("外观", 15, true));
         var themes = new WrapPanel { Margin = new(0, 14, 0, 0) };
-        foreach (var (theme, label) in new[] { ("light", "宣纸浅色"), ("dark", "玄墨深色") })
+        foreach (var (theme, label) in new[] { ("dark", "玄墨深色"), ("light", "宣纸浅色") })
         {
             var option = Button(label, () => ChangeTheme(theme));
             option.Tag = ThemePalette.Preview(theme);
@@ -455,7 +457,6 @@ public partial class MainWindow : Window
                 FooterStatus.Text = "剪贴板暂不可用，请稍后重试";
             }
         });
-        copy.Style = Resource<Style>("GhostButton");
         copy.Margin = new(8, 0, 0, 0);
         var pathRow = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
         Add(pathRow, path, 0);
@@ -465,13 +466,20 @@ public partial class MainWindow : Window
         var migration = new Expander { Header = "旧版 日常迁移", FontSize = 14, Padding = new(4, 6, 4, 0), Content = BuildLegacyMigrationPane(readOnlyUseBuild ? SaveLegacyLocalPlan : null) };
         var migrationCard = Card(migration, new(14, 10, 14, 10)); migrationCard.Margin = new Thickness(0, 0, 0, 16); stack.Children.Add(migrationCard);
         var about = new StackPanel();
-        var heading = new StackPanel { Orientation = Orientation.Horizontal };
-        heading.Children.Add(Text("关于造梦行囊", 15, true));
+        var heading = new DockPanel { LastChildFill = false };
+        var replay = Button("新手引导", () => StartOnboardingTour(autoTriggered: false));
+        replay.Margin = new(0);
+        DockPanel.SetDock(replay, Dock.Right);
+        heading.Children.Add(replay);
+        var title = Text("关于造梦行囊", 15, true);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        heading.Children.Add(title);
         var edition = Pill(Text(readOnlyUseBuild ? "物资只读版" : "任务管理", 11, true, "AccentBrush"));
+        edition.VerticalAlignment = VerticalAlignment.Center;
         edition.Margin = new(10, 0, 0, 0);
         heading.Children.Add(edition);
         about.Children.Add(heading);
-        var scope = HelpText("面向《造梦西游4》的桌面行囊与本地推衍工作台，支持背包清点、打造与商城预算、生存推衍及方案管理。");
+        var scope = HelpText("免费开源的《造梦西游4》桌面助手（GPL-3.0 协议），涵盖日常方案编排、副本刷取、背包与装备整理、打造与商城预算、宠物坐骑筛选及九转炼丹推衍。");
         scope.Margin = new(0, 12, 0, 0);
         about.Children.Add(scope);
         stack.Children.Add(Card(about));
@@ -492,6 +500,8 @@ public partial class MainWindow : Window
     private void ApplyTheme(string theme)
     {
         ThemePalette.Apply(theme);
+        OnboardingScrim.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(
+            theme == "dark" ? "#8C090B0E" : "#5C1B1713"));
         RefreshItemColors(theme);
         ThemeToggle.ToolTip = theme == "dark" ? "切换至宣纸浅色" : "切换至玄墨深色";
         UiProps.SetIconData(ThemeToggle, theme == "dark"

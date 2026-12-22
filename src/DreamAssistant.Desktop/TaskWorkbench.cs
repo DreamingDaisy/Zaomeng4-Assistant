@@ -166,6 +166,8 @@ public partial class MainWindow
             if(map.ContinuationMaps is null) return "材料专刷会完成材料关卡，随后结算。";
             return "第二心法武器："+map.Name+"。刷取顺序："+map.RouteLabel+"。完成两段计 1 轮，奖励合并记录。请先在游戏中解锁所选关卡。";
         }
+        if(map is { ExecutionCategory:"standard", MapId:>=1 and <=65, RouteLabel:{} route })
+            return $"主线路线：{route}。两段均结算后计 1 轮，掉落合并记录。";
         if(map?.QuotaPeriod=="weekly") return "镜域关卡共用每周 10 次。";
         if(map?.MapId is >=9001 and <=9018) return "神域每轮消耗 120 体力。"+(map.ContinuationMaps is null?"":"完成所选关卡和后续关卡计 1 轮。");
         if(map?.QuotaLimit>0) return $"本组关卡共用每日 {map.QuotaLimit} 次。"+(map.OwnQuotaLimit>0?$"目标关卡另有每日 {map.OwnQuotaLimit} 次限制。":"");

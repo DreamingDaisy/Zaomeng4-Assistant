@@ -30,7 +30,7 @@ class GuardianAncientForestTests(unittest.TestCase):
     def test_twenty_source_paths_both_modes_and_repetition(self):
         self.assertEqual({k:m.SPECIAL_ENTRANCES[k]['phases'] for k in PATHS},PATHS)
         self.assertEqual({mid:m.MAP_RULES[mid]['bossNotices'] for mid in NOTICES},NOTICES)
-        self.assertEqual(len(m.SUPPORTED_MAPS),296);self.assertEqual(len(m.SPECIAL_ENTRANCES),92)
+        self.assertEqual(len(m.SUPPORTED_MAPS),318);self.assertEqual(len(m.SPECIAL_ENTRANCES),92)
         for control,path in PATHS.items():
             for nonclear in (True,False):
                 calls=[];trial=m.MaterialTrial();send=sender(calls);expected=[]

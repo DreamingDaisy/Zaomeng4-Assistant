@@ -25,7 +25,7 @@ class ActivityTests(unittest.TestCase):
     def test_all_25_source_bindings_all_alternatives_and_both_modes(self):
         entries=[e for e in m.SPECIAL_ENTRANCES.values() if e['kind']=='activity']
         self.assertEqual(len(entries),25)
-        self.assertEqual(len(m.SUPPORTED_MAPS-{0}),295)
+        self.assertEqual(len(m.SUPPORTED_MAPS-{0}),317)
         expected={369433508:[2090],370598923:[2089],371119356:[2033,2057],369540338:[2083,2084],371179537:[2035],371299709:[1014],369433509:[2121]}
         for c,ids in expected.items():self.assertEqual(m.SPECIAL_ENTRANCES[c]['phases'],ids)
         for e in entries:

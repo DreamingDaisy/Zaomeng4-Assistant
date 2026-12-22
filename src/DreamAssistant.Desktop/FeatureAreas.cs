@@ -251,6 +251,7 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(target, "目标品种");
         panel.Children.Add(Field("目标品种", target));
         var source = Text("", 12, false, "MutedBrush");
+        source.Margin = new(0, 0, 0, mounts ? 12 : 6);
         panel.Children.Add(source);
         void ShowSource()
         {
@@ -263,7 +264,12 @@ public partial class MainWindow
         }
         target.SelectionChanged += (_,_) => ShowSource();
         ShowSource();
-        if (!mounts) panel.Children.Add(Text("仅宝宝开启时，背包中无法确定身份的宠物会列为待核。", 12, false, "MutedBrush"));
+        if (!mounts)
+        {
+            var babyHint = Text("仅宝宝开启时，背包中无法确定身份的宠物会列为待核。", 12, false, "MutedBrush");
+            babyHint.Margin = new(0, 0, 0, 12);
+            panel.Children.Add(babyHint);
+        }
         var attempts = NumberInput("尝试次数", saved?.Attempts);
         var health = NumberInput("最低生命资质", saved?.Health);
         var attack = NumberInput("最低攻击资质", saved?.Attack);

@@ -34,6 +34,13 @@ MAP_RULES.update({row['mapId']:row for row in json.loads(Path(__file__).with_nam
 SPECIAL_ENTRANCES.update({row['controlId']:row for row in json.loads(Path(__file__).with_name('guardian-ancient-forest-entrances.json').read_text(encoding='utf-8'))})
 MAP_RULES.update({row['mapId']:row for row in json.loads(Path(__file__).with_name('activity-execution-maps.json').read_text(encoding='utf-8'))})
 SPECIAL_ENTRANCES.update({row['controlId']:row for row in json.loads(Path(__file__).with_name('activity-execution-entrances.json').read_text(encoding='utf-8'))})
+# Only ordinary mainline stages can continue into these rooms. Material
+# selectors and second-art routes have independent entrance IDs.
+for _room in json.loads(Path(__file__).with_name('mainline-continuations.json').read_text(encoding='utf-8')):
+    _root = MAP_RULES[_room['previousMap']]
+    if _room['mapId'] in MAP_RULES or not 1 <= _root['mapId'] <= 65:
+        raise ValueError('invalid mainline continuation')
+    MAP_RULES[_room['mapId']] = dict(_room, controlId=_root['controlId'], continuation=True, mainlineRoom=True)
 SUPPORTED_MAPS = set(MAP_RULES)
 SPECIAL_REWARD = 'scene.copyHandler.getSpecialDrop'
 BOSS = 'scene.copyHandler.bossDead'
@@ -311,6 +318,8 @@ class MaterialTrial:
         if target.get('requiresPrevious') and (self.map_id!=target['requiresPrevious'] or self.status!='confirmed'):
             raise ValueError('preparation not confirmed')
         if target.get('continuation'):
+            if target.get('mainlineRoom') and self.entrance_id is not None:
+                raise ValueError('ordinary mainline entry required')
             previous=target.get('previousMap')
             if previous is None:
                 chain=next(row['phases'] for row in self.rules.values() if row.get('controlId')==target['controlId'] and not row.get('continuation'))

@@ -404,7 +404,7 @@ Check("quick_mainline_partial_range_scoped_to_save_and_profile",()=>
     Assert(QuickCompletion.Unconfirmed(source,options,[run with {Tasks=steps.Reverse().ToArray()}])==null,"invalid order");
     string preview=QuickStage.Preview(options);
     Assert(preview.Split(Environment.NewLine).Length==65 && preview.Contains("伏藏龙-BOSS #1049") &&
-        preview.Contains("魔将百臂-BOSS #1050") && preview.Contains("金蟾宝宫-BOSS #1051"),"linked references");
+        preview.Contains("未进入 魔将百臂-BOSS #1050") && preview.Contains("金蟾宝宫-BOSS #1051"),"linked references");
 });
 Check("quick_mainline_boss_and_rewards_are_root_specific",()=>
 {

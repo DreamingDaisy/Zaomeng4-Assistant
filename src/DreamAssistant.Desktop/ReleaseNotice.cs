@@ -12,6 +12,16 @@ public partial class MainWindow
     private sealed record PastReleaseNotice(string Version, string Date, string Title, string Body);
 
     private const string LocalNews = """
+        感谢社区玩家在 Issue #1 反馈的问题！本次 v0.76.4 主要更新：
+
+        · 普通主线补齐 Boss 房：西牛贺洲、幽冥血海、六欲魔天共 21 个分房关卡现会自动续刷普通 Boss 房，血河池补齐二阶段，已有方案无需重建。
+        · 新增首次打开新手引导：6 步交互式引导带你快速上手，随时可在「设置」重看。
+        · 优化在线更新与界面：默认采用「玄墨深色」主题，更新支持先询问/跳过当前版本，失败时提供手动下载链接，并修正顶栏徽章对齐等细节。
+
+        注：具体制作书掉落仍以游戏实际掉率为准，实机刷图如遇异常欢迎在 Issue 反馈。
+        """;
+
+    private const string TemplateNews = """
         本次更新重点优化了「执行方案」的模板导入体验，并升级为可回看历史版本的累计式公告：
 
         · 新增「导入日常方案」：一键新建包含 9 项非战斗任务的轻量方案（自动学艺、群组签到、周末双倍、联盟贡献、神秘商店、4399 冒险领骰子、造梦寻宝、每日点赞、活跃宝箱），适合只想快速收菜、不刷战斗副本的玩家。
@@ -22,6 +32,11 @@ public partial class MainWindow
 
     private static readonly PastReleaseNotice[] PreviousNotices =
     [
+        new(
+            "0.76.3",
+            "2026-12-16",
+            "执行方案模板与历史公告",
+            TemplateNews),
         new(
             "0.76.2",
             "2026-12-16",
@@ -45,6 +60,19 @@ public partial class MainWindow
         ContentRendered-=ShowUnreadNotice;
         if(!IsVisible)return;
         ShowReleaseNotice(true);
+        if (firstRunOnboardingPending)
+        {
+            if (releaseNotice is { } notice)
+            {
+                notice.Closed += AfterNotice;
+                void AfterNotice(object? sender, EventArgs e)
+                {
+                    notice.Closed -= AfterNotice;
+                    QueueFirstRunOnboarding();
+                }
+            }
+            else QueueFirstRunOnboarding();
+        }
         _=CheckReleaseAsync(false);
     }
 

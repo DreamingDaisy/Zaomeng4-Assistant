@@ -51,6 +51,16 @@ public sealed record ReleaseUpdate(string Repository,Version Version,string Note
 {
     public const string AssetName="Zaomeng-Windows.zip";
     public const long MaxSize=128L*1024*1024;
+    public static Uri ReleasePageUri(string repository,Version? version=null)
+    {
+        string repo=UpdatePreferences.Normalize(repository);
+        if(repo=="")throw new InvalidDataException("请先设置 GitHub 更新仓库。");
+        string page=version==null?"latest":$"tag/v{version}";
+        return new Uri($"https://github.com/{repo}/releases/{page}");
+    }
+
+    public static Uri DirectDownloadUri(ReleaseUpdate update)=>update.Asset;
+
     public static Version Current
     {
         get

@@ -107,7 +107,7 @@ public partial class MainWindow
         if(range)
         {
             System.Windows.Automation.AutomationProperties.SetName(routePreview,"主线执行顺序");
-            dialog.Body.Children.Add(Field("主线执行顺序 · 关联区域仅供核对，不另行进入",routePreview));
+            dialog.Body.Children.Add(Field("主线执行顺序 · 标有箭头的两段合计 1 轮",routePreview));
             if(source!=null)
             {
                 try

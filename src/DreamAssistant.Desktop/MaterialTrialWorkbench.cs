@@ -215,7 +215,7 @@ public partial class MainWindow
 
     private void AddRewards(StackPanel body, string title, IEnumerable<string> rewards, string empty)
     {
-        var section = new WrapPanel { Margin = new(0, 6, 0, 0) };
+        var section = new WrapPanel { Margin = new(0, 8, 0, 0) };
         var label = Text(title, 13, true);
         label.Margin = new(0, 0, 14, 6);
         label.VerticalAlignment = VerticalAlignment.Center;
@@ -268,7 +268,12 @@ public partial class MainWindow
             AddHistoryHeader(stack, run.Name, status, run.StartedAt, skipped
                 ? $"已检查 {run.Tasks.Count} 项，未开始操作"
                 : $"共 {run.Tasks.Count} 项 · 尝试 {run.Attempts} {unit} · 确认成功 {run.Confirmed} {unit}");
-            if(run.EndedAt!=null)stack.Children.Add(MonoText(QuickCompletion.Duration(run),12));
+            if (run.EndedAt != null)
+            {
+                var duration = MonoText(QuickCompletion.Duration(run), 12);
+                duration.Margin = new(0, 0, 0, 6);
+                stack.Children.Add(duration);
+            }
             if(run.PointsSpent>0 || run.UnknownPointCharges>0)stack.Children.Add(MonoText($"已确认点券支出：{run.PointsSpent:N0}"+(run.UnknownPointCharges>0?$"；另有 {run.UnknownPointCharges} 次扣费未确认":""),12,false,run.UnknownPointCharges>0?"WarningBrush":"TextBrush"));
             foreach (var task in run.Tasks.Where(t=>run.Tasks.Count>1 || t.Name!=run.Name || t.Status!="completed" || t.Confirmed<t.Planned))
                 stack.Children.Add(MonoText(ExecutionPresentation.TaskLine(task),12));
@@ -286,7 +291,7 @@ public partial class MainWindow
                 {
                     steps.Children.Add(HistoryDetail(ExecutionPresentation.StepLine(step)));
                 }
-                stack.Children.Add(new Expander { Header=task.Name+" · 查看执行步骤",Content=steps,Margin=new Thickness(0,10,0,0) });
+                stack.Children.Add(new Expander { Header=task.Name+" · 查看执行步骤",Content=steps,Margin=new Thickness(0,8,0,0) });
             }
             var detail = new StackPanel();
             foreach (var round in roundDetails)

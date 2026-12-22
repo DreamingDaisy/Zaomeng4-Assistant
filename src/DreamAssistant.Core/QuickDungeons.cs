@@ -17,7 +17,8 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
         return text.Length==0 || $"{Map.MapId} {Label} {Details?.Boss} {Details?.Reward}"
             .Contains(text,StringComparison.OrdinalIgnoreCase);
     }
-    public string Description=>Details is {} p ? $"BOSS  {p.Boss}\n副本奖励  {p.Reward}" :
+    public string Description=>Details is {} p ? $"BOSS  {p.Boss}\n副本奖励  {p.Reward}"+
+        (Map.RouteLabel is {} route ? $"\n本轮路线  {route}" : "") :
         "当前关卡未收录 BOSS 和奖励配置。";
 
     public static QuickStage[] Options(Catalog catalog)
@@ -68,8 +69,16 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
         using var data=typeof(QuickStage).Assembly.GetManifestResourceStream("DreamAssistant.Core.Data.mainline-links.json")!;
         return System.Text.Json.JsonSerializer.Deserialize<Dictionary<int,string>>(data)!;
     });
+    private string RoutePreview()
+    {
+        string label=Map.RouteLabel is {} route ? $"  ·  本轮路线 {route}" : "";
+        if (!Links.Value.TryGetValue(Map.MapId,out var areas)) return label;
+        if (Map.ContinuationMaps is not [var room]) return label+"  ·  仅供参考 "+areas;
+        var others=areas.Split('、').Where(a=>!a.EndsWith($" #{room}",StringComparison.Ordinal)).ToArray();
+        return others.Length==0 ? label : label+"  ·  未进入 "+string.Join("、",others);
+    }
     public static string Preview(IEnumerable<QuickStage> stages)=>string.Join(Environment.NewLine,stages.Select(s=>
-        $"{s.Map.MapId:00}  {s.Map.Name}"+(s.Details is {} p ? $"  ·  BOSS {p.Boss}  ·  副本奖励 {p.Reward}" : "")+(Links.Value.TryGetValue(s.Map.MapId,out var areas) ? $"  ·  关联 {areas}" : "")));
+        $"{s.Map.MapId:00}  {s.Map.Name}"+(s.Details is {} p ? $"  ·  BOSS {p.Boss}  ·  副本奖励 {p.Reward}" : "")+s.RoutePreview()));
 
     public static RoutinePlan ClearRange(Catalog catalog, int first, int last,int delayMs=1000)
     {

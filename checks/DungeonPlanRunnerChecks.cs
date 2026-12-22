@@ -157,11 +157,11 @@ internal static class DungeonPlanRunnerChecks
             backend=new Backend { FailMap=1045 };result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[MythicTask(372446803,2),MythicTask(372446793)] });
             Require(result.Status=="uncertain" && result.Confirmed==0 && result.Drops.Single().Quantity==3 && backend.Begins.SequenceEqual(new[]{60,1045}));
         });
-        Test("special_does_not_change_normal_main_routes_and_blocks_points",async()=>
+        Test("material_only_skips_ordinary_boss_and_blocks_points",async()=>
         {
             var backend=new Backend();var task=TaskAt(45);Require(DungeonExecutionCatalog.Find(task)!.SpecialEntranceId==0);
             var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[task,MythicTask(372446793)] });
-            Require(result.Confirmed==2 && backend.Begins.SequenceEqual(new[]{45,45}));
+            Require(result.Confirmed==2 && backend.Begins.SequenceEqual(new[]{45,1022,45}));
             task=MythicTask(372446796);task.Settings.AllowPointCurrency=true;Require(DungeonExecutionCatalog.Blocker(task) is not null);
             task.Settings.AllowPointCurrency=false;task.Settings.RepeatMode="available";Require(DungeonExecutionCatalog.Blocker(task) is not null);
         });
@@ -270,7 +270,7 @@ internal static class DungeonPlanRunnerChecks
         {
             var backend=new Backend();var first=TaskAt(2068,2);var second=TaskAt(2116,2);
             var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[first,second,TaskAt(60)] });
-            Require(result.Status=="partial" && result.Confirmed==4 && backend.ThemeRemaining==0 && backend.Begins.SequenceEqual(new[]{2068,2068,2116,60}));
+            Require(result.Status=="partial" && result.Confirmed==4 && backend.ThemeRemaining==0 && backend.Begins.SequenceEqual(new[]{2068,2068,2116,60,1044}));
             Require(result.Tasks[1].Status=="insufficient");
         });
         Test("theme_available_mode_stops_at_pool_exhaustion_and_keeps_next_main",async()=>
@@ -297,7 +297,7 @@ internal static class DungeonPlanRunnerChecks
         {
             var backend=new Backend { Stamina=60 };var first=TaskAt(513,3);
             var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[first,TaskAt(60)] });
-            Require(result.Status=="partial" && result.Attempts==2 && result.Confirmed==2 && result.Tasks[0].Status=="insufficient" && backend.Begins.SequenceEqual(new[]{513,10390,60}));
+            Require(result.Status=="partial" && result.Attempts==2 && result.Confirmed==2 && result.Tasks[0].Status=="insufficient" && backend.Begins.SequenceEqual(new[]{513,10390,60,1044}));
         });
         Test("nightmare_fixed_shortage_stop_never_attempts_next_task",async()=>
         {
@@ -372,6 +372,34 @@ internal static class DungeonPlanRunnerChecks
             Require(DungeonRoundPermit.Check(map,settings,Snapshot(now),now).Allowed);
             await System.Threading.Tasks.Task.CompletedTask;
         });
+        Test("ordinary_mainline_rooms_repeat_in_both_modes_without_sibling_branches",async()=>
+        {
+            var rooms = new Dictionary<int,int> {
+                [40]=1020,[43]=1021,[45]=1022,[47]=1025,[48]=1026,[49]=1028,[50]=1029,[51]=1030,
+                [52]=1033,[53]=1034,[54]=1035,[55]=1037,[56]=1038,[57]=1040,[58]=1042,[59]=1043,
+                [60]=1044,[61]=1046,[62]=1047,[63]=1048,[64]=1049,[65]=1051 };
+            foreach(var stage in QuickStage.Mainline(catalog))
+            {
+                int root=stage.Map.MapId;
+                if(!rooms.TryGetValue(root,out int room)) { Require(stage.Map.ContinuationMaps==null);continue; }
+                Require(stage.Description.Contains("#"+room) && QuickStage.Preview([stage]).Contains("#"+room));
+                foreach(bool clear in new[]{true,false})
+                {
+                    var b=new Backend();
+                    var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay).RunAsync(new(){Tasks=[stage.TaskFor(2,clear,1,0)]});
+                    Require(b.Begins.SequenceEqual(new[]{root,room,root,room}) && b.Settles.SequenceEqual(b.Begins));
+                    Require(b.ClearModes.All(n=>n!=clear) && b.SpecialEntrances.All(i=>i==0));
+                    Require(result.Status=="completed" && result.Confirmed==2 && result.Attempts==2 && result.Drops.Single().Quantity==12);
+                }
+            }
+        });
+        Test("blood_pool_unconfirmed_second_phase_preserves_first_drops_and_stops",async()=>
+        {
+            var b=new Backend{FailMap=1047};
+            var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay).RunAsync(new(){Tasks=[TaskAt(62,2),TaskAt(63)]});
+            Require(result.Status=="uncertain" && result.Confirmed==0 && result.Drops.Single().Quantity==3);
+            Require(b.Begins.SequenceEqual(new[]{62,1047}) && b.Begins.SequenceEqual(b.Settles));
+        });
         Test("queue_runs_maps_in_order_counts_exact_rounds_and_accumulates",async()=>
         {
             var backend=new Backend();var rounds=new List<MaterialRunRecord>();var states=new List<DungeonExecutionRecord>();
@@ -379,22 +407,22 @@ internal static class DungeonPlanRunnerChecks
             var runner=new DungeonPlanRunner(backend,rounds.Add,states.Add,Delay);
             var result=await runner.RunAsync(plan);
             Require(result.Status=="completed" && result.Confirmed==6 && result.Attempts==6);
-            Require(backend.Begins.SequenceEqual(new[]{59,59,60,61,61,62}) && backend.Settles.SequenceEqual(backend.Begins));
-            Require(result.Drops.Single().Quantity==18 && result.Tasks.All(t=>t.Status=="completed") && result.UnknownDropRounds==0);
-            Require(rounds.Where(r=>r.Confirmed).All(r=>r.BatchId==result.BatchId) && rounds.Select(r=>r.RunId).Distinct().Count()==6);
+            Require(backend.Begins.SequenceEqual(new[]{59,1043,59,1043,60,1044,61,1046,61,1046,62,1047}) && backend.Settles.SequenceEqual(backend.Begins));
+            Require(result.Drops.Single().Quantity==36 && result.Tasks.All(t=>t.Status=="completed") && result.UnknownDropRounds==0);
+            Require(rounds.Where(r=>r.Confirmed).All(r=>r.BatchId==result.BatchId) && rounds.Select(r=>r.RunId).Distinct().Count()==12);
         });
         Test("queue_preserves_clear_option_in_backend_and_persisted_round",async()=>
         {
             var backend=new Backend();var records=new List<MaterialRunRecord>();var task=TaskAt(60);task.Settings.DoNotClear=false;
             await new DungeonPlanRunner(backend,records.Add,_=>{},Delay).RunAsync(new() { Tasks=[task] });
-            Require(backend.ClearModes.SequenceEqual(new[]{false}) && !records.Last().DoNotClear);
+            Require(backend.ClearModes.SequenceEqual(new[]{false,false}) && !records.Last().DoNotClear);
         });
         Test("queue_stop_during_entry_settles_current_round_once",async()=>
         {
             var backend=new Backend();DungeonPlanRunner? runner=null;
             backend.OnBegin=()=>runner!.RequestStop();runner=new(backend,_=>{},_=>{},Delay);
             var result=await runner.RunAsync(new() { Tasks=[TaskAt(60,4),TaskAt(59)] });
-            Require(result.Status=="stopped" && result.Confirmed==1 && backend.Begins.Count==1 && backend.Settles.Count==1);
+            Require(result.Status=="stopped" && result.Confirmed==1 && backend.Begins.SequenceEqual(new[]{60,1044}) && backend.Settles.SequenceEqual(backend.Begins));
         });
         Test("queue_stop_in_between_round_wait_never_enters_next_map",async()=>
         {
@@ -402,7 +430,7 @@ internal static class DungeonPlanRunnerChecks
             runner=new(backend,_=>{},_=>{},(ms,token)=> { if(ms==7) runner!.RequestStop();return Delay(ms,token); });
             var first=TaskAt(60);first.Settings.BetweenRoundsMs=7;
             var result=await runner.RunAsync(new() { Tasks=[first,TaskAt(59)] });
-            Require(result.Status=="stopped" && backend.Begins.SequenceEqual(new[]{60}) && result.Confirmed==1);
+            Require(result.Status=="stopped" && backend.Begins.SequenceEqual(new[]{60,1044}) && result.Confirmed==1);
         });
         Test("queue_snapshot_ignores_midrun_plan_edits",async()=>
         {
@@ -410,7 +438,7 @@ internal static class DungeonPlanRunnerChecks
             backend.OnBegin=()=> { plan.Tasks[1].Settings.RepeatCount=100;plan.Tasks[1].Dungeon!.StageId=0;plan.Tasks.Clear(); };
             var runner=new DungeonPlanRunner(backend,_=>{},_=>{},Delay);
             var result=await runner.RunAsync(plan);
-            Require(result.Confirmed==3 && backend.Begins.SequenceEqual(new[]{60,61,61}));
+            Require(result.Confirmed==3 && backend.Begins.SequenceEqual(new[]{60,1044,61,1046,61,1046}));
         });
         Test("queue_uncertain_settlement_stops_without_replay_or_next_task",async()=>
         {
@@ -428,7 +456,7 @@ internal static class DungeonPlanRunnerChecks
         Test("queue_missing_drop_details_never_become_zero_and_disabled_tasks_stay_skipped",async()=>
         {
             var backend=new Backend { MissingDrops=true };var disabled=TaskAt(59,9);disabled.Enabled=false;
-            var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[disabled,TaskAt(60,2)] });
+            var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[disabled,TaskAt(41,2)] });
             Require(result.Confirmed==2 && result.UnknownDropRounds==2 && result.Drops.Count==0 && result.Tasks.Count==1);
         });
         Test("queue_keeps_verified_drop_totals_and_counts_partial_rounds",async()=>
@@ -437,7 +465,7 @@ internal static class DungeonPlanRunnerChecks
             var records = new List<MaterialRunRecord>();
             var summaries = new List<DungeonExecutionRecord>();
             var runner = new DungeonPlanRunner(backend,records.Add,summaries.Add,Delay);
-            var result = await runner.RunAsync(new() { Tasks = [TaskAt(60,2)] });
+            var result = await runner.RunAsync(new() { Tasks = [TaskAt(41,2)] });
             Require(result.Confirmed == 2 && result.UnknownDropRounds == 2 && result.Drops.Single().Quantity == 6);
             Require(records.Count(r => r.Confirmed && r.PartialDropDetails && r.Drops?.Single().Quantity == 3) == 2);
             Require(summaries.Last().UnknownDropRounds == 2 && summaries.Last().Drops.Single().Quantity == 6);
@@ -448,7 +476,7 @@ internal static class DungeonPlanRunnerChecks
             var last=TaskAt(61);last.Settings.RepeatMode="manual";
             runner=new(backend,_=>{},state=> { if(state.Confirmed==4) runner!.RequestStop(); },Delay);
             var result=await runner.RunAsync(new() { Tasks=[TaskAt(60,2),last] });
-            Require(result.Status=="stopped" && result.Confirmed==4 && backend.Begins.SequenceEqual(new[]{60,60,61,61}));
+            Require(result.Status=="stopped" && result.Confirmed==4 && backend.Begins.SequenceEqual(new[]{60,1044,60,1044,61,1046,61,1046}));
         });
         Test("queue_initial_journal_failure_prevents_all_game_operations",async()=>
         {
@@ -463,7 +491,7 @@ internal static class DungeonPlanRunnerChecks
             try
             {
                 var result=await new DungeonPlanRunner(new Backend(),_=>{},journal.Write,Delay).RunAsync(new() { Tasks=[TaskAt(60,2)] });
-                Require(journal.Read().Single().Drops.Single().Quantity==6 && journal.Read()[0].Confirmed==2);
+                Require(journal.Read().Single().Drops.Single().Quantity==12 && journal.Read()[0].Confirmed==2);
                 journal.Write(result with { EndedAt=null,Status="running" });
                 Require(journal.Read().Single().Status=="uncertain" && journal.Read()[0].Confirmed==2);
             }

@@ -32,6 +32,20 @@ internal static class UpdateChecks
             new UpdatePreferences("",false).Save(folder);
             assert(UpdatePreferences.Load(folder,folder)==new UpdatePreferences("",false),"override");
         });
+        check("release_page_and_direct_download_links",()=>{
+            assert(ReleaseUpdate.ReleasePageUri(" https://github.com/demo/test.git/ ").AbsoluteUri==
+                "https://github.com/demo/test/releases/latest","latest");
+            var update=ReleaseUpdate.Parse(repo,ReleaseUpdate.Current,Release())!;
+            assert(ReleaseUpdate.ReleasePageUri(repo,update.Version).AbsoluteUri==
+                $"https://github.com/demo/test/releases/tag/{tag}","tag");
+            assert(ReleaseUpdate.DirectDownloadUri(update).AbsoluteUri==
+                $"https://github.com/demo/test/releases/download/{tag}/Zaomeng-Windows.zip","asset");
+        });
+        check("release_page_rejects_empty_or_untrusted_source",()=>{
+            foreach(string source in new[]{"","  ","http://github.com/demo/test","https://github.com.example/demo/test",
+                "https://github.com@other.example/demo/test","demo/..","demo/test?x","demo/test#tag","demo/test/extra"})
+                reject(()=>ReleaseUpdate.ReleasePageUri(source));
+        });
         check("release_tags_numeric_and_stable",()=>{
             var local=new Version(0,75,9);
             assert(ReleaseUpdate.Parse(repo,local,Release("v0.75.10"))?.Version==new Version(0,75,10),"numeric");

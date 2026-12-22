@@ -30,7 +30,7 @@ def sender(calls,reject=None,reward_items=True):
 class CompanionTests(unittest.TestCase):
     def test_all_31_paths_two_modes_repeat_and_exact_order(self):
         self.assertEqual({k:m.SPECIAL_ENTRANCES[k]['phases'] for k in PATHS},PATHS)
-        self.assertEqual(len(m.SUPPORTED_MAPS),296)
+        self.assertEqual(len(m.SUPPORTED_MAPS),318)
         for control,path in PATHS.items():
             for nonclear in (True,False):
                 trial=m.MaterialTrial();calls=[];send=sender(calls);expected=[]

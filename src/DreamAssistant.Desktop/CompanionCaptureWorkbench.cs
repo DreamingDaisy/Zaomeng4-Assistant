@@ -343,7 +343,9 @@ public partial class MainWindow
             AddTarget("潜力",rule.Potential);AddTarget("根骨",rule.Bone);AddTarget("灵力",rule.Spirit);
             if(rule.BabyOnly)targets.Add("仅宝宝");
         }
-        warning.Children.Add(HelpText($"本批目标  {species.Name} · {string.Join("、",targets)}。任一条件不满足时放生。"));
+        var targetSummary = HelpText($"本批目标  {species.Name} · {string.Join("、",targets)}。任一条件不满足时放生。");
+        targetSummary.Margin = new(0, 0, 0, 6);
+        warning.Children.Add(targetSummary);
         warning.Children.Add(HelpText($"仅处理本批新捕获的{species.Name}。仅在明确标有本次捕获时自动点击放生及对应确认。没有明确标识时，回同一存档点「核对并自动放生未达标个体」后逐只处理。误识别可能导致永久损失。输入「自动放生」开启。"));
         consentPanel.Children.Add(Callout(warning));
         consentPanel.Children.Add(consent);

@@ -25,7 +25,10 @@ internal static class ActivityExecutionChecks
                 t.Settings.OnInsufficient == "stop" && !t.Settings.AllowPointCurrency));
             var backend = new Backend();
             var run = await new DungeonPlanRunner(backend, _=>{}, _=>{}, (_,_)=>Task.CompletedTask).RunAsync(plan);
-            Require(run.Confirmed == 65 && backend.Maps.Select(m=>m.MapId).SequenceEqual(Enumerable.Range(1,65)));
+            Require(run.Confirmed == 65 && run.Attempts == 65 && backend.Maps.Count == 87);
+            Require(backend.Maps.Where(m=>m.MapId<=65).Select(m=>m.MapId).SequenceEqual(Enumerable.Range(1,65)));
+            Require(backend.Maps.Where(m=>m.MapId>65).Select(m=>m.MapId).SequenceEqual(
+                new[]{1020,1021,1022,1025,1026,1028,1029,1030,1033,1034,1035,1037,1038,1040,1042,1043,1044,1046,1047,1048,1049,1051}));
             Require(backend.Maps.All(m=>!m.DoNotClear));
             Require(QuickStage.ClearRange(catalog, 16, 17).Tasks.Count == 2);
             try { QuickStage.ClearRange(catalog, 3, 1); throw new InvalidOperationException(); }

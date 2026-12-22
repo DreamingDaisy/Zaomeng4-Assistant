@@ -9,7 +9,7 @@ namespace DreamAssistant.Desktop;
 
 internal static class UpdateInstaller
 {
-    private sealed record Request(int Parent,string Version,string Digest,string Data,string Notes);
+    private sealed record Request(int Parent,string Version,string Digest,string Data,string Notes,string? Repository=null);
     public static void Launch(string zip,ReleaseUpdate update,string data)
     {
         var root=AppContext.BaseDirectory;
@@ -28,7 +28,7 @@ internal static class UpdateInstaller
         start.ArgumentList.Add("--apply-update");
         using var helper=Process.Start(start)??throw new IOException("更新程序未能启动。");
         helper.StandardInput.WriteLine(JsonSerializer.Serialize(new Request(Environment.ProcessId,update.Version.ToString(),
-            update.Sha256,data,update.Notes)));
+            update.Sha256,data,update.Notes,update.Repository)));
         helper.StandardInput.Close();
         for(int i=0;i<200;i++)
         {
@@ -48,12 +48,15 @@ internal static class UpdateInstaller
         string exe=Path.Combine(root,UpdatePackage.Exe);
         string staging=Path.Combine(temp.FullName,"new");
         string backup=Path.Combine(temp.FullName,"backup");
+        string recovery="";
         try
         {
             using var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8);
             var request=JsonSerializer.Deserialize<Request>(input.ReadLine()??"")??throw new InvalidDataException();
             using var parent=Process.GetProcessById(request.Parent);
             if(!string.Equals(parent.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase))return 2;
+            if(!string.IsNullOrWhiteSpace(request.Repository))
+                recovery=$"\n可前往手动下载：{ReleaseUpdate.ReleasePageUri(request.Repository).AbsoluteUri}";
             var version=Version.Parse(request.Version);
             var names=UpdatePackage.Extract(Path.Combine(temp.FullName,"package.zip"),request.Digest,version,staging);
             using(var handoff=EventWaitHandle.OpenExisting("Local\\ZaomengHandoff"+id.ToString("N")))handoff.Set();
@@ -76,7 +79,7 @@ internal static class UpdateInstaller
                     if(child.HasExited)throw new IOException("新版未能正常启动。");
                 }
                 // Never replace the files of a child that may still be starting.
-                MessageBox.Show("新版启动尚未确认，已保留原文件备份。\n"+backup,"造梦行囊");
+                MessageBox.Show("新版启动尚未确认，已保留原文件备份。\n"+backup+recovery,"造梦行囊");
             });
             if(started)
             {
@@ -92,7 +95,7 @@ internal static class UpdateInstaller
         }
         catch(Exception e)
         {
-            MessageBox.Show($"更新未完成。请检查原目录后重新启动。\n{e.Message}\n更新目录  {temp.FullName}","造梦行囊");
+            MessageBox.Show($"更新未完成。请检查原目录后重新启动。\n{e.Message}\n更新目录  {temp.FullName}{recovery}","造梦行囊");
             return 1;
         }
     }

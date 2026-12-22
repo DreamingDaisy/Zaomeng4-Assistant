@@ -7,8 +7,18 @@ public static class DungeonExecutionCatalog
 {
     // Pre-0.13.1 builds settled only the entry of these six maps.
     public static bool HadMissingBossPhase(string name) => name is "噩梦通冥铁索" or "噩梦岁暮荒园" or "噩梦彼岸花海" or "噩梦九泉" or "噩梦幽都鬼城" or "噩梦伏龙宝树";
-    // IDs, phase chains and costs are cross-checked against the original
-    // worker/wrapper and public Dungeon.xml. Continuations are not UI tasks.
+    // The second-art and material selectors reuse some mainline map IDs.
+    // Only the ordinary selector gets a continuation, never a sibling entrance.
+    private sealed record MainlineRoom(int previousMap, int mapId, string name);
+    private static readonly Dictionary<int,MainlineRoom> MainlineRooms =
+        LocalGameTables.Read<MainlineRoom[]>("mainline-continuations").ToDictionary(r=>r.previousMap);
+    private static ExecutableDungeon WithMainlineRoom(ExecutableDungeon stage)
+    {
+        if (stage.SpecialEntranceId!=0 || stage.ExecutionCategory!="standard" ||
+            !MainlineRooms.TryGetValue(stage.MapId,out var room)) return stage;
+        return stage with { ContinuationMaps=[room.mapId],
+            RouteLabel=$"{stage.Name} #{stage.MapId} → {room.name} #{room.mapId}" };
+    }
     public static readonly IReadOnlyList<ExecutableDungeon> Maps = Array.AsReadOnly(new[] {
         new ExecutableDungeon(369394274,1,"玄武门"),
         new ExecutableDungeon(369394275,2,"朱雀街"),
@@ -244,7 +254,7 @@ public static class DungeonExecutionCatalog
         new ExecutableDungeon(369433333,2024,"白鳝巢穴", SpecialEntranceId: 369433333, ExecutionCategory: "forest", RouteLabel: "森林水底 → 白鳝巢穴", ContinuationMaps: [2038]),
         new ExecutableDungeon(369433334,2024,"乌鲳巢穴", SpecialEntranceId: 369433334, ExecutionCategory: "forest", RouteLabel: "森林水底 → 乌鲳巢穴", ContinuationMaps: [2043]),
         new ExecutableDungeon(369434166,2025,"水之石", SpecialEntranceId: 369434166, ExecutionCategory: "forest", RouteLabel: "水底棋室"),
-        new ExecutableDungeon(369434169,2049,"火之石", SpecialEntranceId: 369434169, ExecutionCategory: "forest", RouteLabel: "森林火洞") }.Concat(ActivityExecutionCatalog.Defaults).ToArray());
+        new ExecutableDungeon(369434169,2049,"火之石", SpecialEntranceId: 369434169, ExecutionCategory: "forest", RouteLabel: "森林火洞") }.Select(WithMainlineRoom).Concat(ActivityExecutionCatalog.Defaults).ToArray());
     public static IEnumerable<ExecutableDungeon> AllMaps => Maps.Concat(ActivityExecutionCatalog.All);
     public static ExecutableDungeon? Find(TaskInstance task) => task.Kind == "dungeon" && task.Dungeon is { } selection && ActivityExecutionCatalog.Valid(selection) ? ActivityExecutionCatalog.Find(selection) ?? Maps.FirstOrDefault(m => m.ControlId == selection.StageId) : null;
     public static bool IsSpiral(ExecutableDungeon? map) => map?.PreparationMaps is [2007];
