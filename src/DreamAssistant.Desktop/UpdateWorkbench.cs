@@ -177,9 +177,9 @@ public partial class MainWindow
 
     private static string UpdateError(Exception error)=>error switch
     {
-        OperationCanceledException=>"连接 GitHub 超时，请检查网络后重试。",
+        OperationCanceledException=>"连接更新服务器超时，请检查网络后重试。",
         InvalidDataException=>error.Message,
-        HttpRequestException or HttpIOException=>"连接 GitHub 失败或下载中断，请检查网络后重试。",
+        HttpRequestException or HttpIOException=>"下载中断或连接失败，请检查网络后重试。",
         IOException or UnauthorizedAccessException=>"无法读写更新缓存，请检查目录权限和磁盘空间。",
         _=>"更新信息无法验证，已保留当前版本。"
     };
@@ -253,7 +253,7 @@ public partial class MainWindow
             var cache=Directory.CreateDirectory(Path.GetDirectoryName(zip)!);
             partial=Path.Combine(cache.FullName,Guid.NewGuid().ToString("N")+".part");
             using var http=UpdateHttpClient();
-            var client=new ReleaseClient(http);
+            var client=new ReleaseClient(http,ReleaseMirrors.BuiltIn);
             await client.Download(release,partial,operation.Token);
             operation.Token.ThrowIfCancellationRequested();
             File.Move(partial,zip,true);

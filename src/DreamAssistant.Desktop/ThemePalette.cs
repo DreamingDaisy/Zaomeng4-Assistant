@@ -9,6 +9,8 @@ public static class ThemePalette
     [
         ("CanvasBrush", "#111214", "#F5F2EB"),
         ("TitleBarBrush", "#141518", "#EFECE4"),
+        ("SegmentedTrackBrush", "#131519", "#E8E3D9"),
+        ("NavHoverBrush", "#1E2128", "#E5E0D6"),
         ("NavBrush", "#15161A", "#EDE9E0"),
         ("CardBrush", "#191B1F", "#FCFBF8"),
         ("ElevatedBrush", "#202329", "#F4F0E7"),
@@ -22,7 +24,10 @@ public static class ThemePalette
         ("AccentBrush", "#CFA15A", "#A63A2E"),
         ("AccentHoverBrush", "#DFB36E", "#BA4538"),
         ("AccentPressedBrush", "#B78942", "#8C2E24"),
-        ("PrimaryTextBrush", "#15120C", "#FCFBF8"),
+        ("CheckMarkBrush", "#15120C", "#FCFBF8"),
+        ("PrimaryTextBrush", "#F3E1BC", "#7E1E16"),
+        ("PrimaryGlassBackingBrush", "#50000000", "#00000000"),
+        ("PrimaryGlassKeycapBrush", "#12FFFFFF", "#45FFFFFF"),
         ("TintBrush", "#292319", "#F5E5E2"),
         ("TintBorderBrush", "#524227", "#DFB3AC"),
         ("ErrorBrush", "#D86757", "#B5382B"),
@@ -48,18 +53,25 @@ public static class ThemePalette
     private static Dictionary<string, Brush> Create(bool light)
     {
         var brushes = Tokens.ToDictionary(t => t.Key, t => (Brush)Solid(light ? t.Light : t.Dark));
-        var rim = new LinearGradientBrush(Parse(light ? "#FFFFFF" : "#3C372E"),
-            Parse(light ? "#DFD9CE" : "#262930"), new Point(0, 0), new Point(0, 1));
-        rim.Freeze();
-        brushes.Add("TopHighlightBrush", rim);
+        brushes.Add("CardSurfaceBrush", Gradient(light ? "#FFFFFF" : "#1C1F24", light ? "#FAF7F1" : "#17191D"));
+        brushes.Add("HeroSurfaceBrush", Gradient(light ? "#FDF6EB" : "#221D16", light ? "#FAF7F1" : "#181A1F", diagonal: true));
+        brushes.Add("PrimaryGlassFillBrush", light ? Gradient("#2EB84538", "#1B982E23", middle: "#21B84538") : Gradient("#2FD1A256", "#22946C2D", middle: "#28B88A40"));
+        brushes.Add("PrimaryGlassHoverFillBrush", light ? Gradient("#36CC5545", "#26AF382A", middle: "#25BB4035") : Gradient("#3FDDB066", "#2EA87D38", middle: "#36C4964B"));
+        brushes.Add("PrimaryGlassPressedFillBrush", light ? Gradient("#39AF362C", "#33A12F22", middle: "#23A63526") : Gradient("#28A3762E", "#24875E24", middle: "#26966A29"));
+        brushes.Add("PrimaryGlassBorderBrush", light ? Gradient("#D8FFFFFF", "#92B54A38", middle: "#6ABB5E4E") : Gradient("#78DDB268", "#428C6730", middle: "#58AC813F"));
+        brushes.Add("PrimaryGlassHoverBorderBrush", light ? Gradient("#FFFFFFFF", "#C4B74132", middle: "#92C8604D") : Gradient("#A6EAC27A", "#64AE843E", middle: "#80CB9D50"));
+        brushes.Add("PrimaryGlassSheenBrush", light ? Gradient("#68FFFFFF", "#00FFFFFF", middle: "#18FFFFFF", middleOffset: 0.42) : Gradient("#16FFF5DC", "#00FFFFFF", middle: "#06FFF5DC", middleOffset: 0.38));
+        brushes.Add("PrimaryGlassRefractionBrush", light ? Gradient("#00C85245", "#14C85245") : Gradient("#00FFDF9E", "#0DFFDF9E"));
+        brushes.Add("TopHighlightBrush", Gradient(light ? "#FFFFFF" : "#443D32", light ? "#DDD6C9" : "#262930"));
         brushes.Add("BrandSealBgBrush", Gradient(light ? "#B94336" : "#262119", light ? "#8C2C21" : "#131210"));
         brushes.Add("BrandSealRimBrush", Gradient(light ? "#F3CFC8" : "#EAC784", light ? "#732118" : "#8C682F"));
         brushes.Add("BrandMarkBrush", Gradient(light ? "#FFFDF9" : "#F3D496", light ? "#F4DEC6" : "#C39042"));
         return brushes;
 
-        static LinearGradientBrush Gradient(string start, string end)
+        static LinearGradientBrush Gradient(string start, string end, bool diagonal = false, string? middle = null, double middleOffset = 0.5)
         {
-            var gradient = new LinearGradientBrush(Parse(start), Parse(end), new Point(0, 0), new Point(0, 1));
+            var gradient = new LinearGradientBrush(Parse(start), Parse(end), new Point(0, 0), new Point(diagonal ? 1 : 0, 1));
+            if (middle != null) gradient.GradientStops.Insert(1, new GradientStop(Parse(middle), middleOffset));
             gradient.Freeze();
             return gradient;
         }

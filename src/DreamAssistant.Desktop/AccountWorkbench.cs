@@ -71,7 +71,7 @@ public partial class MainWindow
     { RefreshAccountIndicators(); WriteConnectionDiagnostic(); if (page == "account") RenderPage(); });
     private async Task PollGameConnectionAsync()
     {
-        if (accountUiClosed || pollingConnection || readingResources || materialTrialActive || AccountState.Busy || AccountState.Account is not { } account) return;
+        if (captureDirectory != null || accountUiClosed || pollingConnection || readingResources || materialTrialActive || AccountState.Busy || AccountState.Account is not { } account) return;
         pollingConnection = true;
         var observedEpoch = AccountState.Epoch;
         try
@@ -84,8 +84,13 @@ public partial class MainWindow
                     await accountSession.LogoutAsync();
                     LogLocal("游戏连接已断开，请重新登录。", true);
                 }
-                else if(!accountAdapter.DiagnosticsSnapshot.SelectedConfirmed && AccountState.ResourceContext is {} context && accountSession.TryClearSelectedSave(context))
-                    LogLocal("当前存档未确认，账号仍已登录，请重新进入存档。",true);
+                else if (!accountAdapter.DiagnosticsSnapshot.SelectedConfirmed)
+                {
+                    if (AccountState.ResourceContext is {} context && accountSession.TryClearSelectedSave(context))
+                        LogLocal("当前存档未确认，账号仍已登录，请重新进入存档。",true);
+                }
+                else if (IsActive && CanSyncResources && IsResourceSnapshotStale())
+                    await EnsureFreshResourcesAsync("idle-stale");
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or ObjectDisposedException) { }
@@ -129,6 +134,7 @@ public partial class MainWindow
     {
         var s = AccountState;
         RefreshResourceIndicators();
+        UiProps.SetIsActive(AccountDot, s.Phase == AccountSessionPhase.SaveSelected);
         AccountDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, ConnectionInk(s));
         AccountButton.Content = s.SelectedSave is not null ? "管理存档" : s.Authenticated ? "选择存档" : "登录游戏";
         if (monitorConnection is not null) monitorConnection.Text = s.Authenticated ? "游戏已连接" : "游戏未连接";

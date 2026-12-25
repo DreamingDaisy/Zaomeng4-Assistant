@@ -1,12 +1,14 @@
 """Arena and pet arena follow the original begin/exit/finish/end sequence."""
 import time
-from daily_runtime import Condition,Uncertain,integer,config
-from daily_operations import field,common
+from daily_runtime import Condition,Uncertain,integer,wire_integer,config
+from daily_operations import field,common,require_feature
+from eligibility import check_map_eligibility
 from point_costs import observe_charge
+from reward_decoding import has_rewards
 from material_trial import ITEM_NAMES
 PET_NAMES={r['id']:r['name'] for r in config('pet')}
 
-def pets(ctx):
+def pets(ctx, *, selected=False):
     rows=ctx.record.get('petList',{}).get('pets')
     if not isinstance(rows,(dict,list)):raise Condition('StateUnverified')
     values=rows.values() if isinstance(rows,dict) else rows
@@ -17,12 +19,13 @@ def pets(ctx):
         if not identity or len(identity)>96 or any(ord(c)<32 for c in identity):raise Condition('StateUnverified')
         name=parts[1] if len(parts)==2 and parts[1] else PET_NAMES.get(str(row.get('id')),ITEM_NAMES.get(str(row.get('id')),'宠物 '+identity))
         if len(name)>128:raise Condition('StateUnverified')
-        out.append(dict(entityId=identity,name=name,level=integer(row.get('level',0),10000)))
+        out.append(dict(entityId=identity,name=name,level=None if selected and 'level' not in row else wire_integer(row.get('level',0),10000)))
     if len(out)>500 or len({r['entityId'] for r in out})!=len(out):raise Condition('StateUnverified')
     return out
 
 def select_team(ctx,requested):
-    available=pets(ctx);owned={p['entityId'] for p in available}
+    require_feature(ctx, 'pet-arena')
+    available=pets(ctx, selected=True);owned={p['entityId'] for p in available}
     if all(not p for p in requested):
         team=[]
         for n in range(1,4):
@@ -31,9 +34,19 @@ def select_team(ctx,requested):
             team.append(matches[0])
     else:team=list(requested)
     if len(team)!=3 or any(not p or p not in owned for p in team) or len(set(team))!=3:raise Condition('PetTeamInvalid')
+    if any(p['entityId'] in team and p['level'] is not None and p['level'] < 30 for p in available):
+        raise Condition('ConditionNotMet', detail='斗宠大会需三只出战宠物均达到 30 级。')
     return team
 
+def require_arena(ctx):
+    ok, _, detail = check_map_eligibility(ctx.record, 1006)
+    if not ok:
+        raise Condition('ConditionNotMet', detail=detail)
+
+
 def fight(j,pet=False):
+    if not pet:
+        require_arena(j.ctx)
     team=select_team(j.ctx,j.options['petTeam']) if pet else None
     counter='petArenaChallengeNum' if pet else 'arenaChallengeNum'
     remaining=j.competition_remaining
@@ -41,22 +54,22 @@ def fight(j,pet=False):
     j.point_permission(quote)
     record_id=j.ctx.record.get('_id')
     if not isinstance(record_id,str) or not record_id:raise Condition('StateUnverified')
-    prefix='rankPetHandler' if pet else 'rankDoubleHandler'
+    route='rankPetHandler' if pet else 'rankDoubleHandler' if j.ctx.record.get('p2') else 'rankHandler'
     if pet or not j.competition_initialized:
-        j.ctx.query('scene.'+prefix+'.getCurRecordRankInfo',{'recordId':record_id})
+        j.ctx.query('scene.'+route+'.getCurRecordRankInfo',{'recordId':record_id})
         if not pet:j.ctx.query('scene.playerSecondHandler.getNpcChangeInfo',{})
         j.competition_initialized=True
     if pet or j.competition_target is None:
-        opponents=j.ctx.query('rank.'+prefix+'.getRivalInfo',{'recordId':record_id}).get('rivalInfo')
+        opponents=j.ctx.query('rank.'+route+'.getRivalInfo',{'recordId':record_id}).get('rivalInfo')
         if not isinstance(opponents,list) or not opponents or not isinstance(opponents[0],dict):raise Condition('ConditionNotMet')
         j.competition_target=opponents[0]
     target=j.competition_target;pk=target.get('recordId')
     if not isinstance(pk,str) or not pk:raise Condition('StateUnverified')
-    body={'rid':integer(target.get('rid'),100),'pkRecordId':pk,'pkUid':integer(target.get('uid'))}
+    uid=wire_integer(target.get('uid'))
+    if not uid:raise Condition('StateUnverified')
+    body={'rid':wire_integer(target.get('rid'),100),'pkRecordId':pk,'pkUid':uid}
     if pet:
         body['eIdArray']=[{'eId':p} for p in team]
-        route='rankPetHandler'
-    else:route='rankDoubleHandler' if j.ctx.record.get('p2') else 'rankHandler'
     j.details.append('对战模式：'+('斗宠' if pet else '双人竞技' if route=='rankDoubleHandler' else '单人竞技'))
     before=j.ctx.current_points()
     coin_key='petArenaCoin' if pet else 'arenaCoin'
@@ -67,6 +80,9 @@ def fight(j,pet=False):
         from daily_conditions import rejected_condition
         outcome,detail=rejected_condition(reply);j.details.append(detail)
         raise Condition(outcome,reply['code'])
+    if pet and wire_integer(reply.get('type',0)) in (1,2):
+        j.details.append('己方或对方缺少出战宠物，未进入斗宠战斗。')
+        raise Condition('ConditionNotMet')
     j.confirmed_parts+=1
     # Native shortcuts0x4ba96b/0x4c1ec7 have no settlement sleep here.
     # A successful begin consumes one of this invocation's observed free
@@ -92,7 +108,7 @@ def fight(j,pet=False):
             continue
         j.confirmed_parts+=1
         if 'gem' in reply:wallet=reply['gem']
-    if 'items' in reply:j.read_rewards(reply)
+    if has_rewards(reply):j.read_rewards(reply)
     gain='addPetArenaCoin' if pet else 'addArenaCoin'
     if gain in reply:
         j.note('本次斗宠积分' if pet else '本次竞技积分',reply[gain])
@@ -117,6 +133,7 @@ def fight(j,pet=False):
 def build(j,op):
     pet=op=='pet-arena'
     if pet:select_team(j.ctx,j.options['petTeam'])
+    else:require_arena(j.ctx)
     j.ctx.refresh()
     remaining=integer(field(j.ctx.scene,'petArenaChallengeNum' if pet else 'arenaChallengeNum'),10000)
     j.competition_remaining=remaining;j.competition_initialized=False;j.competition_target=None

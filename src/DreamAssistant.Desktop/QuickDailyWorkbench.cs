@@ -155,7 +155,7 @@ public partial class MainWindow
                 note.VerticalAlignment=VerticalAlignment.Center;
                 Add(line,note,1);
             }
-            if (DailyExecutionCatalog.IsPrepared(task))
+            if (DailyExecutionCatalog.IsPrepared(task) && task.DefinitionId!="RCP-007")
             {
                 var settings=Button("设置",()=>{ EditQuickDailyOptions(dialog,task); Refresh(); });
                 settings.Padding=new(6,4,6,4);

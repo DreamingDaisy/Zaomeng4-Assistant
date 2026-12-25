@@ -98,8 +98,8 @@ def _swf_body(data):
     return body
 
 
-def _notice_xml(config, activity_windows=None):
-    calendar = {}
+def config_entries(config):
+    """Yield validated archive names and XML for live and offline configuration reads."""
     data = config if config.startswith(b"mo2") else _swf_body(config)
     if len(data) < 5 or data[:3] != b"mo2":
         raise ValueError("Unrecognized game configuration")
@@ -112,7 +112,6 @@ def _notice_xml(config, activity_windows=None):
         raise ValueError("Invalid game configuration entries")
 
     remaining = 128_000_000
-    notice = None
     for size in sizes:
         entry = _inflate(data[offset:offset + size], min(remaining, MAX_EXPANDED), -zlib.MAX_WBITS)
         offset += size
@@ -123,21 +122,31 @@ def _notice_xml(config, activity_windows=None):
         name_size = int.from_bytes(entry[2:4], "big")
         if not 0 < name_size == name_block - 2 or name_block + 4 > len(entry):
             raise ValueError("Invalid game configuration entry name")
-        name=entry[4:4 + name_size]
-        if activity_windows is not None and name in (b"Activity.xml",b"ToolTopIcon.xml"):
-            calendar[name]=entry[4+name_block:] if name not in calendar and entry[2+name_block:4+name_block]==b"\0\0" else None
+        yield entry[4:4 + name_size], (entry[4 + name_block:]
+            if entry[2 + name_block:4 + name_block] == b"\0\0" else None)
+
+
+def _notice_xml(config, activity_windows=None):
+    calendar = {}
+    notice = None
+    for name, xml in config_entries(config):
+        if activity_windows is not None and name in (
+                b"Activity.xml", b"ToolTopIcon.xml", b"YxSign.xml", b"Common.xml", b"ZhuXie.xml"):
+            calendar[name] = xml if name not in calendar else None
         if name != b"Notice.xml":
             continue
-        if notice is not None or entry[2 + name_block:4 + name_block] != b"\0\0":
+        if notice is not None or xml is None:
             raise ValueError("Invalid or duplicate Notice.xml")
-        notice = entry[4 + name_block:]
+        notice = xml
     if not notice:
         raise ValueError("Notice.xml missing from game configuration")
     if activity_windows is not None:
         from activity_calendar import parse
         activity_windows.clear()
         try:
-            activity_windows.update(parse(calendar[b"Activity.xml"],calendar[b"ToolTopIcon.xml"]))
+            activity_windows.update(parse(calendar[b"Activity.xml"],calendar[b"ToolTopIcon.xml"],
+                                         calendar.get(b"YxSign.xml"),calendar.get(b"Common.xml"),
+                                         calendar.get(b"ZhuXie.xml")))
         except (KeyError, TypeError, ValueError, ElementTree.ParseError):
             pass  # A missing calendar must not prevent login.
     return notice

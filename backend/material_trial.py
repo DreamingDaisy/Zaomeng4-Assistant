@@ -12,9 +12,11 @@ import json
 from pathlib import Path
 from collections import Counter
 from point_costs import price_for,observe_charge
-
-# Public game configuration only: never use a server-provided name as UI text.
-ITEM_NAMES = json.loads((Path(__file__).with_name('drop-item-names.json')).read_text(encoding='utf-8'))['items']
+from datetime import datetime
+from activity_calendar import CHINA, activity_dungeon_blocked, challenge_blocked, challenge_time
+from eligibility import check_map_eligibility, check_projected_map
+from resource_projection import JILE_LIMIT, wire_uint
+from reward_decoding import ITEM_NAMES, decode_rewards
 
 CREATE = 'scene.copyHandler.createSinglePlayerCopy'
 SETTLE = 'scene.copyHandler.syncDropInfoNew'
@@ -32,13 +34,15 @@ MAP_RULES.update({row['mapId']:row for row in json.loads(Path(__file__).with_nam
 SPECIAL_ENTRANCES.update({row['controlId']:row for row in json.loads(Path(__file__).with_name('companion-execution-entrances.json').read_text(encoding='utf-8'))})
 MAP_RULES.update({row['mapId']:row for row in json.loads(Path(__file__).with_name('guardian-ancient-forest-execution-maps.json').read_text(encoding='utf-8'))})
 SPECIAL_ENTRANCES.update({row['controlId']:row for row in json.loads(Path(__file__).with_name('guardian-ancient-forest-entrances.json').read_text(encoding='utf-8'))})
-MAP_RULES.update({row['mapId']:row for row in json.loads(Path(__file__).with_name('activity-execution-maps.json').read_text(encoding='utf-8'))})
+_ACTIVITY_MAP_ROWS = json.loads(Path(__file__).with_name('activity-execution-maps.json').read_text(encoding='utf-8'))
+ACTIVITY_MAPS = frozenset(row['mapId'] for row in _ACTIVITY_MAP_ROWS)
+MAP_RULES.update({row['mapId']:row for row in _ACTIVITY_MAP_ROWS})
 SPECIAL_ENTRANCES.update({row['controlId']:row for row in json.loads(Path(__file__).with_name('activity-execution-entrances.json').read_text(encoding='utf-8'))})
 # Only ordinary mainline stages can continue into these rooms. Material
 # selectors and second-art routes have independent entrance IDs.
 for _room in json.loads(Path(__file__).with_name('mainline-continuations.json').read_text(encoding='utf-8')):
     _root = MAP_RULES[_room['previousMap']]
-    if _room['mapId'] in MAP_RULES or not 1 <= _root['mapId'] <= 65:
+    if _room['mapId'] in MAP_RULES or not 1 <= _root['mapId'] <= 66:
         raise ValueError('invalid mainline continuation')
     MAP_RULES[_room['mapId']] = dict(_room, controlId=_root['controlId'], continuation=True, mainlineRoom=True)
 SUPPORTED_MAPS = set(MAP_RULES)
@@ -230,25 +234,16 @@ def settled_materials(reply, pending, picked_ids):
             for item,n in totals.items()], unread
 
 def special_materials(base, reply):
-    # Original 0x4367df / 0x436d3e requests {id: mid}; the following
-    # loops read add.items[].id/count as reward increments, not bag totals.
-    try:
-        items=reply['add']['items']
-        if not isinstance(items,list) or len(items)>10000:return None
-        totals=Counter({d['itemId']:d['quantity'] for d in base or []})
-        for row in items:
-            item=legacy_uint(row['id']);count=legacy_uint(row['count'])
-            if item<=0 or not 0<count<=10000:return None
-            totals[item]+=count
-        if base is None or len(totals)>128 or sum(totals.values())>10000:return None
-        return [{'itemId':i,'name':ITEM_NAMES.get(str(i),f'未识别物品（{i}）'),'quantity':n} for i,n in totals.items()]
-    except (KeyError,TypeError,ValueError):return None
+    # Only getSpecialDrop uses add.items for increments. Never apply this
+    # translation to syncDropInfoNew, which returns replacement bag stacks.
+    return decode_rewards(reply.get('add'), base=base)[0]
+
 
 def training_materials(base, reply):
-    # The original petTrainReward branch reads top-level items[].id/count;
-    # those are reward increments. Do not substitute replacement bag stacks.
-    if not isinstance(reply,dict) or reply.get('code')!=200:return None
-    return special_materials(base, {'add':{'items':reply.get('items')}})
+    if not isinstance(reply, dict) or reply.get('code') != 200:
+        return None
+    return decode_rewards(reply, base=base)[0]
+
 
 class MaterialTrial:
     def __init__(self,trace=lambda *_args,**_kwargs:None,rules=None):
@@ -278,7 +273,7 @@ class MaterialTrial:
         mid=pair[0 if request['variant']=='normal' else 1]
         self.resolved_activity=mid
         return mid
-    def begin(self,request,send,resources=None,notice_send=None):
+    def begin(self,request,send,resources=None,notice_send=None,*,record=None,activity_windows=None,login_clock=None):
         run_id=request.get('runId')
         if not isinstance(run_id,str) or str(uuid.UUID(run_id))!=run_id:raise ValueError('run identity')
         if set(request)-{'command','id','runId','mapId','doNotClear','allowPointCurrency','reserveStamina','entranceId','allowActivityItems','pointBudget','expectedPointCost'} or type(request.get('mapId')) is not int or request['mapId'] not in self.rules or type(request.get('doNotClear')) is not bool or type(request.get('allowPointCurrency')) is not bool:
@@ -336,6 +331,13 @@ class MaterialTrial:
         try:
             rule=self.rules[self.map_id]
             self.trace('TrialMap',stage='entry',mapId=self.map_id)
+            if activity_windows is not None and self.map_id in ACTIVITY_MAPS:
+                now = challenge_time(record, login_clock) or datetime.now(CHINA)
+                reason = activity_dungeon_blocked(activity_windows, self.map_id, now)
+                if reason:
+                    self.status = 'rejected'
+                    self.error = reason[0]
+                    return self.public()
             def notice(route,body):
                 try:reply=(notice_send or send)(route,body)
                 except TimeoutError:
@@ -343,12 +345,45 @@ class MaterialTrial:
                     return
                 if not isinstance(reply,dict) or type(reply.get('code')) is not int:raise ValueError('notice reply format')
                 if reply['code']!=200:self.trace('TrialNoticeRejected',route=route,code=reply['code'],mapId=self.map_id)
+            if rule.get('workflow') == 'zhu-xie':
+                now = challenge_time(record, login_clock)
+                # Quota-only offline callers have neither a clock nor a calendar.
+                if now is not None or activity_windows is not None:
+                    reason = challenge_blocked(activity_windows, now or datetime.now(CHINA))
+                    if reason:
+                        self.status = 'rejected'
+                        self.error = reason[0]
+                        return self.public()
+            # Control 372070188 uses a synthetic map 0. All eight challenge
+            # floors have the same level gate, distinct from Dungeon.xml id 0.
+            entry_id = 300101 if rule.get('workflow') == 'zhu-xie' else self.map_id
+            for mid in (entry_id, rule.get('preEntryId')):
+                if mid is None:
+                    continue
+                ok, error, _ = (check_map_eligibility(record, mid) if record is not None
+                                else check_projected_map(resources or {}, mid))
+                if not ok:
+                    self.status = 'rejected'
+                    self.error = error
+                    return self.public()
             point_cost=0
             cost=rule.get('staminaCost',0)
-            if cost>0 or rule.get('quotaLimit',0)>0 or rule.get('workflow')=='zhu-xie':
+            if self.map_id==2173 or cost>0 or rule.get('quotaLimit',0)>0 or rule.get('workflow')=='zhu-xie':
                 observed=resources.get('observedAt') if isinstance(resources,dict) else None
                 if type(observed) is not int or not 0<=int(time.time()*1000)-observed<=120000:
                     self.status='rejected';self.error='ResourceUnverified';return self.public()
+            if self.map_id==2173:
+                # DungeonTreasure is independent of dailyCountMax=999.
+                # Never pass this allowance to the paid entry/quote path.
+                rows=[q for q in resources.get('quotas',[]) if isinstance(q,dict) and q.get('id')==2173]
+                q=rows[0] if len(rows)==1 else {}
+                if (q.get('period')!='weekly' or q.get('poolId')!='quota:2173' or q.get('limit')!=JILE_LIMIT
+                        or type(q.get('used')) is not int or q['used']<0 or type(q.get('remaining')) is not int
+                        or q['remaining']!=max(0,JILE_LIMIT-q['used'])):
+                    self.status='rejected';self.error='ResourceUnverified';return self.public()
+                if not q['remaining']:
+                    self.status='rejected';self.error='QuotaExhausted';return self.public()
+                self.treasure_quota=q
             if rule.get('workflow')=='zhu-xie':
                 value=resources.get('values',{}).get('zhu-xie-current')
                 if type(value) is not int or value<0:
@@ -416,7 +451,8 @@ class MaterialTrial:
             # are not the runtime request builder.
             response=send(CREATE,{'mid':self.map_id,'costGem':1 if point_cost else 0})
             self.points_spent,self.point_status,after=observe_charge(response,before,point_cost)
-            if after is not None and isinstance(resources,dict):resources.setdefault('values',{})['points']=after
+            if after is not None and isinstance(resources,dict) and type(response.get('code')) is int and response['code']==200:
+                resources.setdefault('values',{})['points']=after
             if isinstance(response,dict) and type(response.get('code')) is int and response['code']!=200:
                 self.status='uncertain' if pre_entered else 'rejected'
                 self.error='EntryUnconfirmed' if pre_entered else 'EntryRejected'
@@ -457,6 +493,10 @@ class MaterialTrial:
             self.trace('TrialFailed',stage='entry',errorType=type(error).__name__,mapId=self.map_id)
             self.payload=None
         return self.public()
+    def add_grant(self, reply):
+        self.drops, partial = decode_rewards(reply, base=self.drops)
+        self.unread_drops |= partial
+
     def settle(self,run_id,send):
         if run_id in self.completed:return dict(self.completed[run_id])
         if run_id!=self.run_id:raise ValueError('run identity')
@@ -473,7 +513,7 @@ class MaterialTrial:
                 if isinstance(response,dict) and response.get('code')==200 and cur==self.zhu_xie_current+1 and cur<=8:
                     self.status='confirmed';self.error=None
                     # No item envelope is not proof of no rewards. Score is not an item.
-                    self.drops=training_materials([],response) if 'items' in response else None
+                    self.drops, self.unread_drops = decode_rewards(response)
                 elif isinstance(response,dict) and type(response.get('code')) is int:self.error='SettlementRejected'
                 return self.public()
             self.trace('TrialSettlementMapping',format='mobIds:int;killMonsters:str;pickItems:str',count=len(payload['pickItems']))
@@ -491,13 +531,18 @@ class MaterialTrial:
                     reward=send(SPECIAL_REWARD,{'id':self.map_id})
                     if not isinstance(reward,dict) or reward.get('code')!=200:
                         self.drops=None;self.error='SettlementRejected';return self.public()
-                    self.drops=special_materials(self.drops,reward)
+                    self.add_grant(reward.get('add', {}))
                 if self.rules[self.map_id].get('petTrainReward'):
                     reward=send(PET_TRAIN_REWARD,{})
                     if not isinstance(reward,dict) or reward.get('code')!=200:
                         self.drops=None;self.error='SettlementRejected';return self.public()
-                    self.drops=training_materials(self.drops,reward)
+                    self.add_grant(reward)
                 activity=self.rules[self.map_id].get('activityReward')
+                # A successful sync also occurs on non-clears. Any explicit
+                # loss overrides the requested completion mode.
+                if activity == 'treasure' and (self.do_not_clear or
+                        any(response[key] not in (1, '1') for key in ('result', 'win') if key in response)):
+                    activity = None
                 if activity:
                     if activity=='dump':route='scene.copyHandler.getDumpActRewards';body={'id':self.map_id,'killMonsters':[],'score':payload['score']}
                     elif activity=='treasure':route='scene.copyHandler.getDungeonTreasure';body={'id':self.map_id}
@@ -511,10 +556,15 @@ class MaterialTrial:
                                 if not isinstance(used,dict) or type(used.get('code')) is not int:
                                     self.drops=None;return self.public()
                                 if used['code']==200:body['pickItems'].append(143400004)
+                    if self.map_id==2173 and self.treasure_quota['remaining']<=0:
+                        self.drops=None;self.error='QuotaExhausted';return self.public()
                     reward=send(route,body)
                     if not isinstance(reward,dict) or reward.get('code')!=200:
                         self.drops=None;self.error='SettlementRejected';return self.public()
-                    self.drops=training_materials(self.drops,reward)
+                    if self.map_id==2173:
+                        self.treasure_quota['used']+=1
+                        self.treasure_quota['remaining']-=1
+                    self.add_grant(reward)
                 self.status='confirmed';self.error=None;self.reward_rows=result_summary(response)
                 self.trace('TrialRewardProjection',count=len(self.drops) if self.drops is not None else 0,
                            format='unknown' if self.drops is None else 'partial' if self.unread_drops else 'known')

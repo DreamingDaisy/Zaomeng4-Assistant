@@ -68,15 +68,15 @@ public partial class MainWindow
         Add(content, shortcuts, 0, 1);
 
         var filters = new StackPanel();
-        var facets = new WrapPanel { Margin = new Thickness(0, 0, 0, 9) };
+        var facets = new WrapPanel();
         foreach (string label in new[] { "全部", "日常任务", "副本刷取" })
         {
             string next = label;
             int count = label == "全部" ? Plan.Tasks.Count : Plan.Tasks.Count(t => FeatureOrganization.TaskGroup(t) == label);
             var chip = TabButton(label + "  " + count, () => { if (!EditsValid()) return; planFacet = next; RenderPage(); }, planFacet == label);
-            chip.Padding = new Thickness(11, 7, 11, 7); facets.Children.Add(chip);
+            facets.Children.Add(chip);
         }
-        filters.Children.Add(facets);
+        filters.Children.Add(SegmentedTrack(facets));
         var searchRow = Columns(new GridLength(1, GridUnitType.Star), new GridLength(12), GridLength.Auto, new GridLength(10), GridLength.Auto);
         var search = new TextBox { Text = dailyQuery, Tag = "搜索任务或目标地图…", MinWidth = 110 };
         UiProps.SetIconData(search, UiProps.Search);
@@ -139,6 +139,7 @@ public partial class MainWindow
         if (planRows is null || page != "daily") return;
         double offset = planScroll?.VerticalOffset ?? 0;
         planRows.Children.Clear(); rowSummaries.Clear();
+        refreshPageActions = null;
         var visible = VisibleTasks().ToList();
         if (selectVisible != null)
         {
@@ -172,7 +173,7 @@ public partial class MainWindow
             Add(header, index, 0);
             bool localSurvival = DailyExecutionCatalog.IsLocalSurvival(task);
             var on = new CheckBox { IsChecked = !localSurvival && task.Enabled, IsEnabled = !localSurvival,
-                VerticalAlignment = VerticalAlignment.Center, ToolTip = localSurvival ? "在生存推衍页使用" : "勾选此任务" };
+                VerticalAlignment = VerticalAlignment.Center, ToolTip = localSurvival ? "请在生存大冒险页使用今日免费答题" : "勾选此任务" };
             on.Click += (_, _) => { if (!EditsValid()) { on.IsChecked = task.Enabled; return; } task.Enabled = on.IsChecked == true; MarkDirty(); RefreshTasks(); };
             Add(header, on, 1);
             var labels = new StackPanel { Margin = new Thickness(0, 2, 10, 2), VerticalAlignment = VerticalAlignment.Center };
@@ -182,6 +183,7 @@ public partial class MainWindow
             title.Margin = new(0, 0, 10, 0);
             heading.Children.Add(title);
             heading.Children.Add(Pill(Text(FeatureOrganization.TaskGroup(task), 11, false, "AccentBrush")));
+            heading.Children.Add(PageBadge(r => r.Resolve(task)));
             labels.Children.Add(heading);
             var summary = MonoText(Summary(task));
             summary.Margin = new(0, 5, 0, 0);
@@ -195,7 +197,7 @@ public partial class MainWindow
             if (expanded)
             {
                 body.Children.Add(Divider(13, 14));
-                if (localSurvival) body.Children.Add(Button("打开本地推衍", () => { routineGroup = "生存推衍"; Go("routine"); }, true));
+                if (localSurvival) body.Children.Add(Button("打开生存大冒险", () => { routineGroup = "生存大冒险"; Go("routine"); }, true));
                 else if (task.Kind == "dungeon") BuildPlanDungeonEditor(body, task);
                 else if (task.Kind == "daily") BuildRecipeFields(body, task, () => { MarkDirty(); UpdateSummary(task); });
                 else
@@ -215,7 +217,7 @@ public partial class MainWindow
                 Add(bar, remove, 1);
                 body.Children.Add(bar);
             }
-            var card = Card(body, new(16, 12, 16, 12)); card.Margin = new(0, 0, 4, 10);
+            var card = Card(body, new(16, 12, 16, 12), interactive: true); card.Margin = new(0, 0, 4, 10);
             if (expanded) { card.SetResourceReference(Border.BorderBrushProperty, "TintBorderBrush"); selectedCard = card; }
             planRows.Children.Add(card);
         }
@@ -258,6 +260,7 @@ public partial class MainWindow
         task.Enabled = true; Plan.Tasks.Add(task); selectedTask = task;
         planFacet = "全部"; dailyQuery = ""; onlyEnabled = false;
         MarkDirty(); LogLocal("已加入执行方案：" + TaskLabel(task)); page = "daily"; RenderPage();
+        ShowToast("已加入当前方案", "success");
         Dispatcher.BeginInvoke(new Action(() => RefreshTasks(true)));
     }
 
@@ -276,10 +279,17 @@ public partial class MainWindow
         foreach (var field in fields)
         {
             if (i % columns == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            field.Margin = new Thickness(0, 0, i % columns == columns - 1 ? 0 : 12, field.Margin.Bottom);
-            Add(grid, field, i % columns, i / columns); i++;
+            PlaceField(field, i++, columns);
+            grid.Children.Add(field);
         }
         return grid;
+    }
+
+    private static void PlaceField(FrameworkElement field, int index, int columns)
+    {
+        Grid.SetRow(field, index / columns);
+        Grid.SetColumn(field, index % columns);
+        field.Margin = new(0, 0, index % columns == columns - 1 ? 0 : 12, field.Margin.Bottom);
     }
     private FrameworkElement RohanPicker(ComboBox target,ComboBox tier)
     {
@@ -375,12 +385,13 @@ public partial class MainWindow
             return Field(label, combo);
         }
         panel.Children.Add(FormGrid([
-            Choice("功能", catalog.Families, family, next => { selection.FamilyId = next.Id; selection.RegionId = next.Regions[0].Id; selection.StageId = next.Regions[0].Stages[0].Id; ResetActivitySelection(task); }),
-            Choice("大图 / 分组", family.Regions, region, next => { selection.RegionId = next.Id; selection.StageId = next.Stages[0].Id; ResetActivitySelection(task); }),
-            Choice("小图 / 关卡", region.Stages, stage, next => { selection.StageId = next.Id; ResetActivitySelection(task); })
+            Choice("功能", catalog.Families, family, next => { selection.FamilyId = next.Id; selection.RegionId = next.Regions[0].Id; selection.StageId = PickerStages(next.Regions[0])[0].Id; ResetActivitySelection(task); }),
+            Choice("大图 / 分组", family.Regions, region, next => { selection.RegionId = next.Id; selection.StageId = PickerStages(next)[0].Id; ResetActivitySelection(task); }),
+            Choice("小图 / 关卡", PickerStages(region, stage), stage, next => { selection.StageId = next.Id; ResetActivitySelection(task); })
         ], 3));
         var variants=ActivityExecutionCatalog.Choices(stage.Id);
         if(variants.Count>1) panel.Children.Add(Choice(stage.Id==371119356?"任务选择":"难度",variants,variants.Single(v=>v.Id==selection.VariantId),next=>selection.VariantId=next.Id));
+        AddDungeonDrops(panel, task);
         if(stage.Id==371149108)
         {
             var basket=new CheckBox { Content="尝试使用 1 个蟠桃篮领取额外奖励",IsChecked=settings.AllowActivityItems,Margin=new Thickness(0,8,0,15) };
@@ -410,7 +421,7 @@ public partial class MainWindow
         price.Margin = new(0, 0, 0, 12);
         panel.Children.Add(price);
         panel.Children.Add(FormGrid([
-            Field("结算间隔 ms", NumberEditor(settings.SettlementDelayMs, task.InstanceId + ".settlement", value => { settings.SettlementDelayMs = value; Edited(); }, trackDirty: false)),
+            Field("结算间隔 ms", SettlementEditor(task, DungeonExecutionCatalog.Find(task), Edited, trackDirty: false)),
             Field("轮间等待 ms", NumberEditor(settings.BetweenRoundsMs, task.InstanceId + ".between", value => { settings.BetweenRoundsMs = value; Edited(); }, 0, false))
         ]));
         var resources = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };

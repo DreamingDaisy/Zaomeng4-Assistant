@@ -49,7 +49,7 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
     public static QuickStage[] Mainline(Catalog catalog)
     {
         var id = catalog.Families.Single(f => f.Name == "主线副本").Id;
-        return Options(catalog).Where(s => s.Family == id && s.Map.MapId is >= 1 and <= 65 &&
+        return Options(catalog).Where(s => s.Family == id && s.Map.MapId is >= 1 and <= 66 &&
             s.Map.SpecialEntranceId == 0).OrderBy(s => s.Map.MapId).ToArray();
     }
 
@@ -69,12 +69,21 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
         using var data=typeof(QuickStage).Assembly.GetManifestResourceStream("DreamAssistant.Core.Data.mainline-links.json")!;
         return System.Text.Json.JsonSerializer.Deserialize<Dictionary<int,string>>(data)!;
     });
+    private static string CleanAreaLabel(string text)
+    {
+        int hash = text.LastIndexOf(" #", StringComparison.Ordinal);
+        string name = hash > 0 ? text[..hash] : text;
+        if (name.EndsWith("-BOSS", StringComparison.OrdinalIgnoreCase) || name.EndsWith("_BOSS", StringComparison.OrdinalIgnoreCase))
+            return name[..^5] + " Boss 房";
+        return name;
+    }
     private string RoutePreview()
     {
         string label=Map.RouteLabel is {} route ? $"  ·  本轮路线 {route}" : "";
         if (!Links.Value.TryGetValue(Map.MapId,out var areas)) return label;
-        if (Map.ContinuationMaps is not [var room]) return label+"  ·  仅供参考 "+areas;
-        var others=areas.Split('、').Where(a=>!a.EndsWith($" #{room}",StringComparison.Ordinal)).ToArray();
+        if (Map.ContinuationMaps is not [var room])
+            return label+"  ·  仅供参考 "+string.Join("、",areas.Split('、').Select(CleanAreaLabel));
+        var others=areas.Split('、').Where(a=>!a.EndsWith($" #{room}",StringComparison.Ordinal)).Select(CleanAreaLabel).ToArray();
         return others.Length==0 ? label : label+"  ·  未进入 "+string.Join("、",others);
     }
     public static string Preview(IEnumerable<QuickStage> stages)=>string.Join(Environment.NewLine,stages.Select(s=>
@@ -83,7 +92,7 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
     public static RoutinePlan ClearRange(Catalog catalog, int first, int last,int delayMs=1000)
     {
         var range = Mainline(catalog).Where(s => s.Map.MapId >= first && s.Map.MapId <= last).ToArray();
-        if (first < 1 || last > 65 || first > last ||
+        if (first < 1 || last > 66 || first > last ||
             !range.Select(s => s.Map.MapId).SequenceEqual(Enumerable.Range(first, last - first + 1)))
             throw new ArgumentException("主线顺序不完整，请重新选择范围。");
         return new() { Name = $"一键通关 · {first}–{last}", Tasks = range.Select(s => s.TaskFor(1, true,delayMs)).ToList() };

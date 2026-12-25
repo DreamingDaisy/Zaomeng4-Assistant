@@ -24,7 +24,18 @@ public sealed class Catalog
     public List<ButtonDefinition> Buttons { get; set; } = [];
     public List<FeatureFamily> Families { get; set; } = [];
     public TaskDefinition Task(string id) => Tasks.Single(t => t.Id == id);
-    public ButtonDefinition Button(string id) => Buttons.Single(b => b.Id == id);
+    // Seasonal actions have no legacy desktop control. Keep the original
+    // button inventory unchanged and resolve saved plans via the operation table.
+    public ButtonDefinition? FindButton(string id)
+    {
+        if (id is "EVENT-1465" or "EVENT-1468")
+        {
+            var spec = DailyExecutionCatalog.Definitions.Single(d => d.Kind == "action" && d.DefinitionId == id);
+            return new() { Id = id, Name = spec.Name, OriginalPath = ["活动日常"], ExecutionAvailable = true };
+        }
+        return Buttons.SingleOrDefault(b => b.Id == id);
+    }
+    public ButtonDefinition Button(string id) => FindButton(id) ?? throw new InvalidOperationException("未找到功能入口。");
     public StageDefinition Stage(uint id) => Families.SelectMany(f => f.Regions).SelectMany(r => r.Stages).Single(s => s.Id == id);
 
     public static Catalog Load()
@@ -33,7 +44,7 @@ public sealed class Catalog
             ?? throw new InvalidDataException("未找到内置功能目录。");
         var catalog = JsonSerializer.Deserialize<Catalog>(stream, JsonFormat.Options)
             ?? throw new InvalidDataException("功能目录为空。");
-        if (catalog.Tasks.Count != 34 || catalog.Tasks.Sum(t => t.Fields.Count) != 75 || catalog.Buttons.Count != 369)
+        if (catalog.Tasks.Count != 34 || catalog.Tasks.Sum(t => t.Fields.Count) != 75 || catalog.Buttons.Count != 370)
             throw new InvalidDataException("内置目录完整性检查未通过。");
         return catalog;
     }

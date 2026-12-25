@@ -3967,5 +3967,89 @@
         "Count": 1
       }
     ]
+  },
+  "10185": {
+    "DungeonId": 3010,
+    "Locations": [
+      {
+        "Id": 3010,
+        "Name": "须弥山"
+      }
+    ],
+    "TaskName": "挑战化蛇",
+    "RewardId": 10185,
+    "Group": "normal",
+    "Souls": 21396126,
+    "Experience": 751160,
+    "Items": [
+      {
+        "Id": 197000004,
+        "Name": "1级宝石袋",
+        "Count": 1
+      }
+    ]
+  },
+  "10186": {
+    "DungeonId": 3001,
+    "Locations": [
+      {
+        "Id": 3001,
+        "Name": "平安村"
+      }
+    ],
+    "TaskName": "护送小童",
+    "RewardId": 10186,
+    "Group": "normal",
+    "Souls": 18633395,
+    "Experience": 525122,
+    "Items": [
+      {
+        "Id": 197000100,
+        "Name": "幻响宝箱",
+        "Count": 1
+      }
+    ]
+  },
+  "10187": {
+    "DungeonId": 3002,
+    "Locations": [
+      {
+        "Id": 3002,
+        "Name": "平安村"
+      }
+    ],
+    "TaskName": "守卫小童",
+    "RewardId": 10187,
+    "Group": "normal",
+    "Souls": 23432906,
+    "Experience": 660381,
+    "Items": [
+      {
+        "Id": 197000100,
+        "Name": "幻响宝箱",
+        "Count": 1
+      }
+    ]
+  },
+  "10188": {
+    "DungeonId": 3003,
+    "Locations": [
+      {
+        "Id": 3003,
+        "Name": "平安村"
+      }
+    ],
+    "TaskName": "追捕鱼精",
+    "RewardId": 10188,
+    "Group": "normal",
+    "Souls": 14116209,
+    "Experience": 397820,
+    "Items": [
+      {
+        "Id": 197000100,
+        "Name": "幻响宝箱",
+        "Count": 1
+      }
+    ]
   }
 }

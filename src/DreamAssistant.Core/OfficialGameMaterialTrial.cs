@@ -38,7 +38,7 @@ public sealed partial class OfficialGameAccountAdapter
             var current = RequireWorker(account);
             if (ReadState().Selected?.Key != save) throw new InvalidOperationException("请先进入存档。");
             var fields = new Dictionary<string, object?> { ["runId"] = runId.ToString("D") };
-            if (begin) { fields["mapId"] = mapId; fields["doNotClear"] = doNotClear; fields["allowPointCurrency"] = allowPointCurrency; if(allowPointCurrency) { fields["pointBudget"]=pointBudget;fields["expectedPointCost"]=expectedPointCost; } if (mapId>65) fields["reserveStamina"] = reserveStamina; if (specialEntranceId!=0) fields["entranceId"] = specialEntranceId; if (allowActivityItems) fields["allowActivityItems"]=true; }
+            if (begin) { fields["mapId"] = mapId; fields["doNotClear"] = doNotClear; fields["allowPointCurrency"] = allowPointCurrency; if(allowPointCurrency) { fields["pointBudget"]=pointBudget;fields["expectedPointCost"]=expectedPointCost; } if (mapId>66) fields["reserveStamina"] = reserveStamina; if (specialEntranceId!=0) fields["entranceId"] = specialEntranceId; if (allowActivityItems) fields["allowActivityItems"]=true; }
             var result = await RequestAsync(current, begin ? "material-begin" : "material-settle", fields, cancellationToken).ConfigureAwait(false);
             if (!result.TryGetProperty("session", out var session)) throw InvalidResponse();
             var observed = ParseState(session, account.AccountId);
@@ -51,7 +51,7 @@ public sealed partial class OfficialGameAccountAdapter
             if (trial.TryGetProperty("error",out var e) && e.ValueKind != JsonValueKind.Null)
             {
                 error = e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-                if (error is not ("EntryUnconfirmed" or "EntryRejected" or "BagSpaceInsufficient" or "SettlementUnconfirmed" or "SettlementRejected" or "DropFormatUnsupported" or "ResourceUnverified" or "InsufficientStamina" or "QuotaExhausted" or "PointQuoteChanged" or "PointBudgetExceeded" or "InsufficientPoints")) throw InvalidResponse();
+                if (error is not ("EntryUnconfirmed" or "EntryRejected" or "LevelNotMet" or "PrerequisiteNotMet" or "EventClosed" or "NotOpen" or "BagSpaceInsufficient" or "SettlementUnconfirmed" or "SettlementRejected" or "DropFormatUnsupported" or "ResourceUnverified" or "InsufficientStamina" or "QuotaExhausted" or "PointQuoteChanged" or "PointBudgetExceeded" or "InsufficientPoints")) throw InvalidResponse();
             }
             if ((status is "entered" or "confirmed") != (error is null)) throw InvalidResponse();
             int? rewards = null;

@@ -25,8 +25,8 @@ class MaterialTests(unittest.TestCase):
             self.assertFalse(case['follow'])
             self.assertEqual(m.MAP_RULES[case['mapId']]['phases'],[case['mapId']])
     def test_all_mainline_maps_and_both_clear_modes_preserve_source_notice_order(self):
-        self.assertTrue(set(range(1,66)) <= m.SUPPORTED_MAPS)
-        for mid in range(1,66):
+        self.assertTrue(set(range(1,67)) <= m.SUPPORTED_MAPS)
+        for mid in range(1,67):
             for non_clear in (True,False):
                 calls=[]
                 def send(route,body):
@@ -38,10 +38,28 @@ class MaterialTests(unittest.TestCase):
                 self.assertEqual(t.begin(r,send)['status'],'entered');self.assertEqual(t.settle(r['runId'],send)['status'],'confirmed')
                 self.assertEqual([x[0] for x in calls],[m.CREATE]+[m.BOSS]*m.MAP_RULES[mid]['bossNotices']+[m.FINISH,m.SETTLE])
                 self.assertEqual(calls[-1][1]['completed'],0 if non_clear else 16777217)
+    def test_moyin_entry_and_boss_use_ordinary_zero_notice_protocol(self):
+        trial=m.MaterialTrial()
+        calls=[]
+        def send(route,body):
+            calls.append((route,body))
+            if route==m.CREATE:
+                value=entry()
+                value['drops']['id']=body['mid']
+                return value
+            return {'code':200}
+        for mid in (66,1053):
+            self.assertEqual(m.MAP_RULES[mid]['controlId'],372600066)
+            r=dict(request(),mapId=mid,doNotClear=False)
+            self.assertEqual(trial.begin(r,send)['status'],'entered')
+            self.assertEqual(trial.settle(r['runId'],send)['status'],'confirmed')
+        self.assertEqual([route for route,_ in calls],[m.CREATE,m.FINISH,m.SETTLE]*2)
+        self.assertEqual([body['mid'] for route,body in calls if route==m.CREATE],[66,1053])
+
     def test_mainline_room_requires_ordinary_parent_and_matching_mode(self):
         rooms={rule['previousMap']:mid for mid,rule in m.MAP_RULES.items() if rule.get('mainlineRoom')}
-        self.assertEqual(len(rooms),22)
-        self.assertEqual([rooms[i] for i in (48,60,62,64)],[1026,1044,1047,1049])
+        self.assertEqual(len(rooms),23)
+        self.assertEqual([rooms[i] for i in (48,60,62,64,66)],[1026,1044,1047,1049,1053])
         for root,room in rooms.items():
             for mode in (True,False):
                 t=m.MaterialTrial()

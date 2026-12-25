@@ -1,10 +1,13 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using DreamAssistant.Core;
@@ -57,11 +60,18 @@ public partial class MainWindow : Window
         firstRunOnboardingPending = !readOnlyUseBuild && captureDirectory is null && !existingWorkspace && !HasCompletedOnboarding();
         state = store.Load();
         InitializeComponent();
+        // A nonzero glass inset lets DWM own the window region and shadow on Windows 11.
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            System.Windows.Shell.WindowChrome.GetWindowChrome(this).GlassFrameThickness = new Thickness(1);
+        SourceInitialized += (_, _) => ApplyWindowChrome(state.Theme);
+        PreviewKeyDown += HandleWindowKeys;
+        PreviewMouseDown += ClearBackgroundFocus;
         if (readOnlyUseBuild)
         {
             Title = "造梦行囊 · 物资只读版";
             BuildLabel.Text = "物资只读版";
         }
+        UiProps.SetBadgeText(EventsNav, CurrentEventsCatalog.Items.Count.ToString());
         InitializeAccountBridge();
         ApplyTheme(state.Theme);
         BindProfiles();
@@ -73,7 +83,7 @@ public partial class MainWindow : Window
         InputBindings.Add(new KeyBinding(ApplicationCommands.Save, new KeyGesture(Key.S, ModifierKeys.Control)));
         Closing += OnClosing;
         Closed += (_, _) => {onlineIcons?.Dispose();workspaceLease.Dispose();};
-        if (captureDirectory is not null) Loaded += CapturePages;
+        if (captureDirectory is not null) Loaded += (_, _) => CapturePages(args.Contains("--compact-dark-checks") || args.Contains("--compact-dark"));
         else if(!readOnlyUseBuild) ContentRendered+=ShowUnreadNotice;
         if(!readOnlyUseBuild)InitializeUpdates();
     }
@@ -96,14 +106,25 @@ public partial class MainWindow : Window
     {
         var tab = Button(label, select);
         tab.Style = Resource<Style>("UnderlineTabButton");
+        tab.Margin = new(1, 0, 1, 0);
         UiProps.SetIsActive(tab, active);
         return tab;
     }
-    private Border Card(UIElement child, Thickness? padding = null)
+    private Border SegmentedTrack(WrapPanel tabs) => new() { Style = Resource<Style>("SegmentedTrack"), Child = tabs };
+
+    private Border Card(UIElement child, Thickness? padding = null, bool interactive = false)
     {
-        var border = new Border { Child = child, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = padding ?? new Thickness(18) };
-        border.SetResourceReference(Border.BackgroundProperty, "CardBrush");
-        border.SetResourceReference(Border.BorderBrushProperty, "TopHighlightBrush");
+        var border = new Border { Child = child, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), Padding = padding ?? new Thickness(18) };
+        border.SetResourceReference(Border.BackgroundProperty, "CardSurfaceBrush");
+        if (interactive) border.Style = Resource<Style>("InteractiveCard");
+        else border.SetResourceReference(Border.BorderBrushProperty, "TopHighlightBrush");
+        return border;
+    }
+    private Border HeroCard(UIElement child, Thickness? padding = null)
+    {
+        var border = Card(child, padding);
+        border.SetResourceReference(Border.BackgroundProperty, "HeroSurfaceBrush");
+        border.SetResourceReference(Border.BorderBrushProperty, "TintBorderBrush");
         return border;
     }
     private static Grid Columns(params GridLength[] widths)
@@ -143,6 +164,7 @@ public partial class MainWindow : Window
             RefreshFooter();
             FooterStatus.Text = $"已保存 {DateTime.Now:HH:mm} · {ConnectionStatusText()}";
             LogLocal("已保存方案：" + Plan.Name);
+            ShowToast("配置已保存", "success");
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -188,14 +210,15 @@ public partial class MainWindow : Window
     {
         if (page!="farming" || state.ActiveProfileId!=catalogDungeonProfile) catalogDungeon=null;
         PageHost.Children.Clear();
-        planRows = null; routineItems = null; refreshCaptureActions=null;
+        planRows = null; routineItems = null; refreshCaptureActions=null; refreshPageActions=null;
         inventoryRefreshButton = null;
-        foreach (var nav in new[] { DailyNav, RoutineNav, FarmingNav, InventoryNav, CompanionsNav, CatalogNav, HistoryNav, SettingsNav })
+        foreach (var nav in JumpPages)
             UiProps.SetIsActive(nav, (string)nav.Tag == page);
         switch (page)
         {
             case "daily": RenderDaily(); break;
             case "routine": RenderRoutineHub(); break;
+            case "events": RenderCurrentEvents(); break;
             case "inventory": RenderInventory(); break;
             case "companions": RenderCompanions(); break;
             case "catalog": RenderCatalog(); break;
@@ -204,6 +227,17 @@ public partial class MainWindow : Window
             case "history": RenderHistory(); break;
             case "settings": RenderSettings(); break;
         }
+        if (captureDirectory is null && PageHost.Children.Count == 1 && SystemParameters.ClientAreaAnimation)
+        {
+            var root = PageHost.Children[0];
+            var offset = new TranslateTransform();
+            root.RenderTransform = offset;
+            var duration = TimeSpan.FromMilliseconds(135);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            root.BeginAnimation(OpacityProperty, new DoubleAnimation(0.72, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+            offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(6, 0, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        }
+        SchedulePageSync();
         RefreshFooter();
     }
     private Grid PageLayout(string title, string description, UIElement? right = null)
@@ -312,6 +346,10 @@ public partial class MainWindow : Window
         try { store.ExportPlan(Plan, dialog.FileName); FooterStatus.Text = "方案已导出"; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Notice("导出失败。" + ex.Message); }
     }
+    private IEnumerable<ButtonDefinition> VisibleFeatures() => catalog.Buttons.Where(b =>
+        !b.OriginalPath.Contains("活动日常") &&
+        (!b.OriginalPath.Contains("活动副本") || CurrentEventsCatalog.IsActiveDungeon(b.OriginalControlId)));
+
     private void RenderCatalog()
     {
         var root = PageLayout("功能资料", "检索功能条目、原版名称与归属分类");
@@ -320,7 +358,7 @@ public partial class MainWindow : Window
         var search = new TextBox { Text = catalogQuery, Tag = "搜索名称或原版编号…", ToolTip = "支持功能名、控件原名和编号" };
         UiProps.SetIconData(search, UiProps.Search);
         search.TextChanged += (_, _) => { catalogQuery = search.Text; RefreshFeatures(); };
-        var groups = new List<string> { "全部分类" }; groups.AddRange(catalog.Buttons.Select(FeatureRoutes.Category).Distinct().Order());
+        var groups = new List<string> { "全部分类" }; groups.AddRange(VisibleFeatures().Select(FeatureRoutes.Category).Distinct().Order());
         var group = new ComboBox { ItemsSource = groups, SelectedItem = catalogGroup };
         group.SelectionChanged += (_, _) => { catalogGroup = (string)group.SelectedItem; RefreshFeatures(); };
         Add(tools, search, 0); Add(tools, group, 2); Add(content, tools, 0);
@@ -336,7 +374,7 @@ public partial class MainWindow : Window
         if (featureList is null || page != "catalog") return;
         binding = true; featureList.Items.Clear();
         var query=catalogQuery.Trim();
-        foreach (var feature in catalog.Buttons.Where(b => (catalogGroup == "全部分类" || FeatureRoutes.Category(b) == catalogGroup) && (b.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || b.OriginalName.Contains(query, StringComparison.OrdinalIgnoreCase) || b.Id.Contains(query,StringComparison.OrdinalIgnoreCase))))
+        foreach (var feature in VisibleFeatures().Where(b => (catalogGroup == "全部分类" || FeatureRoutes.Category(b) == catalogGroup) && (b.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || b.OriginalName.Contains(query, StringComparison.OrdinalIgnoreCase) || b.Id.Contains(query,StringComparison.OrdinalIgnoreCase))))
         {
             var row = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto); row.Margin = new(12, 10, 12, 10);
             var labels = new StackPanel { Margin = new Thickness(0, 0, 8, 0) }; labels.Children.Add(Text(feature.Name, 14, true));
@@ -369,7 +407,7 @@ public partial class MainWindow : Window
         var route=FeatureRoutes.Resolve(feature);
         if (route.Page=="survival")
         {
-            detailHost.Children.Add(Button("打开本地推衍", () => { routineGroup = "生存推衍"; Go("routine"); }, true));
+            detailHost.Children.Add(Button("打开生存大冒险", () => { routineGroup = "生存大冒险"; Go("routine"); }, true));
         }
         else
         {
@@ -479,20 +517,22 @@ public partial class MainWindow : Window
         edition.Margin = new(10, 0, 0, 0);
         heading.Children.Add(edition);
         about.Children.Add(heading);
-        var scope = HelpText("免费开源的《造梦西游4》桌面助手（GPL-3.0 协议），涵盖日常方案编排、副本刷取、背包与装备整理、打造与商城预算、宠物坐骑筛选及九转炼丹推衍。");
+        var scope = HelpText("免费开源的《造梦西游4》桌面助手（GPL-3.0 协议），涵盖一键日常与生存大冒险、当期活动、副本刷取、背包与装备整理、打造与商城预算及宠物坐骑筛选。");
         scope.Margin = new(0, 12, 0, 0);
         about.Children.Add(scope);
         stack.Children.Add(Card(about));
         Add(root, Scroll(stack), 0, 1);
     }
-    private void ToggleTheme(object sender, RoutedEventArgs e) =>
-        ChangeTheme(state.Theme == "dark" ? "light" : "dark");
+    private void ToggleTheme(object sender, RoutedEventArgs e) => SwitchTheme();
+
+    private void SwitchTheme() => ChangeTheme(state.Theme == "dark" ? "light" : "dark");
 
     private void ChangeTheme(string theme)
     {
         if (state.Theme == theme) return;
         state.Theme = theme;
         ApplyTheme(theme);
+        ShowToast(theme == "dark" ? "已切换为玄墨深色" : "已切换为宣纸浅色");
         MarkDirty();
         // Preserve in-progress inputs, selections and scroll offsets on the workbench.
         if (page == "settings") RenderPage();
@@ -500,6 +540,7 @@ public partial class MainWindow : Window
     private void ApplyTheme(string theme)
     {
         ThemePalette.Apply(theme);
+        ApplyWindowChrome(theme);
         OnboardingScrim.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(
             theme == "dark" ? "#8C090B0E" : "#5C1B1713"));
         RefreshItemColors(theme);
@@ -508,6 +549,61 @@ public partial class MainWindow : Window
             ? "M15 10 A5 5 0 1 1 5 10 A5 5 0 1 1 15 10 M10 0 V2 M10 18 V20 M0 10 H2 M18 10 H20 M3 3 L4.5 4.5 M15.5 15.5 L17 17 M3 17 L4.5 15.5 M15.5 4.5 L17 3"
             : "M9 1 A9 9 0 1 0 19 12 A8 8 0 0 1 9 1 Z");
     }
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    private void ApplyWindowChrome(string theme)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        try
+        {
+            const int DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+            const int DWMWCP_ROUND = 2;
+            int round = DWMWCP_ROUND, dark = theme == "dark" ? 1 : 0;
+            // Unsupported attributes return a failing HRESULT and leave the WPF chrome intact.
+            DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { }
+    }
+
+    private AnimationClock? toastClock;
+
+    private void ShowToast(string message, string tone = "info")
+    {
+        if (captureDirectory is not null) return;
+        ToastText.Text = message;
+        ToastDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, tone switch
+        {
+            "success" => "SuccessBrush", "error" => "ErrorBrush", _ => "AccentBrush"
+        });
+        // Replacing a WPF animation alone does not cancel the old clock's Completed event.
+        if (toastClock is not null)
+        {
+            toastClock.Completed -= HideToast;
+            toastClock.Controller?.Remove();
+        }
+        var animation = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+        animation.KeyFrames.Add(new LinearDoubleKeyFrame(ToastHud.Opacity, TimeSpan.Zero));
+        animation.KeyFrames.Add(new LinearDoubleKeyFrame(1, TimeSpan.FromMilliseconds(140)));
+        animation.KeyFrames.Add(new LinearDoubleKeyFrame(1, TimeSpan.FromMilliseconds(2140)));
+        animation.KeyFrames.Add(new LinearDoubleKeyFrame(0, TimeSpan.FromMilliseconds(2320)));
+        toastClock = animation.CreateClock();
+        toastClock.Completed += HideToast;
+        ToastHud.Visibility = Visibility.Visible;
+        ToastHud.ApplyAnimationClock(OpacityProperty, toastClock);
+    }
+
+    private void HideToast(object? sender, EventArgs e)
+    {
+        if (sender != toastClock) return;
+        ToastHud.Visibility = Visibility.Collapsed;
+        ToastHud.ApplyAnimationClock(OpacityProperty, null);
+        toastClock = null;
+    }
+
     private string? AskName(string title, string label, string initial)
     {
         var dialog = new AppDialog(this, title, 430);
@@ -539,11 +635,29 @@ public partial class MainWindow : Window
         var response = AppDialog.ShowMessage(this, "保存更改后退出？", "你有未保存的更改。", "保存并退出", "不保存退出", "继续编辑");
         if (response == DialogChoice.Cancel || response == DialogChoice.Primary && !TrySave()) e.Cancel = true;
     }
+    private static bool IsInteractiveTarget(DependencyObject? target)
+    {
+        while (target != null)
+        {
+            if (target is TextBox or ComboBox or ListBoxItem or System.Windows.Controls.Button or CheckBox or Expander or DataGrid)
+                return true;
+            // Inline text (including the resource balances) has a content parent, not a visual parent.
+            target = target is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(target) : LogicalTreeHelper.GetParent(target);
+        }
+        return false;
+    }
+
+    private void ClearBackgroundFocus(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInteractiveTarget(e.OriginalSource as DependencyObject)) return;
+        FocusManager.SetFocusedElement(this, null);
+        Keyboard.ClearFocus();
+    }
+
     private void HeaderDrag(object sender, MouseButtonEventArgs e)
     {
-        DependencyObject? target = e.OriginalSource as DependencyObject;
-        while (target is not null && target != sender)
-        { if (target is System.Windows.Controls.Button or ComboBox or TextBox) return; target = VisualTreeHelper.GetParent(target); }
+        if (IsInteractiveTarget(e.OriginalSource as DependencyObject)) return;
         if (e.ClickCount == 2) WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
         else if (e.LeftButton == MouseButtonState.Pressed) DragMove();
     }
@@ -551,7 +665,7 @@ public partial class MainWindow : Window
     private void Maximize(object sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void CloseWindow(object sender, RoutedEventArgs e) => Close();
 
-    private async void CapturePages(object sender, RoutedEventArgs e)
+    private async void CapturePages(bool compactChecks)
     {
         if (captureDirectory is null) return;
         try
@@ -568,10 +682,18 @@ public partial class MainWindow : Window
                 state.ActiveProfile.FarmingDraft = sample.Copy();
                 LogLocal("布局检查：载入离线配置样例，未启动游戏。", true);
             }
-            // The in-process fixture screenshots have a -light suffix.
-            state.Theme = "light";
+            var originalSize = (Width, Height);
+            if (compactChecks) (Width, Height) = (MinWidth, MinHeight);
+            state.Theme = compactChecks ? "dark" : "light";
             ApplyTheme(state.Theme);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             await RunPlannerUiChecksAsync();
+            if (compactChecks)
+            {
+                (Width, Height) = originalSize;
+                state.Theme = "light";
+                ApplyTheme(state.Theme);
+            }
             routineGroup = "普通任务";
             var before = DateTimeOffset.UtcNow;
             new InventoryComparisonJournal(store.DirectoryPath, state.ActiveProfileId).Write(new(before, before.AddMinutes(5),
@@ -590,7 +712,7 @@ public partial class MainWindow : Window
             Capture(Path.Combine(captureDirectory, "daily-compact.png"));
             CaptureCompactMonitor(captureDirectory);
             await CaptureWorkbenchPreviews(captureDirectory);
-            File.WriteAllText(Path.Combine(captureDirectory, "render-scope.txt"), "Application WPF visual tree rendering: planner, daily hub, survival, alchemy, inventory, companions, farming, account, catalog, history, settings and migration. Both themes and compact planner. Offline fixtures in isolated capture profile. No game or security setting operations.\n");
+            File.WriteAllText(Path.Combine(captureDirectory, "render-scope.txt"), "Application WPF visual tree rendering: planner, daily hub, current events, survival, alchemy, inventory, companions, farming, account, catalog, history, settings and migration. Both themes and compact planner. Offline fixtures in isolated capture profile. No game or security setting operations.\n");
             var probeRoot=Path.Combine(captureDirectory,"blank-browser-profile");
             var probeDefault=new WebLoginSlot(Guid.Empty,"默认登录").DirectoryUnder(probeRoot);
             var probeExtra=new WebLoginSlot(Guid.NewGuid(),"样例").DirectoryUnder(probeRoot);
@@ -613,11 +735,11 @@ public partial class MainWindow : Window
             Capture(Path.Combine(directory, $"{name}-{state.Theme}.png"));
         }
 
-        foreach (var section in new[] { "routine", "inventory", "farming", "account", "catalog", "settings" })
+        foreach (var section in new[] { "routine", "events", "inventory", "farming", "account", "catalog", "settings" })
         {
             page = section;
             RenderPage();
-            await Save(section);
+            await Save(section == "events" ? "current-events" : section);
         }
         // The compact dark companions view is captured with the other bag samples.
         if (state.Theme == "light")
@@ -637,14 +759,13 @@ public partial class MainWindow : Window
         RenderPage();
         await Save("alchemy");
 
-        routineGroup = "生存推衍";
+        routineGroup = "生存大冒险";
         int[] questions = [1001, 2005, 2008, 3003, 3004, 3009, 4001, 4002, 4006, 5004];
         survivalPreviewIds = string.Join(", ", questions);
         survivalPreviewQuestionCount = questions.Length;
         survivalPreviewRoute = SurvivalPreview.Solve(questions, SurvivalAttributes.From(SurvivalPreview.Starters[0].Values));
         RenderPage();
         UpdateLayout();
-        Descendants<Expander>(PageHost).Single(e => Equals(e.Header, "逐题推衍明细")).IsExpanded = true;
         await Save("survival");
         routineGroup = "普通任务";
 
@@ -855,6 +976,7 @@ public partial class MainWindow : Window
         {
             if (pinned) MonitorToggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             CheckDrawer(pinned);
+            if (pinned) Capture(Path.Combine(directory, "monitor-idle-compact-dark.png"));
             try
             {
                 materialTrialActive = true;

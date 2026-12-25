@@ -398,7 +398,7 @@ public partial class MainWindow
             stop.Click += (_, _) => { stop.Content = "正在停止"; stop.IsEnabled = false; };
             actions.Children.Add(stop);
         }
-        inventoryRefreshButton = new Button { Content = "刷新背包", Style = Resource<Style>("PrimaryButton"), Margin = new Thickness(0, 0, 7, 0) };
+        inventoryRefreshButton = new Button { Content = "刷新背包", Style = Resource<Style>("AccentTintButton"), Margin = new Thickness(0, 0, 7, 0) };
         UiProps.SetIconData(inventoryRefreshButton, "M16 7 A7 7 0 1 0 16 12 M16 2 V7 H11");
         inventoryRefreshButton.Click += async (_, _) => await ReadInventoryAsync();
         inventoryRefreshButton.IsEnabled = CanReadInventory;

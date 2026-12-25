@@ -7,6 +7,12 @@ namespace DreamAssistant.Desktop;
 
 public partial class MainWindow
 {
+    private static string FormatCountdown(long ms)
+    {
+        long minutes = (ms + 59_999) / 60_000;
+        return minutes >= 60 ? $"{minutes / 60} 小时 {minutes % 60} 分钟" : $"{minutes} 分钟";
+    }
+
     private TextBlock WantedReward(string label)
     {
         var reward = Text(label, 12.5, false, "AccentBrush");
@@ -57,8 +63,8 @@ public partial class MainWindow
         dialog.Body.Children.Add(group);
         dialog.Body.Children.Add(Field("普通悬赏类型",filters));
         read.IsEnabled=captureDirectory==null && AccountState.ResourceContext!=null && !readOnlyUseBuild;
-        var hint=HelpText(sample!=null ? "离线示例" : read.IsEnabled ?
-            "查询会请求游戏更新悬赏列表，可能改变当前列表。不会代为接取或交付。" : "进入存档后可查询。离线也可配置方案。");
+        const string queryHint = "悬赏列表会随官方倒计时自动刷新；查询实时列表不消耗点券，也不会代为接取或交付。";
+        var hint=HelpText((sample!=null ? "离线示例 · " : read.IsEnabled ? "" : "进入存档后可查询。") + queryHint);
         dialog.Body.Children.Add(hint);
         var query=new TextBox {Tag="查找任务、地点、状态、奖励或编号",MaxLength=96,Margin=new(0,10,0,0)};
         System.Windows.Automation.AutomationProperties.SetName(query,"搜索悬赏和奖励");
@@ -93,7 +99,9 @@ public partial class MainWindow
                 if (enabled!=true) continue;
                 var branch=rows.SingleOrDefault(r=>r.Group==key);
                 var title=Text(name+"  ·  "+(branch==null ? "本次没有返回此类数据" :
-                    $"剩余 {branch.Remaining}/{branch.Maximum} 次"),15,true);
+                    $"{(key=="normal"?"今日":"本周")}剩余 {branch.Remaining}/{branch.Maximum} 次"),15,true);
+                if (key=="normal" && branch?.RemainTimeMs is long ms && ms>0)
+                    title.Text += $"  ·  距下次自动刷新约 {FormatCountdown(ms)}";
                 title.Margin=new(0,14,0,8);
                 list.Children.Add(title);
                 if (branch==null) continue;
@@ -103,7 +111,14 @@ public partial class MainWindow
                 foreach(var row in visible)
                 {
                     var cell=new StackPanel();
-                    cell.Children.Add(Text($"{row.Name}  ·  {row.Id}  ·  {row.StateText}",13,true));
+                    var heading = new WrapPanel();
+                    var label = Text($"{row.Name}  ·  {row.Id}  ·  {row.StateText}",13,true);
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    label.Margin = new(0,0,10,0);
+                    heading.Children.Add(label);
+                    if (branch.DoubleRewardIds?.Contains(row.Id)==true)
+                        heading.Children.Add(Pill(Text("双倍奖励 · 消耗 2 次",11,true,"AccentBrush")));
+                    cell.Children.Add(heading);
                     if (!row.Known) cell.Children.Add(HelpText("本地未收录，执行时跳过。"));
                     else if (row.Target.Length!=0 && row.Target!=row.Name) cell.Children.Add(HelpText(row.Target.Replace("<br>","\n")));
                     if(QuestReward.For(row,key) is {} prize)
@@ -138,7 +153,7 @@ public partial class MainWindow
                         };
                         menu.Items.Add(narrow);
                     }
-                    if(row.SelectedTask(key) is {} draft && branch.Remaining>0)
+                    if(row.SelectedTask(key) is {} draft && branch.AcceptanceCost(row)<=branch.Remaining)
                     {
                         var pick=Button("配置此条悬赏…",()=>{
                             if(busy || !card.IsVisible || loadedContext==null || loadedContext!=AccountState.ResourceContext ||
@@ -194,7 +209,7 @@ public partial class MainWindow
                 var result=await accountAdapter.ReadWantedAsync(account,context.Save,timeout.Token);
                 if (!dialog.IsVisible || accountUiClosed) return;
                 if (context!=AccountState.ResourceContext) { hint.Text="存档已变化，请重新查询。";return; }
-                loadedContext=context;rows=result;hint.Text=$"已于 {DateTime.Now:HH:mm:ss} 查询。再次查询可能更新游戏内列表。";
+                loadedContext=context;rows=result;hint.Text=$"已于 {DateTime.Now:HH:mm:ss} 查询。{queryHint}";
             }
             catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
             { hint.Text="悬赏列表未能核对，请同步存档后重试。"; }

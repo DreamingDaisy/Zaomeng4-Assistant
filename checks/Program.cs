@@ -71,6 +71,24 @@ Check("item_batch_binds_player_rechecks_stock_and_stops_on_uncertainty",()=>
     }
     Assert(ItemUseBatch.Gains(view.Items!,new(10,2,[Unit(1),Unit(2) with {ItemId=88,Name="奖品"}])).Single()=="奖品 × 2","gains");
 });
+Check("wanted_v596_rewards_and_acceptance_cost",()=>
+{
+    foreach (int id in new[] {10185,10186,10187,10188})
+        Assert(QuestReward.Wanted(id,"normal") is { Items.Length:1, Locations.Length:1 } prize &&
+            prize.RewardId==id && prize.DungeonId==prize.Locations[0].Id,"reward binding");
+    Assert(QuestReward.Wanted(10185,"normal") is { Souls:21396126, Experience:751160 },"reward totals");
+    var row=new WantedRow(10185,"挑战化蛇","守卫须弥",true,"open");
+    var group=new WantedGroup("normal",5,4,[row]) { DoubleRewardIds=[10185], RemainTimeMs=35000 };
+    Assert(group.DirectTask(row)==null && (group with {Used=3}).DirectTask(row)!=null,"double cost");
+    foreach(var state in new[]{"accepted","ready"})
+    {
+        var active=row with {Status=state};
+        Assert((group with {Used=5,Rows=[active]}).DirectTask(active)?.Daily.TaskAction==
+            (state=="ready"?"claim":"complete"),"resume at cap");
+    }
+    Assert(!WantedGroup.Valid([group with {DoubleRewardIds=[10185,10185]}]) &&
+        !WantedGroup.Valid([group with {RemainTimeMs=-1}]),"metadata");
+});
 Check("direct_wanted_uses_exact_status_and_category",()=>
 {
     foreach(var (category,id,other) in new[]{("normal",10031,10032),("shenyu",11001,11002)})
@@ -106,7 +124,8 @@ Check("palace_3006_wanted_quota_and_selected_identity",()=>
         palace.Tasks.All(t=>t.DefinitionId=="QUEST-WANTED" && t.Daily.TaskAction=="complete") &&
         palace.Tasks.Select(t=>t.Values["taskId"]).SequenceEqual([10021,10018]),"selected palace only");
     Assert(PalaceSouls.Available(group).Length==2 && PalaceSouls.Plan(group,[other])==null &&
-        PalaceSouls.Plan(group,[open,open])==null && PalaceSouls.Plan(group with {Used=4},[taken,open])==null &&
+        PalaceSouls.Plan(group,[open,open])==null && PalaceSouls.Plan(group with {Used=4},[taken,open])!=null &&
+        PalaceSouls.Plan(group with {Used=5},[taken,open])==null &&
         PalaceSouls.Plan(group,[taken with {Status="open"}])==null,"do not substitute");
 });
 Check("capture_release_filters_identity_and_rechecks_after_each",()=>
@@ -305,7 +324,7 @@ Check("wanted_reward_task_class_and_explicit_reward_id",()=>
 {
     var normal=new WantedRow(10031,"挑战化蛇","守卫须弥",true,"ready");
     var special=new WantedRow(11002,"深渊逃脱","深渊逃脱",true,"open");
-    Assert(QuestReward.WantedCount==189 && QuestReward.For(normal,"normal") is {Souls:13928,Items:[{Name:"1级宝石袋"}]},"normal");
+    Assert(QuestReward.WantedCount==193 && QuestReward.For(normal,"normal") is {Souls:13928,Items:[{Name:"1级宝石袋"}]},"normal");
     Assert(QuestReward.For(special,"shenyu") is {RewardId:17001,Items:[{Name:"莲珠珍宝箱"}]} &&
         special.MatchesSearch("199100032","shenyu") && special.MatchesSearch("17001","shenyu"),"different task and reward IDs");
     Assert(QuestReward.For(normal,"shenyu")==null && QuestReward.For(special with {Known=false},"shenyu")==null &&
@@ -403,17 +422,20 @@ Check("quick_mainline_partial_range_scoped_to_save_and_profile",()=>
         QuickCompletion.Unconfirmed(source,options,[run,run with {Status="completed",StartedAt=run.StartedAt.AddMinutes(1)}])==null,"foreign or superseded");
     Assert(QuickCompletion.Unconfirmed(source,options,[run with {Tasks=steps.Reverse().ToArray()}])==null,"invalid order");
     string preview=QuickStage.Preview(options);
-    Assert(preview.Split(Environment.NewLine).Length==65 && preview.Contains("伏藏龙-BOSS #1049") &&
-        preview.Contains("未进入 魔将百臂-BOSS #1050") && preview.Contains("金蟾宝宫-BOSS #1051"),"linked references");
+    Assert(preview.Split(Environment.NewLine).Length==66 && preview.Contains("伏龙宝树 → 伏藏龙 Boss 房") &&
+        preview.Contains("未进入 魔将百臂 Boss 房") && preview.Contains("金蟾宝宫 → Boss 房") &&
+        preview.Contains("魔音幽谷 → Boss 房") && !preview.Contains("#1053") && !preview.Contains("#1050"),"linked references");
 });
 Check("quick_mainline_boss_and_rewards_are_root_specific",()=>
 {
     var options=QuickStage.SlotOptions(catalog);
     var roots=options.Where(s=>s.Details!=null).OrderBy(s=>s.Map.MapId).ToArray();
-    Assert(roots.Select(s=>s.Map.MapId).SequenceEqual(Enumerable.Range(1,65)),"65 mainline entries");
+    Assert(roots.Select(s=>s.Map.MapId).SequenceEqual(Enumerable.Range(1,66)),"66 mainline entries");
     Assert(roots[0].Details is {Boss:"寅将军",Reward:"究天防具"} && roots[1].Details?.Boss=="特处士","first stages");
     Assert(roots[59].Matches("幽冥鬼子") && roots[64].Matches("贪妄饰品制作书") &&
         roots[64].Details?.Boss=="贪欲魔主","boss and prize search");
+    Assert(roots[65].Map.ControlId==372600066 && roots[65].Matches("香音神") &&
+        roots[65].Matches("幻响防具制作书") && roots[65].Map.ContinuationMaps is [1053],"魔音幽谷 search and route");
     var other=roots[0] with {Map=roots[0].Map with {ControlId=999}};
     Assert(other.Details==null && !other.Matches("寅将军") && !other.Description.Contains("究天防具"),"no collision");
     Assert(QuickStage.Preview(roots).Contains("副本奖励 究天防具"),"range preview");
@@ -1460,11 +1482,11 @@ Check("alchemy_practice_and_reward_thresholds", () =>
     Assert(new uint[] {0,4999,5000,9999,10000,19999,20000,44999,45000}.Select(AlchemyBoardPreview.RewardEstimate)
         .SequenceEqual([24,24,28,28,32,32,36,36,40]), "reward thresholds");
 });
-Check("catalog_34_tasks_75_fields_369_entries", () =>
+Check("catalog_34_tasks_75_fields_370_entries", () =>
 {
-    Assert(catalog.Tasks.Count == 34 && catalog.Tasks.Sum(t => t.Fields.Count) == 75 && catalog.Buttons.Count == 369, "coverage");
+    Assert(catalog.Tasks.Count == 34 && catalog.Tasks.Sum(t => t.Fields.Count) == 75 && catalog.Buttons.Count == 370, "coverage");
     Assert(catalog.Tasks.SelectMany(t => t.Fields).Count(f => f.Type == "choice") == 22 && catalog.Tasks.SelectMany(t => t.Fields).Count(f => f.Type == "integer") == 19, "field types");
-    Assert(catalog.Buttons.Select(b => b.Id).Distinct().Count() == 369, "button identities");
+    Assert(catalog.Buttons.Select(b => b.Id).Distinct().Count() == 370, "button identities");
     Assert(FeatureOrganization.Locate(catalog.Button("BTN-372553779")) == new FeaturePlacement("routine", "九转炼丹"), "alchemy preview placement");
 });
 Check("original_initial_values_and_order_valid", () =>
@@ -1591,10 +1613,64 @@ Check("farming_invalid_delay_and_unknown_target_rejected", () =>
     state.ActiveProfile.Farming.SettlementDelayMs = 1; state.ActiveProfile.Farming.FeatureId = "unknown"; Reject(() => validator.RequireValid(state));
 });
 
+Check("drop_preview_covers_all_executable_routes_and_variants", () =>
+{
+    foreach (var route in DungeonExecutionCatalog.AllMaps)
+    {
+        var drops = DungeonDropCatalog.Find(route);
+        Assert(drops is { Items.Count: > 0 and <= 8 } && drops.Items.All(s => s.Length > 0 && s.Trim() == s),
+            $"Missing or malformed preview for {route.ControlId}/{route.MapId}");
+    }
+});
+Check("drop_preview_matches_official_items_and_selected_rooms", () =>
+{
+    DungeonDropPreview Map(int id) => DungeonDropCatalog.Find(DungeonExecutionCatalog.Maps.First(m => m.MapId == id))!;
+    DungeonDropPreview Route(uint id) => DungeonDropCatalog.Find(DungeonExecutionCatalog.Maps.Single(m => m.ControlId == id))!;
+    Assert(Map(3).BossName == "金之祖巫" && Map(3).Items.SequenceEqual(["究天链"]), "未央宫");
+    Assert(Map(66) is { BossName: "香音神", Note: "自动续打 Boss 房" } &&
+        Map(66).Items.SequenceEqual(["空谷枝", "碧潮石", "幽弦绢", "幻响防具制作书"]), "魔音幽谷");
+    Assert(Map(507).Items.SequenceEqual(["各职业那刹武器制作书", "那刹寂魄", "冥寂铁", "鬼影叶", "琥珀露", "青冥绡"]), "噩梦彼岸花海");
+    foreach (var (id, boss, label) in new[] { (501, "亚窳", "噩梦通冥铁索"), (504, "冥蛊师", "噩梦岁暮荒园"),
+        (507, "叶妖沙华", "噩梦叶妖沙华"), (510, "摆渡冥将", "噩梦摆渡冥将"),
+        (513, "幽冥鬼子", "噩梦幽冥鬼子"), (601, "伏藏龙", "噩梦伏藏龙") })
+    {
+        Assert(Map(id).BossName == boss && Map(id).Note == $"当前路线自动续打「{label}」Boss 房" && !Map(id).Note.Contains('#'), boss);
+    }
+    Assert(Map(9001).Items.SequenceEqual(["九佑玄晶", "九佑莲叶", "九佑魂珏"]) && Map(9009).BossName == "湿婆·善/恶", "神域");
+    Assert(Route(369431331).Items.SequenceEqual(["永生玄晶", "永生莲刺", "永生魂锥"]) &&
+        Route(369431328).Items.SequenceEqual(["永生玄晶", "永生莲蕊", "永生魂环"]), "永生泉");
+    Assert(Map(2008).Items.SequenceEqual(["蟾衣", "蟾酥", "蟾舌", "蟾肝", "蟾胆", "五毒印"]), "蟾之地狱");
+    Assert(Map(2023).BossName == "转轮王" && Map(2023).Items.SequenceEqual(["转轮王材料礼包", "转轮王通关礼包"]), "转轮地狱");
+    Assert(Map(6021).Items.Contains("宝珠舍利") && Map(2112).Items.Contains("魔猿皮"), "宝珠地藏 / 桃花林");
+    Assert(Map(2173).Items.SequenceEqual(["花印", "曼陀罗华香囊"]), "极乐试炼");
+    Assert(Map(2126).Items.SequenceEqual(["彤鹤羽绒", "金鹏之羽碎片", "城西羽毛宝箱"]) && Map(2126).Note.Contains("两仪祖巫"), "城西");
+    Assert(Route(372446799).Items.Contains("无冥第二心法武器制作书") && !Map(48).Items.Contains("无冥第二心法武器制作书") &&
+        !Route(372446793).Items.Any(s => s.Contains("制作书")), "special selectors");
+});
+Check("corrected_dungeon_labels_keep_legacy_lookup", () =>
+{
+    var stages = catalog.Families.SelectMany(f => f.Regions).SelectMany(r => r.Stages).ToDictionary(s => s.Id);
+    var spiral = catalog.Button("BTN-369433306");
+    Assert(catalog.Families.Single(f => f.Id == "family-4").Name == "螺旋地狱" &&
+        spiral.OriginalPath.Contains("螺旋地域") && FeatureOrganization.Locate(spiral).Group == "螺旋地狱" &&
+        stages[369433306].Name == "转轮地狱+转轮王" && spiral.Name == stages[369433306].Name, "spiral");
+    foreach (var id in new uint[] { 369394310, 369394339 }) Assert(stages[id].Name == "钟晷极地", "钟晷极地");
+    foreach (var id in new uint[] { 369394308, 369394337, 369394321, 369394349 })
+        Assert(stages[id].Name == stages[id].Name.Trim(), "stage whitespace");
+});
+Check("time_repeat_requires_level_80_on_pet_and_ancient_maps", () =>
+{
+    var data = new GameResourceReadback(new("a","b","c","d"), DateTimeOffset.Now, new Dictionary<string,ResourceObservation>(), []);
+    foreach (var id in DungeonExecutionCatalog.Maps.Where(m => m.ExecutionCategory is "pet" or "ancient")
+        .Select(m => m.MapId).Union([2112, 2146]))
+        Assert(MapEligibilityCatalog.Check(id, data with { PlayerLevel = 79 }).Code == "LevelNotMet" &&
+            MapEligibilityCatalog.Check(id, data with { PlayerLevel = 80 }).Allowed, $"Lv.80 gate {id}");
+});
+
 Check("hierarchy_regions_match_exe_and_screenshots", () =>
 {
-    Assert(catalog.Families.Count == 7 && catalog.Families.SelectMany(f => f.Regions).Sum(r => r.Stages.Count) == 260, "hierarchy coverage");
-    Assert(catalog.Families[0].Regions.Take(6).Select(r => r.Stages.Count).SequenceEqual(new[] { 16, 13, 10, 7, 16, 3 }), "main map membership");
+    Assert(catalog.Families.Count == 7 && catalog.Families.SelectMany(f => f.Regions).Sum(r => r.Stages.Count) == 261, "hierarchy coverage");
+    Assert(catalog.Families[0].Regions.Take(6).Select(r => r.Stages.Count).SequenceEqual(new[] { 16, 13, 10, 7, 16, 4 }), "main map membership");
     Assert(catalog.Families[0].Regions[0].Stages.First().Name == "玄武门", "visual stage order");
     Assert(catalog.Families[2].Regions.Select(r => r.Name).SequenceEqual(new[] { "镜域", "九佑", "湮灭", "永生" }), "domain groups must follow actual group box captions");
     Assert(!catalog.Families.SelectMany(f => f.Regions).SelectMany(r => r.Stages).Any(s => s.OriginalName == "按钮_分解羽枝" || s.OriginalName == "按钮_守卫须弥山城西1"), "non-stage actions included in stage selector");
@@ -1695,7 +1771,7 @@ Check("all_catalog_destinations_are_mapped_without_reclassifying_survival", () =
     var routes=catalog.Buttons.Select(b=>(b,r:FeatureRoutes.Resolve(b))).ToArray();
     var missing=routes.Where(x=>x.r.Page=="reference").Select(x=>x.b.OriginalName).ToArray();
     Assert(missing.Length==0,"missing destination: "+string.Join(",",missing));
-    Assert(routes.Count(x=>x.r.Page=="stage")==260,"dungeon count");
+    Assert(routes.Count(x=>x.r.Page=="stage")==261,"dungeon count");
     Assert(routes.Count(x=>x.r.Page=="survival")==9,"separate historical survival controls");
     Assert(routes.Count(x=>x.r.Page=="routine" && x.r.Group!="九转炼丹")==54,"daily shortcuts");
     var options=QuickStage.Options(catalog);
@@ -1854,6 +1930,63 @@ Check("material_drops_survive_restart_and_old_records_remain_unknown", () =>
 });
 DungeonPlanRunnerChecks.Run(catalog, Check);
 ActivityExecutionChecks.Run(catalog,Check);
+Check("current_events_active_rotation_and_protocol_bindings", () =>
+{
+    Assert(CurrentEventsCatalog.Items.Select(s => s.Id).SequenceEqual(["christmas","moyuan","jile","theme","weekend","yunxiao","christmas-gift"]), "rotation");
+    Assert(CurrentEventsCatalog.ActiveDungeonControlIds.SetEquals([371299709,372070188,372263364]) &&
+        CurrentEventsCatalog.ActiveDungeonControlIds.All(id => ActivityExecutionCatalog.Choices(id).Any(v => v.Id == "default")) &&
+        !CurrentEventsCatalog.IsActiveDungeon(369433449), "active controls");
+});
+Check("current_events_default_plan_valid_and_executable", () =>
+{
+    var plan = new RoutinePlan { Tasks = CurrentEventsCatalog.Items.Select(s => CurrentEventsCatalog.CreateTask(catalog,s)).ToList() };
+    validator.RequireValid(plan);
+    Assert(plan.Tasks.All(t => t.Enabled && !t.Settings.DoNotClear && !t.Settings.AllowPointCurrency && DailyExecutionCatalog.Blocker(t) == null) &&
+        DailyExecutionCatalog.PlanBlocker(plan) == null && plan.Tasks.Take(3).All(t => DungeonExecutionCatalog.Blocker(t) == null), "execution");
+    Assert(plan.Tasks[0].Settings is { RepeatMode:"available", DoNotClear:false, OnInsufficient:"skip" } &&
+        DungeonExecutionCatalog.Find(plan.Tasks[0])?.MapId == 1014 &&
+        plan.Tasks[1].Settings is { RepeatMode:"available", DoNotClear:false, OnInsufficient:"skip" } &&
+        DungeonExecutionCatalog.Find(plan.Tasks[1])?.ActivityOperation == "zhu-xie" &&
+        plan.Tasks[2].Settings is { RepeatMode:"fixed", RepeatCount:1, DoNotClear:false } &&
+        DungeonExecutionCatalog.Find(plan.Tasks[2])?.MapId == 2173 &&
+        plan.Tasks[3].DefinitionId == "RCP-014" && plan.Tasks[3].Values["count"] == 3 && plan.Tasks[3].Values["target"] == 3 &&
+        plan.Tasks[4].DefinitionId == "BTN-370062323", "event defaults");
+});
+Check("current_events_custom_card_settings_valid_and_independent", () =>
+{
+    var specs = CurrentEventsCatalog.Items;
+    Assert(specs[2].MaxCount == 5 && specs[2].Badge == "当期试炼 · 每周 5 次奖励", "weekly cap");
+    try { CurrentEventsCatalog.CreateTask(catalog,specs[2],6); throw new Exception("sixth reward"); }
+    catch (ArgumentOutOfRangeException) { }
+    var custom = new RoutinePlan { Tasks = [
+        CurrentEventsCatalog.CreateTask(catalog,specs[0],2,"fixed"),
+        CurrentEventsCatalog.CreateTask(catalog,specs[2],5),
+        CurrentEventsCatalog.CreateTask(catalog,specs[3],1,targetIndex:0)] };
+    validator.RequireValid(custom);
+    Assert(custom.Tasks.All(t => DailyExecutionCatalog.Blocker(t) == null) &&
+        custom.Tasks[0].Settings is { RepeatMode:"fixed", RepeatCount:2, DoNotClear:false } &&
+        custom.Tasks[1].Settings is { RepeatCount:5, DoNotClear:false } &&
+        custom.Tasks[2].Values["count"] == 1 && custom.Tasks[2].Values["target"] == 0 &&
+        CurrentEventsCatalog.CreateTask(catalog,specs[3]).Values["target"] == 3, "custom values");
+});
+Check("current_event_free_claims_roundtrip_and_reject_spend", () =>
+{
+    foreach (var id in new[] { "EVENT-1465", "EVENT-1468" })
+    {
+        var spec = CurrentEventsCatalog.Items.Single(s => s.DefinitionId == id);
+        var task = CurrentEventsCatalog.CreateTask(catalog, spec);
+        var copy = JsonSerializer.Deserialize<TaskInstance>(JsonSerializer.Serialize(task, JsonFormat.Options), JsonFormat.Options)!;
+        validator.RequireValid(new RoutinePlan { Tasks = [copy] });
+        Assert(catalog.Button(id).Name == spec.Name && DailyExecutionCatalog.IsPrepared(copy) &&
+            DailyExecutionCatalog.Find(copy)?.Key == "prepare:" + id && DailyExecutionCatalog.Blocker(copy) == null, "free claim");
+        copy.Daily.AllowItems = true;
+        Assert(DailyExecutionCatalog.Blocker(copy) != null, "no makeup");
+        copy.Daily.AllowItems = false;
+        copy.Settings.AllowPointCurrency = true;
+        copy.Settings.PointBudget = 100;
+        Assert(DailyExecutionCatalog.Blocker(copy) != null, "no purchases");
+    }
+});
 PointExecutionChecks.Run(catalog,Check);
 DailyExecutionChecks.Run(catalog,Check,root);
 PreparedDailyChecks.Run(catalog,Check,root);

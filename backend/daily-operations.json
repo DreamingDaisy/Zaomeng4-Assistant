@@ -129,6 +129,24 @@
     },
     {
       "kind": "daily",
+      "definitionId": "RCP-007",
+      "name": "生存大冒险",
+      "operation": "survival",
+      "defaultCount": 1,
+      "fields": [
+        {
+          "key": "enabled",
+          "label": "启用",
+          "type": "boolean",
+          "initialValue": false,
+          "originalControlId": 370062108,
+          "originalKey": ".生存冒险.是否开启",
+          "options": []
+        }
+      ]
+    },
+    {
+      "kind": "daily",
       "definitionId": "RCP-009",
       "name": "造梦寻宝",
       "operation": "maze",
@@ -303,7 +321,7 @@
     {
       "kind": "daily",
       "definitionId": "RCP-016",
-      "name": "螺旋地域",
+      "name": "螺旋地狱",
       "operation": "dungeon-recipe",
       "defaultCount": 1,
       "fields": [
@@ -351,7 +369,7 @@
             },
             {
               "index": 5,
-              "text": "转轮地域+转轮王",
+              "text": "转轮地狱+转轮王",
               "isSeparator": false
             }
           ]
@@ -1443,7 +1461,7 @@
             },
             {
               "index": 6,
-              "text": "夙夜径 ",
+              "text": "夙夜径",
               "isSeparator": false
             },
             {
@@ -1453,7 +1471,7 @@
             },
             {
               "index": 8,
-              "text": "钟暑极地",
+              "text": "钟晷极地",
               "isSeparator": false
             },
             {
@@ -2199,6 +2217,22 @@
       "definitionId": "BTN-369941438",
       "name": "垂钓小记领取",
       "operation": "fish-notes",
+      "defaultCount": 1,
+      "fields": []
+    },
+    {
+      "kind": "action",
+      "definitionId": "EVENT-1465",
+      "name": "云霄预热签到",
+      "operation": "yunxiao-sign",
+      "defaultCount": 1,
+      "fields": []
+    },
+    {
+      "kind": "action",
+      "definitionId": "EVENT-1468",
+      "name": "圣诞奇遇礼包",
+      "operation": "christmas-gift",
       "defaultCount": 1,
       "fields": []
     },
@@ -6099,7 +6133,7 @@
       "bossNotices": 0,
       "staminaCost": 0,
       "quotaLimit": 3,
-      "quotaPool": "quota:2132"
+      "quotaPool": "quota:2001,2132"
     },
     {
       "mapId": 2133,
@@ -6107,7 +6141,7 @@
       "bossNotices": 0,
       "staminaCost": 0,
       "quotaLimit": 3,
-      "quotaPool": "quota:2133"
+      "quotaPool": "quota:2026,2133"
     },
     {
       "mapId": 2134,
@@ -6115,7 +6149,7 @@
       "bossNotices": 0,
       "staminaCost": 0,
       "quotaLimit": 3,
-      "quotaPool": "quota:2134"
+      "quotaPool": "quota:2044,2134"
     },
     {
       "mapId": 2021,
@@ -6299,7 +6333,7 @@
     "2010": "蝎之地狱",
     "2011": "蚣之地狱",
     "2012": "蛇之地狱",
-    "2023": "转轮地域+转轮王",
+    "2023": "转轮地狱+转轮王",
     "2007": "螺旋地狱前置关",
     "90001": "逆星台",
     "90008": "厄夜地宫",

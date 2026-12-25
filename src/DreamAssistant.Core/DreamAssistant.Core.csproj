@@ -9,6 +9,10 @@
   <ItemGroup><EmbeddedResource Include="Data/shop-preview.json" /><EmbeddedResource Include="Data/item-icons.json" /><EmbeddedResource Include="Data/gear-icons.json" /><EmbeddedResource Include="Data/companion-icons.json" /><EmbeddedResource Include="Data/shop-items.json" LogicalName="DreamAssistant.Core.Data.shop-items.json" /><EmbeddedResource Include="Data/survival-preview.json" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="Data/legacy-daily-keys.json" /></ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Data/dungeon-drops.json" />
+    <EmbeddedResource Include="../../backend/dungeon-eligibility.json" LogicalName="DreamAssistant.Core.Data.dungeon-eligibility.json" />
     <EmbeddedResource Include="../../backend/mainline-continuations.json" LogicalName="DreamAssistant.Core.Data.mainline-continuations.json" />
+    <EmbeddedResource Include="../../backend/daily-resets.json" LogicalName="DreamAssistant.Core.Data.daily-resets.json" />
+    <EmbeddedResource Include="../../backend/daily-config-timerepeat.json" LogicalName="DreamAssistant.Core.Data.daily-config-timerepeat.json" />
   </ItemGroup>
 </Project>

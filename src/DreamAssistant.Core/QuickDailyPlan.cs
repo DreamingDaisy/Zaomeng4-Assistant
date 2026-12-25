@@ -10,6 +10,18 @@ public static class QuickDailyPlan
         return plan;
     }
 
+    // In earlier builds the quick list omitted survival. Only upgrade the
+    // exact previous layout and keep every saved selection as it was.
+    internal static void IncludeSurvival(Catalog catalog, RoutinePlan plan)
+    {
+        if (plan.Tasks is not {Count:34} || plan.Tasks.Any(t=>t is null)) return;
+        var full=Create(catalog).Tasks;
+        int index=full.FindIndex(t=>t.DefinitionId=="RCP-007");
+        if(index>=0 && plan.Tasks.Select(t=>(t.Kind,t.DefinitionId)).SequenceEqual(
+            full.Where(t=>t.DefinitionId!="RCP-007").Select(t=>(t.Kind,t.DefinitionId))))
+            plan.Tasks.Insert(index,full[index]);
+    }
+
     public static bool HasOriginalOrder(Catalog catalog,RoutinePlan plan) =>
         plan.Tasks.Select(t=>(t.Kind,t.DefinitionId))
             .SequenceEqual(Create(catalog).Tasks.Select(t=>(t.Kind,t.DefinitionId)));

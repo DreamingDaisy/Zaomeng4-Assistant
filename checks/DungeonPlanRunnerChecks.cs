@@ -110,7 +110,7 @@ internal static class DungeonPlanRunnerChecks
                 Require(backend.Stamina==600 && backend.ThemeRemaining==(map.QuotaLimit>0?map.QuotaLimit-2:0));
                 Require(result.Drops.Single().Quantity==e.Path.Length*6);
             }
-            Require(DungeonExecutionCatalog.Maps.Count==260);
+            Require(DungeonExecutionCatalog.Maps.Count==261);
         });
         Test("companion_stop_completes_four_scenes_and_tail_failure_keeps_front_drops",async()=>
         {
@@ -377,12 +377,15 @@ internal static class DungeonPlanRunnerChecks
             var rooms = new Dictionary<int,int> {
                 [40]=1020,[43]=1021,[45]=1022,[47]=1025,[48]=1026,[49]=1028,[50]=1029,[51]=1030,
                 [52]=1033,[53]=1034,[54]=1035,[55]=1037,[56]=1038,[57]=1040,[58]=1042,[59]=1043,
-                [60]=1044,[61]=1046,[62]=1047,[63]=1048,[64]=1049,[65]=1051 };
+                [60]=1044,[61]=1046,[62]=1047,[63]=1048,[64]=1049,[65]=1051,[66]=1053 };
             foreach(var stage in QuickStage.Mainline(catalog))
             {
                 int root=stage.Map.MapId;
                 if(!rooms.TryGetValue(root,out int room)) { Require(stage.Map.ContinuationMaps==null);continue; }
-                Require(stage.Description.Contains("#"+room) && QuickStage.Preview([stage]).Contains("#"+room));
+                Require(stage.Map.ContinuationMaps!.SequenceEqual([room]) &&
+                    stage.Description.Contains(stage.Map.RouteLabel!) &&
+                    QuickStage.Preview([stage]).Contains(stage.Map.RouteLabel!) &&
+                    !stage.Description.Contains("#"+room) && !QuickStage.Preview([stage]).Contains("#"+room));
                 foreach(bool clear in new[]{true,false})
                 {
                     var b=new Backend();
@@ -392,6 +395,13 @@ internal static class DungeonPlanRunnerChecks
                     Require(result.Status=="completed" && result.Confirmed==2 && result.Attempts==2 && result.Drops.Single().Quantity==12);
                 }
             }
+        });
+        Test("moyin_quick_clear_requires_confirmed_boss_before_counting_round",async()=>
+        {
+            var b=new Backend { FailMap=1053 };
+            var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay).RunAsync(QuickStage.ClearRange(catalog,66,66));
+            Require(b.Begins.SequenceEqual([66,1053]) && b.Settles.SequenceEqual(b.Begins));
+            Require(result.Status=="uncertain" && result.Confirmed==0 && result.Drops.Single().Quantity==3);
         });
         Test("blood_pool_unconfirmed_second_phase_preserves_first_drops_and_stops",async()=>
         {

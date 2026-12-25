@@ -12,12 +12,12 @@ public static class FeatureOrganization
         string first = path.FirstOrDefault() ?? "";
         string last = path.LastOrDefault() ?? "";
         if (button.OriginalControlId == 372553779) return new("routine", "九转炼丹");
-        if (first is "主线副本" or "噩梦副本" or "弥天神域" or "主题副本" or "螺旋地域" or "罗汉堂" or "其他副本")
-            return new("farming", first=="主题副本"?"主题挑战":first);
+        if (first is "主线副本" or "噩梦副本" or "弥天神域" or "主题副本" or "螺旋地域" or "螺旋地狱" or "罗汉堂" or "其他副本")
+            return new("farming", first switch { "主题副本" => "主题挑战", "螺旋地域" => "螺旋地狱", _ => first });
         if (first == "普通日常")
             return button.OriginalControlId == 370062327 ? new("planner", "原版日常方案") : new("routine", "普通任务", true);
         if (first == "活动日常") return new("routine", "活动任务", true);
-        if (first == "生存大冒险") return new("routine", "生存推衍");
+        if (first == "生存大冒险") return new("routine", "生存大冒险");
         if (first == "其他操作")
             return last switch
             {

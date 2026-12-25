@@ -12,12 +12,20 @@ public static class DungeonExecutionCatalog
     private sealed record MainlineRoom(int previousMap, int mapId, string name);
     private static readonly Dictionary<int,MainlineRoom> MainlineRooms =
         LocalGameTables.Read<MainlineRoom[]>("mainline-continuations").ToDictionary(r=>r.previousMap);
+    private static string FormatContinuationRoom(string stageName, string roomName)
+    {
+        string stem = roomName.Trim();
+        if (stem.EndsWith("-BOSS", StringComparison.OrdinalIgnoreCase) || stem.EndsWith("_BOSS", StringComparison.OrdinalIgnoreCase))
+            stem = stem[..^5];
+        if (stem.Contains("二阶段", StringComparison.Ordinal)) return stem;
+        return stem == stageName.Trim() ? "Boss 房" : $"{stem} Boss 房";
+    }
     private static ExecutableDungeon WithMainlineRoom(ExecutableDungeon stage)
     {
         if (stage.SpecialEntranceId!=0 || stage.ExecutionCategory!="standard" ||
             !MainlineRooms.TryGetValue(stage.MapId,out var room)) return stage;
         return stage with { ContinuationMaps=[room.mapId],
-            RouteLabel=$"{stage.Name} #{stage.MapId} → {room.name} #{room.mapId}" };
+            RouteLabel=$"{stage.Name} → {FormatContinuationRoom(stage.Name, room.name)}" };
     }
     public static readonly IReadOnlyList<ExecutableDungeon> Maps = Array.AsReadOnly(new[] {
         new ExecutableDungeon(369394274,1,"玄武门"),
@@ -85,6 +93,7 @@ public static class DungeonExecutionCatalog
         new ExecutableDungeon(372339825,63,"天禄金山"),
         new ExecutableDungeon(372446654,64,"伏龙宝树"),
         new ExecutableDungeon(372506302,65,"金蟾宝宫"),
+        new ExecutableDungeon(372600066,66,"魔音幽谷"),
         new ExecutableDungeon(369394331,300,"噩梦苍梧渊", StaminaCost: 60),
         new ExecutableDungeon(369394332,310,"噩梦寒山坡", StaminaCost: 60),
         new ExecutableDungeon(369394333,320,"噩梦冻天", StaminaCost: 60),
@@ -174,7 +183,7 @@ public static class DungeonExecutionCatalog
         new ExecutableDungeon(369433211,2010,"蝎之地狱", QuotaLimit: 5, QuotaPool: "quota:2007", QuotaGameId: 2007, PreparationMaps: [2007], OwnQuotaLimit: 0),
         new ExecutableDungeon(369433212,2011,"蚣之地狱", QuotaLimit: 5, QuotaPool: "quota:2007", QuotaGameId: 2007, PreparationMaps: [2007], OwnQuotaLimit: 0),
         new ExecutableDungeon(369433213,2012,"蛇之地狱", QuotaLimit: 5, QuotaPool: "quota:2007", QuotaGameId: 2007, PreparationMaps: [2007], OwnQuotaLimit: 0),
-        new ExecutableDungeon(369433306,2023,"转轮地域+转轮王", QuotaLimit: 5, QuotaPool: "quota:2007", QuotaGameId: 2007, PreparationMaps: [2007], OwnQuotaLimit: 1),
+        new ExecutableDungeon(369433306,2023,"转轮地狱+转轮王", QuotaLimit: 5, QuotaPool: "quota:2007", QuotaGameId: 2007, PreparationMaps: [2007], OwnQuotaLimit: 1),
         new ExecutableDungeon(370391366,90001,"镜域 · 逆星台[神域石]", StaminaCost: 0, QuotaLimit: 10, QuotaPool: "quota:90001,90002,90003,90004,90005,90006,90007,90008,90009,90010,90011,90012", QuotaPeriod: "weekly"),
         new ExecutableDungeon(370391385,90008,"镜域 · 厄夜地宫[神域石]", StaminaCost: 0, QuotaLimit: 10, QuotaPool: "quota:90001,90002,90003,90004,90005,90006,90007,90008,90009,90010,90011,90012", QuotaPeriod: "weekly"),
         new ExecutableDungeon(370391365,90012,"镜域 · 云水镜[高级神域石]", StaminaCost: 0, QuotaLimit: 10, QuotaPool: "quota:90001,90002,90003,90004,90005,90006,90007,90008,90009,90010,90011,90012", QuotaPeriod: "weekly"),
@@ -321,6 +330,8 @@ public sealed record DungeonRoundPermit(bool Allowed, string Status, string? Rea
     public static readonly DungeonRoundPermit Free = new(true,"ready");
     public static DungeonRoundPermit Check(ExecutableDungeon map, ExecutionSettings settings, GameResourceReadback? resources, DateTimeOffset now)
     {
+        var eligibility = MapEligibilityCatalog.Check(map.MapId, resources);
+        if (!eligibility.Allowed) return new(false, "insufficient", eligibility.Detail);
         if (map.StaminaCost == 0 && map.QuotaLimit == 0 && map.ActivityOperation=="") return Free;
         if (resources is null || now-resources.ObservedAt > TimeSpan.FromMinutes(2) || resources.ObservedAt > now.AddSeconds(5))
             return new(false,"unknown","未能核对当前资源，已停止。");
@@ -493,7 +504,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         {
                             incomplete=true;
                             bool paid=reserveFee || reply.PointStatus!="free" || reply.PointsSpent!=0;
-                            bool independent=operation is not ("arena" or "pet-arena" or "dungeon-recipe" or "three-stars" or
+                            bool independent=operation is not ("survival" or "arena" or "pet-arena" or "dungeon-recipe" or "three-stars" or
                                 "sailing" or "spiral-five" or "theme" or "forum" or "wanted" or "wanted-shenyu" or "quest-wanted" or "quest-shenyu");
                             string why=reply.Detail??"未取得可核实的回执，请先核对游戏记录。";
                             UpdateTask(index,t=>t with {Status="uncertain",EndReason=why});
@@ -519,7 +530,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         // Each star has its own free attempt. Exhausting one does not exhaust the others.
                         bool independentStars=tasks[index].DefinitionId=="RCP-001" ||
                             DailyExecutionCatalog.Definition(tasks[index])?.Operation=="three-stars";
-                        if(reply.Status=="rejected" && (reply.Outcome is "PetTeamRequired" or "PetTeamInvalid" or "Partial" or "StateUnverified" or "SelectionUnavailable" or "NotOpen" ||
+                        if(reply.Status=="rejected" && (operation=="survival" || reply.Outcome is "PetTeamRequired" or "PetTeamInvalid" or "Partial" or "StateUnverified" or "SelectionUnavailable" or "NotOpen" ||
                             reply.Outcome=="NoAvailableAttempts" && !independentStars))
                         { Publish();break; }
                         if(reply.Status=="rejected" && reply.Outcome is "InsufficientResources" or "PermissionRequired")
@@ -596,9 +607,16 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         bool pointIssue=entered.PointStatus is "unknown" or "mismatch";
                         if (entered.Status != "entered")
                         {
-                            var reason = entered.Error == "BagSpaceInsufficient"
-                                ? "背包空间不足，已停止方案。请腾出格子后再试。"
-                                : "游戏未确认进入副本，已停止方案。";
+                            var reason = entered.Error switch
+                            {
+                                "BagSpaceInsufficient" => "背包空间不足，已停止方案。请腾出格子后再试。",
+                                "EventClosed" when phaseMap.ActivityOperation == "zhu-xie" => "魔渊诛邪挑战期已结束，仅保留游戏内领奖。",
+                                "EventClosed" => $"「{phaseMap.Name}」不在活动开放期内，未进入副本。",
+                                "NotOpen" => "当前活动尚未开放。",
+                                "LevelNotMet" => "当前角色等级未达到关卡要求。",
+                                "PrerequisiteNotMet" => "尚未通关前置关卡。",
+                                _ => "游戏未确认进入副本，已停止方案。"
+                            };
                             current=current with { EndedAt=DateTimeOffset.UtcNow,Status=entered.Status=="rejected" ? "rejected":"uncertain",Stage="ended",Reason=reason };
                             storeRound(current);UpdateTask(index,t => t with { Status=current.Status });
                             state=state with { Status=current.Status,Reason=current.Reason };current=null;goto End;

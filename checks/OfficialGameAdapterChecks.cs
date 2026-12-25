@@ -308,7 +308,7 @@ public static class OfficialGameAdapterChecks
             var account=await f.Adapter.LoginAsync(CancellationToken.None);
             var save=(await f.Adapter.GetSavesAsync(account,CancellationToken.None))[0];
             await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None);
-            foreach (int map in new[]{59,60,61,62,513,460,461,515,516,10260,10300,10350,10360,10390,10400,2068,6021,6002,6213,2007,9001,9002,9003,9004,9005,9006,9007,9008,9009,9011,9012,9013,9014,9015,9016,9017,9018,90001,90008,90012})
+            foreach (int map in new[]{59,60,61,62,66,1053,513,460,461,515,516,10260,10300,10350,10360,10390,10400,2068,6021,6002,6213,2007,9001,9002,9003,9004,9005,9006,9007,9008,9009,9011,9012,9013,9014,9015,9016,9017,9018,90001,90008,90012})
             {
                 var id=Guid.NewGuid();
                 var entered=await f.Adapter.MaterialTrialAsync(account,save.Key,id,true,CancellationToken.None,map,false,60);
@@ -363,6 +363,12 @@ public static class OfficialGameAdapterChecks
             await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None);
             var resources=await f.Adapter.ReadResourcesAsync(account,save.Key,false,CancellationToken.None);
             Require(resources.Values["zhu-xie-current"].Available==3,"challenge progress lost");
+            Require(resources.PlayerLevel == 80 && resources.PassedMapIds!.SetEquals([1,46]) &&
+                resources.FreeItemSlots == 3 && resources.FeatureQuotas is { Count: 6 } quotas &&
+                quotas["arena"].Remaining == 7 && quotas["pet-arena"].Used == 6 &&
+                quotas["daily-quest"].Limit == 5 && quotas["union-buff"].Remaining == 1 &&
+                quotas["west-reward"].Period == "weekly" && quotas["zhu-xie"].Period == "progress",
+                "optional save and feature observations lost");
             foreach(var choice in ActivityExecutionCatalog.Variants)
             {
                 var map=choice.Map with { ReserveStamina=60,DoNotClear=choice.ControlId!=372070188 };
@@ -435,6 +441,32 @@ public static class OfficialGameAdapterChecks
                     }
                     else await Rejected(() => f.Adapter.MaterialTrialAsync(account,save.Key,id,false,CancellationToken.None));
                 }
+            });
+        }
+        foreach (string mode in new[] {"live-normal","live-save","live-invalid","live-missing","live-duplicate"})
+        {
+            AsyncCheck("status_stdio_"+mode.Replace('-','_'),async()=>
+            {
+                using var f=new Fixture(pythonExecutable,mode);
+                var account=await f.Adapter.LoginAsync(CancellationToken.None);
+                var save=(await f.Adapter.GetSavesAsync(account,CancellationToken.None)).Single();
+                await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None);
+                Task<TimeBoatStatus> Boat()=>f.Adapter.ReadTimeBoatStatusAsync(account,save.Key,CancellationToken.None);
+                Task<IReadOnlyList<CurrentEventLiveStatus>> Events()=>f.Adapter.ReadCurrentEventsStatusAsync(account,save.Key,CancellationToken.None);
+                if(mode!="live-normal")
+                {
+                    await Rejected(Boat);
+                    await Rejected(Events);
+                    return;
+                }
+                Require(await Boat() is { Open:true, Weekday:5, Total:4, Used:2, Remaining:2,
+                    ResetIds:[7,10], PlayerLevel:80, ObservedAt:1798171200000 },"time boat");
+                var rows=await Events();
+                Require(rows.Count==7 && rows[2] is {Id:"372263364",Remaining:4,Limit:5} &&
+                    rows[5] is {Completed:true,SignedDays:12,Remaining:0},"event counters");
+                Require((await f.Adapter.ReadQuestOverviewAsync(account,save.Key,CancellationToken.None)).Quota?.Maximum==7,"VIP7");
+                Require((await f.Adapter.ReadWantedAsync(account,save.Key,CancellationToken.None)).Single() is
+                    {RemainTimeMs:50000,DoubleRewardIds:[10142]},"optional wanted fields");
             });
         }
         foreach(var mode in new[]{"prepared-normal","prepared-wrong-key","prepared-wrong-name","prepared-wrong-save","prepared-route","prepared-null-steps","prepared-overview","prepared-bad-overview","prepared-overview-invalid-quota","prepared-overview-invalid-progress","prepared-wanted","prepared-wanted-invalid","prepared-wanted-missing"})
@@ -601,7 +633,15 @@ for line in sys.stdin:
                 {'id':10,'name':'Synthetic A','family':'dungeon','remaining':2,'used':1,'limit':3,'period':'daily','poolId':'quota:10','usageRecorded':True},
                 {'id':11,'name':'Synthetic B','family':'dungeon','remaining':3,'used':0,'limit':3,'period':'daily','poolId':'quota:11','usageRecorded':False},
                 {'id':12,'name':'Synthetic internal','family':'dungeon','remaining':999,'used':0,'limit':999,'period':'daily','poolId':'quota:12','usageRecorded':True}]}
-    if command=='resources' and MODE=='activity': result['resources']['values']['zhu-xie-current']=3
+    if command=='resources' and MODE=='activity':
+        result['resources']['values']['zhu-xie-current']=3
+        result['resources'].update(playerLevel=80,passedMapIds=[1,46],freeItemSlots=3,featureQuotas={
+            'arena':dict(used=3,limit=10,remaining=7,period='daily'),
+            'pet-arena':dict(used=6,limit=10,remaining=4,period='daily'),
+            'union-buff':dict(used=0,limit=1,remaining=1,period='daily'),
+            'daily-quest':dict(used=2,limit=5,remaining=3,period='daily'),
+            'west-reward':dict(used=1,limit=1,remaining=0,period='weekly'),
+            'zhu-xie':dict(used=3,limit=8,remaining=5,period='progress')})
     if command in ('inventory', 'inventory-action'):
         quantity = 150
         if command == 'inventory-action':
@@ -680,14 +720,33 @@ for line in sys.stdin:
         if MODE=='prepared-route':flow['steps'][0]['route']='scene.arbitrary'
         if MODE=='prepared-null-steps':flow['steps']=None
         result={'session':result,'workflow':flow}
+    if command in ('time-boat','events-status'):
+        assert set(request)=={'id','command'} and selected is not None
+        if MODE=='live-save': result['selectedRid']=None
+        if command=='time-boat':
+            result=dict(session=result,open=True,weekday=5,total=4,used=2,remaining=2,resetIds=[7,10],playerLevel=80,observedAt=1798171200000)
+            if MODE=='live-invalid':result['remaining']=3
+            if MODE=='live-missing':del result['open']
+            if MODE=='live-duplicate':result['resetIds']=[7,7]
+        else:
+            rows=[dict(id=k,state='available',badge='test',detail='',remaining=n-1,limit=n,completed=False)
+                  for k,n in [('371299709',3),('372070188',8),('372263364',5),('RCP-014',3),('BTN-370062323',1),('EVENT-1465',10),('EVENT-1468',1)]]
+            rows[6].update(remaining=1)
+            rows[4].update(state='unknown',limit=None,remaining=None)
+            rows[5].update(state='completed',remaining=0,completed=True,signedDays=12)
+            if MODE=='live-invalid':rows[2]['remaining']=6
+            if MODE=='live-missing':del rows[4]['completed']
+            if MODE=='live-duplicate':rows[-1]=rows[0]
+            result=dict(session=result,events=rows)
     if command=='wanted-overview':
         assert set(request)=={'id','command'}
         group=dict(group='normal',maximum=5,used=2,rows=[dict(id=10142,name='sample',known=True,target='sample',status='bad' if MODE=='prepared-wanted-invalid' else 'ready')])
         if MODE=='prepared-wanted-missing':del group['used']
+        if MODE=='live-normal':group.update(remainTimeMs=50000,doubleRewardIds=[10142])
         result={'session':result,'wanted':[group]}
     if command=='daily-overview':
         assert set(request)=={'id','command'}
-        result={'session':result,'questQuota':dict(used=1,maximum=9 if MODE=='prepared-overview-invalid-quota' else 4),'quests':[{'required':2,'progress':3 if MODE=='prepared-overview-invalid-progress' else 2,'rewardId':70001,'id':-1 if MODE=='prepared-bad-overview' else 110001,'name':'synthetic quest','group':'side','accepted':True,'completed':True,'description':'synthetic description','target':'synthetic target'}]}
+        result={'session':result,'questQuota':dict(used=1,maximum=9 if MODE=='prepared-overview-invalid-quota' else 7 if MODE=='live-normal' else 4),'quests':[{'required':2,'progress':3 if MODE=='prepared-overview-invalid-progress' else 2,'rewardId':70001,'id':-1 if MODE=='prepared-bad-overview' else 110001,'name':'synthetic quest','group':'side','accepted':True,'completed':True,'description':'synthetic description','target':'synthetic target'}]}
     if command=='daily-step':
         assert selected is not None and set(request)=={'id','command','runId','executionId','workflow','step'}
         assert request['workflow'] in ('time-gift','vip-daily','weekend-buff','grid-dice','liveness-recipe','liveness-shortcut') or MODE=='prepared-normal' and request['workflow']=='prepared:'+request['executionId']
@@ -700,8 +759,9 @@ for line in sys.stdin:
     if command in ('material-begin','material-settle'):
         assert selected is not None
         if command == 'material-begin':
-            assert request['mapId'] in (0,2085,2033,2057,2083,2084,2081,2029,2055,2087,2052,2092,2090,2089,2135,2136,2121,2139,2035,1014,2152,2164,2165,2156,2157,2161,2166,2173,2140,2141,2174,2175,2034,2054,2067,2080,2126,2146,2160,2147,2162,2155,2163,2158,2167,2150,2168,2024,2036,2037,2038,2043,2025,2049,2001,2004,2005,2006,2026,2028,2031,2032,2044,2045,2047,2048,2094,2095,2096,2097,2098,2099,2100,2101,2102,2103,2104,2105,2106,2107,2108,2109,2128,2129,2130,2131,7001,7002,7003,7004,7005,2112,2113,2114,2115,2123,2122,2124,2125,2142,2143,2144,2145,59,60,61,62,513,460,461,515,516,10260,10300,10350,10360,10390,10400,2068,6021,6002,6213,2007,9001,9002,9003,9004,9005,9006,9007,9008,9009,9011,9012,9013,9014,9015,9016,9017,9018,90001,90008,90012,1045) and type(request['doNotClear']) is bool and request['allowPointCurrency'] is MODE.startswith('points-')
-            if request['mapId'] > 65: assert request['reserveStamina'] == 60
+            assert request['mapId'] in (0,2085,2033,2057,2083,2084,2081,2029,2055,2087,2052,2092,2090,2089,2135,2136,2121,2139,2035,1014,2152,2164,2165,2156,2157,2161,2166,2173,2140,2141,2174,2175,2034,2054,2067,2080,2126,2146,2160,2147,2162,2155,2163,2158,2167,2150,2168,2024,2036,2037,2038,2043,2025,2049,2001,2004,2005,2006,2026,2028,2031,2032,2044,2045,2047,2048,2094,2095,2096,2097,2098,2099,2100,2101,2102,2103,2104,2105,2106,2107,2108,2109,2128,2129,2130,2131,7001,7002,7003,7004,7005,2112,2113,2114,2115,2123,2122,2124,2125,2142,2143,2144,2145,59,60,61,62,66,1053,513,460,461,515,516,10260,10300,10350,10360,10390,10400,2068,6021,6002,6213,2007,9001,9002,9003,9004,9005,9006,9007,9008,9009,9011,9012,9013,9014,9015,9016,9017,9018,90001,90008,90012,1045) and type(request['doNotClear']) is bool and request['allowPointCurrency'] is MODE.startswith('points-')
+            if request['mapId'] > 66: assert request['reserveStamina'] == 60
+            if request['mapId'] == 66: assert 'reserveStamina' not in request
             if MODE == 'special-entrance': assert request['entranceId'] == 372446803 and request['mapId'] in (60,1045)
             if MODE == 'companion-entrance': assert request['mapId'] in {369432056: [2001, 2004, 2005, 2006], 369432057: [2026, 2028, 2031, 2032], 369432058: [2044, 2045, 2047, 2048], 369432059: [2094, 2095], 369432060: [2096, 2097], 369432061: [2098, 2099], 369432062: [2100, 2101], 369432063: [2102, 2103], 369432064: [2104, 2105], 369432065: [2106, 2107], 369432066: [2108, 2109], 369882464: [2128], 370182249: [2129], 370421539: [2130], 370421540: [2131], 369432386: [7001, 7002], 369432387: [7001, 7003], 369432388: [7001, 7004], 369432389: [7001, 7005], 369432395: [2112], 369432396: [2113], 369432397: [2114], 369432398: [2115], 369432400: [2123], 369432401: [2122], 369434256: [2124], 369644793: [2125], 371180171: [2142], 371210236: [2143], 371257959: [2144], 371300326: [2145]}[request['entranceId']]
             if MODE == 'guardian-ancient-forest': assert request['mapId'] in {369413928: [2034], 369413929: [2054], 369413930: [2067, 2080], 369413931: [2126], 371902876: [2146], 371902881: [2160], 371902877: [2147], 371962822: [2162], 371902878: [2155], 371992378: [2163], 371902879: [2158], 371992455: [2167], 371902880: [2150], 372022041: [2168], 369433331: [2024, 2036], 369433332: [2024, 2037], 369433333: [2024, 2038], 369433334: [2024, 2043], 369434166: [2025], 369434169: [2049]}[request['entranceId']]

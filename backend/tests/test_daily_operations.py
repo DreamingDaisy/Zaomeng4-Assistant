@@ -1,4 +1,5 @@
 import copy,json,sys,time,unittest,uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
@@ -19,7 +20,7 @@ def request(identity='RCP-001',kind='daily',**updates):
 class Context:
     def __init__(self):
         self.calls=[];self.resources={'observedAt':int(time.time()*1000),'values':{'souls':2_000_000_000,'points':1000,'stamina':600},'quotas':[]}
-        self.scene={'curRecord':{'_id':'synthetic-record','p1':{'level':120},'task':{'curTasks':[],'oldTasks':[{'taskId':1}],'dailyTasks':[]},'petList':{'pets':[{'entityId':f'pet-{n};斗宠{n}','level':1} for n in range(1,4)]}},'user':{'vipLevel':0,'arenaChallengeNum':2,'petArenaChallengeNum':2}}
+        self.scene={'curRecord':{'_id':'synthetic-record','p1':{'level':120},'task':{'curTasks':[],'oldTasks':[{'taskId':1}],'dailyTasks':[]},'petList':{'pets':[{'entityId':f'pet-{n};斗宠{n}','level':30} for n in range(1,4)]}},'user':{'vipLevel':0,'arenaChallengeNum':2,'petArenaChallengeNum':2}}
         self.record=self.scene['curRecord'];self.reply=lambda r,b:{'code':200}
     def refresh(self):return self.resources
     def reenter_phase(self):return self.refresh()
@@ -34,6 +35,33 @@ def job(identity='RCP-001',kind='daily',ctx=None,**changes):
     return d.Job(spec,values,opts,sett,ctx or Context(),eid)
 
 class DailyOperationsTests(unittest.TestCase):
+    def test_time_reset_uses_server_weekday_even_during_holidays(self):
+        from activity_calendar import CHINA
+        for monday in (datetime(2026,7,6,12,tzinfo=CHINA), datetime(2026,12,21,12,tzinfo=CHINA)):
+            for offset in range(7):
+                now = monday + timedelta(days=offset)
+                with self.subTest(date=now.date()), patch('daily_operations.fresh_game_time', return_value=now) as clock:
+                    j = job('BTN-372506524', 'action')
+                    j.ctx.reply = lambda r,b: (dict(code=200,timeGift=dict(returnTimeList=[]))
+                        if r.endswith('getTimeGiftInfo') else dict(code=200,id=19,returnTimeList=[19]))
+                    j.prepare()
+                    result = j.execute(0, str(uuid.uuid4()))
+                    clock.assert_called_once_with(j.ctx)
+                    if offset >= 4:
+                        self.assertEqual(result['status'], 'confirmed')
+                        self.assertEqual(j.ctx.calls, [('scene.playerThirdHandler.getTimeGiftInfo', {}), ('scene.playerThirdHandler.returnTime', {'id':19})])
+                    else:
+                        self.assertEqual(result['outcome'], 'NotOpen')
+                        self.assertIn('每周五、周六、周日', result['detail'])
+                        self.assertEqual(j.ctx.calls, [])
+
+    def test_time_reset_requires_verified_clock(self):
+        j = job('BTN-372506524', 'action')
+        with self.assertRaises(d.Condition) as caught:
+            time_reset(j)
+        self.assertEqual(caught.exception.outcome, 'StateUnverified')
+        self.assertEqual(j.ctx.calls, [])
+
     def test_all_original_selector_combinations_use_audited_paths(self):
         for row in d.DATA['cases']:
             with self.subTest(case=(row['definitionId'],row['target'],row['mode'])):
@@ -96,7 +124,7 @@ class DailyOperationsTests(unittest.TestCase):
                 try:j.prepare()
                 except d.Condition:pass
                 self.assertTrue(all(len(n)<=96 for n,_ in j.steps))
-        self.assertEqual(len(d.DEFINITIONS),84)
+        self.assertEqual(len(d.DEFINITIONS),87)
         self.assertEqual((Path(__file__).resolve().parents[2] / 'backend/daily-operations.json').read_bytes(),(Path(__file__).resolve().parents[2] / 'src/DreamAssistant.Core/Data/daily-operations.json').read_bytes())
 
     def test_permission_budgets_block_before_mutation(self):
@@ -202,13 +230,12 @@ class DailyOperationsTests(unittest.TestCase):
         for mutation in [dict(route='scene.any'),dict(values={'count':-1}),dict(options=options(count=True)),dict(options=options(petTeam=['x'])),dict(kind='quest',definitionId='QUEST-DAILY',values={'taskId':-1})]:
             with self.assertRaises((ValueError,TypeError)):d.validate_request(request()|mutation)
 
-    def test_all_71_repeat_goals_use_only_remaining_count(self):
+    def test_all_72_repeat_goals_use_only_remaining_count(self):
         from daily_quests import TASKS,progress
         checked=0
         for key,row in TASKS.items():
             needed=int(row['targetNum'])
             if row['taskClass'] not in ('1','2') or needed<2:continue
-            checked+=1
             j=job("QUEST-DAILY" if row['taskClass']=='2' else "QUEST-SIDE","quest",values={"taskId":key})
             field='dungeonCnt' if row['taskType']=='0' else 'mobKilled'
             active=dict(taskId=key,taskState=0,taskData={field:needed-1})
@@ -219,10 +246,22 @@ class DailyOperationsTests(unittest.TestCase):
                 calls.append(phases)
                 active['taskState']=1
             j.battle=battle
+            checked+=1
             complete(j,key,True,False)
             self.assertEqual(len(calls),1)
             self.assertEqual(j.ctx.calls,[('scene.taskHandler.handoverTask',{'taskId':key})])
-        self.assertEqual(checked,71)
+            if key==110071:self.assertEqual(calls,[[66,1053]])
+        self.assertEqual(checked,72)
+
+    def test_moyin_quest_requires_audited_entry_and_boss(self):
+        for missing in (66,1053):
+            j=job("QUEST-SIDE","quest",values={"taskId":110071})
+            j.battle=lambda *_:self.fail("unavailable route")
+            with patch.dict(d.RULES):
+                del d.RULES[missing]
+                with self.assertRaises(d.Condition) as caught:complete(j,110071)
+                self.assertEqual(caught.exception.outcome,'SelectionUnavailable')
+                self.assertEqual(j.ctx.calls,[])
 
     def test_quest_rechecks_progress_each_round_and_does_not_repeat_on_unknown(self):
         for next_count in (None,0,1,3,4,True):
@@ -304,10 +343,14 @@ class DailyOperationsTests(unittest.TestCase):
         ctx=Context()
         self.assertIsNone(daily_quota(ctx))
         ctx.record['task'].update(dailyTasks=[20001,20002],dailyTasksNum=2)
+        ctx.record['p1']['level']=79
         for vip,limit in [(0,4),(3,4),(4,5),(6,5),(7,6),(8,6)]:
             ctx.scene['user']['vipLevel']=vip
             self.assertEqual(daily_quota(ctx),dict(used=2,maximum=limit))
-        for rows in [[20001],[20001,20001],[20001,100039]]:
+        ctx.record['p1']['level']='80'
+        ctx.record['task']['dailyTasks']=['20001']
+        self.assertEqual(daily_quota(ctx),dict(used=2,maximum=7))
+        for rows in [[20001,20002,20003],[20001,20001],[20001,100039]]:
             ctx.record['task']['dailyTasks']=rows
             self.assertIsNone(daily_quota(ctx))
 
@@ -455,7 +498,7 @@ class DailyOperationsTests(unittest.TestCase):
             for amount in (100,150):
                 with self.subTest(identity=identity,amount=amount):
                     j=job(identity,kind);coin='petArenaCoin' if pet else 'arenaCoin';gain='addPetArenaCoin' if pet else 'addArenaCoin'
-                    j.ctx.record[coin]=1000;j.ctx.record['petList']={'pets':[{'entityId':f'pet-{n};斗宠{n}','level':1} for n in range(1,4)]}
+                    j.ctx.record[coin]=1000;j.ctx.record['petList']={'pets':[{'entityId':f'pet-{n};斗宠{n}','level':30} for n in range(1,4)]}
                     j.ctx.reply=lambda r,b:{'code':200,'rivalInfo':[{'recordId':'synthetic-rival','uid':23,'rid':2}]} if r.startswith('rank.') else {'code':200,gain:amount,coin:1150}
                     j.prepare()
                     with patch('daily_competition.time.sleep'):result=j.execute(0,str(uuid.uuid4()))
@@ -476,8 +519,8 @@ class DailyOperationsTests(unittest.TestCase):
         ctx=d.Context(session);ctx.validate();session.selected=0
         with self.assertRaises(d.Condition):ctx.send('scene.holidayHandler.goGrid',{'gridKey':4399})
 
-    def test_survival_is_not_available_as_an_online_daily_operation(self):
-        retired = [('daily', 'RCP-007'), ('action', 'BTN-372052514'), ('action', 'BTN-371056325')]
+    def test_legacy_weekday_and_custom_survival_buttons_are_not_executable(self):
+        retired = [('action', 'BTN-372052514'), ('action', 'BTN-371056325')]
         retired.extend(('action', f'BTN-{control}') for control in range(369431616, 369431623))
         for kind, identity in retired:
             with self.assertRaises(ValueError):
@@ -527,7 +570,8 @@ class DailyOperationsTests(unittest.TestCase):
         self.assertTrue(normal['rows'][0]['known'])
         self.assertEqual(divine['rows'][0]['status'],'open')
         self.assertFalse(divine['rows'][0]['known'])
-        self.assertEqual(ctx.calls,[('scene.taskHandler.lookupWantedTask',{'isRefresh':1})])
+        self.assertEqual(ctx.calls,[('scene.taskHandler.lookupWantedTask',{'isRefresh':1}),
+                                    ('scene.taskHandler.lookupShenYuWantedTask',{'force':0})])
 
     def test_wanted_overview_distinguishes_missing_branch_and_bad_counters(self):
         from daily_quests import wanted_overview
@@ -535,9 +579,14 @@ class DailyOperationsTests(unittest.TestCase):
         data=dict(taskIdList=[],wantedDayNum=5,completeList=[])
         ctx.reply=lambda *_:dict(code=200,taskList=data)
         self.assertEqual(wanted_overview(ctx),[dict(group='normal',maximum=5,used=5,rows=[])])
-        for invalid in [dict(taskIdList=[1,1]),dict(wantedDayNum=-1),dict(wantedDayNum=True),dict(shenyu={})]:
+        for invalid in [dict(taskIdList=[1,1]),dict(wantedDayNum=-1),dict(wantedDayNum=True),dict(wantedDayNum='-1')]:
             ctx.reply=lambda *_:dict(code=200,taskList=data|invalid)
             with self.assertRaises(d.Condition):wanted_overview(ctx)
+        ctx.reply=lambda *_:dict(code=200,taskList=data|dict(shenyu={}))
+        self.assertEqual(wanted_overview(ctx),[dict(group='normal',maximum=5,used=5,rows=[])])
+        from daily_quests import wanted
+        with self.assertRaises(d.Condition):wanted(job('RCP-018',ctx=ctx),True)
+        self.assertEqual(ctx.calls[-1],('scene.taskHandler.lookupShenYuWantedTask',{'force':0}))
 
     def test_wanted_used_up_with_omitted_choices_keeps_completed_status(self):
         from daily_quests import wanted
@@ -548,20 +597,22 @@ class DailyOperationsTests(unittest.TestCase):
 
     def test_single_wanted_exact_after_list_changes(self):
         for definition,key,other in [("QUEST-WANTED",10031,10032),("QUEST-SHENYU",11002,11001)]:
-            for state in ("present","missing","claimed","exhausted","not-ready"):
+            for state in ("present","missing","restored","claimed","exhausted","not-ready"):
                 j=job(definition,"quest",values={"taskId":key},options=options(taskAction="claim"))
                 j.ctx.record["task"]["curTasks"]=[dict(taskId=key,taskState=0 if state=="not-ready" else 1)]
                 j.prepare()
                 self.assertEqual(len(j.steps),1)
                 self.assertIn(str(key),j.steps[0][0])
                 self.assertEqual(j.ctx.calls,[])
-                selected=[other] if state=="missing" else [other,key]
+                if state=="missing":j.ctx.record["task"]["curTasks"]=[]
+                selected=[other] if state in ("missing","restored") else [other,key]
                 used=5 if state=="exhausted" else 0
                 j.ctx.reply=lambda *_:dict(code=200,items=[],taskList=dict(taskIdList=selected,wantedDayNum=used,
                     completeList=[key] if state=="claimed" else [],shenyu=dict(tasks=selected,freeCnt=used)))
                 result=j.execute(0,str(uuid.uuid4()))
-                self.assertEqual(result["status"],"confirmed" if state=="present" else "rejected")
-                self.assertEqual(j.ctx.calls[1:],[("scene.taskHandler.handoverTask",{"taskId":key})] if state=="present" else [])
+                ready=state in ("present","restored","exhausted")
+                self.assertEqual(result["status"],"confirmed" if ready else "rejected")
+                self.assertEqual(j.ctx.calls[1:],[("scene.taskHandler.handoverTask",{"taskId":key})] if ready else [])
                 if state=="missing":self.assertIn("未改做其他任务",result["detail"])
 
     def test_direct_wanted_does_not_replace_current_assignment(self):
@@ -659,12 +710,17 @@ class DailyOperationsTests(unittest.TestCase):
         c=Context();c.record['petList']={'pets':[{'id':2000100,'entityId':'pet-id','level':3}]}
         self.assertEqual(pets(c),[{'entityId':'pet-id','name':'鼠仔','level':3}])
 
-    def test_successful_pet_begin_type_field_does_not_override_code200(self):
-        for mode in (1,2):
+    def test_pet_begin_type_rejects_missing_pets_even_on_code200(self):
+        for mode in (1,2,'1','2',0):
             j=job('BTN-370062317','action');j.ctx.reply=lambda r,b:{'code':200,'rivalInfo':[{'recordId':'rival','uid':23,'rid':2}]} if r.startswith('rank.') else {'code':200,'type':mode,'addPetArenaCoin':150}
             j.prepare()
             with patch('daily_competition.time.sleep'):result=j.execute(0,str(uuid.uuid4()))
-            self.assertEqual(result['status'],'confirmed');self.assertIn('本次斗宠积分：150',result['detail']);self.assertTrue(j.ctx.calls[-1][0].endswith('endBattle'))
+            if mode:
+                self.assertEqual(result['status'],'rejected')
+                self.assertTrue(j.ctx.calls[-1][0].endswith('beginBattle'))
+                self.assertEqual(result['gains'],[])
+            else:
+                self.assertEqual(result['status'],'confirmed');self.assertIn('本次斗宠积分：150',result['detail']);self.assertTrue(j.ctx.calls[-1][0].endswith('endBattle'))
 
     def test_rejected_exit_notice_uses_final_end_battle_result(self):
         for identity,kind in [('RCP-002','daily'),('BTN-370062317','action')]:

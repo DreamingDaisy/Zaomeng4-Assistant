@@ -340,7 +340,7 @@
     },
     {
       "id": "RCP-016",
-      "name": "螺旋地域",
+      "name": "螺旋地狱",
       "group": "挑战与悬赏",
       "originalOrder": 15,
       "fields": [
@@ -388,7 +388,7 @@
             },
             {
               "index": 5,
-              "text": "转轮地域+转轮王",
+              "text": "转轮地狱+转轮王",
               "isSeparator": false
             }
           ]
@@ -1480,7 +1480,7 @@
             },
             {
               "index": 6,
-              "text": "夙夜径 ",
+              "text": "夙夜径",
               "isSeparator": false
             },
             {
@@ -1490,7 +1490,7 @@
             },
             {
               "index": 8,
-              "text": "钟暑极地",
+              "text": "钟晷极地",
               "isSeparator": false
             },
             {
@@ -1918,6 +1918,18 @@
       "name": "金蟾宝宫",
       "originalName": "按钮_主线金蟾宝宫",
       "originalControlId": 372506302,
+      "group": "主线副本 / 六欲魔天",
+      "executionAvailable": false,
+      "originalPath": [
+        "主线副本",
+        "六欲魔天"
+      ]
+    },
+    {
+      "id": "BTN-372600066",
+      "name": "魔音幽谷",
+      "originalName": "按钮_主线魔音幽谷",
+      "originalControlId": 372600066,
       "group": "主线副本 / 六欲魔天",
       "executionAvailable": false,
       "originalPath": [
@@ -4231,10 +4243,10 @@
     },
     {
       "id": "BTN-369433306",
-      "name": "转轮地域+转轮王",
+      "name": "转轮地狱+转轮王",
       "originalName": "按钮_螺旋转轮地域",
       "originalControlId": 369433306,
-      "group": "螺旋地域",
+      "group": "螺旋地狱",
       "executionAvailable": false,
       "originalPath": [
         "螺旋地域"
@@ -4245,7 +4257,7 @@
       "name": "蟾之地狱",
       "originalName": "按钮_螺旋蟾之地狱",
       "originalControlId": 369433209,
-      "group": "螺旋地域",
+      "group": "螺旋地狱",
       "executionAvailable": false,
       "originalPath": [
         "螺旋地域"
@@ -4256,7 +4268,7 @@
       "name": "蛛之地狱",
       "originalName": "按钮_螺旋蛛之地狱",
       "originalControlId": 369433210,
-      "group": "螺旋地域",
+      "group": "螺旋地狱",
       "executionAvailable": false,
       "originalPath": [
         "螺旋地域"
@@ -4267,7 +4279,7 @@
       "name": "蝎之地狱",
       "originalName": "按钮_螺旋蝎之地狱",
       "originalControlId": 369433211,
-      "group": "螺旋地域",
+      "group": "螺旋地狱",
       "executionAvailable": false,
       "originalPath": [
         "螺旋地域"
@@ -4278,7 +4290,7 @@
       "name": "蚣之地狱",
       "originalName": "按钮_螺旋蚣之地狱",
       "originalControlId": 369433212,
-      "group": "螺旋地域",
+      "group": "螺旋地狱",
       "executionAvailable": false,
       "originalPath": [
         "螺旋地域"
@@ -4289,7 +4301,7 @@
       "name": "蛇之地狱",
       "originalName": "按钮_螺旋蛇之地狱",
       "originalControlId": 369433213,
-      "group": "螺旋地域",
+      "group": "螺旋地狱",
       "executionAvailable": false,
       "originalPath": [
         "螺旋地域"
@@ -5389,7 +5401,7 @@
     },
     {
       "id": "BTN-369394337",
-      "name": "夙夜径 ",
+      "name": "夙夜径",
       "originalName": "按钮_噩梦夙夜径",
       "originalControlId": 369394337,
       "group": "噩梦副本 / 北俱芦洲",
@@ -5413,7 +5425,7 @@
     },
     {
       "id": "BTN-369394339",
-      "name": "钟暑极地",
+      "name": "钟晷极地",
       "originalName": "按钮_噩梦钟暑极地",
       "originalControlId": 369394339,
       "group": "噩梦副本 / 北俱芦洲",
@@ -5533,7 +5545,7 @@
     },
     {
       "id": "BTN-369394349",
-      "name": "孤魂岭 ",
+      "name": "孤魂岭",
       "originalName": "按钮_噩梦孤魂岭",
       "originalControlId": 369394349,
       "group": "噩梦副本 / 幽冥血海",
@@ -6001,7 +6013,7 @@
     },
     {
       "id": "BTN-369394308",
-      "name": "夙夜径 ",
+      "name": "夙夜径",
       "originalName": "按钮_主线夙夜径",
       "originalControlId": 369394308,
       "group": "主线副本 / 北俱芦洲",
@@ -6025,7 +6037,7 @@
     },
     {
       "id": "BTN-369394310",
-      "name": "钟暑极地",
+      "name": "钟晷极地",
       "originalName": "按钮_主线钟暑极地",
       "originalControlId": 369394310,
       "group": "主线副本 / 北俱芦洲",
@@ -6157,7 +6169,7 @@
     },
     {
       "id": "BTN-369394321",
-      "name": "孤魂岭 ",
+      "name": "孤魂岭",
       "originalName": "按钮_主线孤魂岭",
       "originalControlId": 369394321,
       "group": "主线副本 / 幽冥血海",
@@ -6621,7 +6633,7 @@
             },
             {
               "id": 369394308,
-              "name": "夙夜径 ",
+              "name": "夙夜径",
               "originalName": "按钮_主线夙夜径",
               "originalPath": [
                 "主线副本",
@@ -6643,7 +6655,7 @@
             },
             {
               "id": 369394310,
-              "name": "钟暑极地",
+              "name": "钟晷极地",
               "originalName": "按钮_主线钟暑极地",
               "originalPath": [
                 "主线副本",
@@ -6754,7 +6766,7 @@
           "stages": [
             {
               "id": 369394321,
-              "name": "孤魂岭 ",
+              "name": "孤魂岭",
               "originalName": "按钮_主线孤魂岭",
               "originalPath": [
                 "主线副本",
@@ -6960,6 +6972,17 @@
               "id": 372506302,
               "name": "金蟾宝宫",
               "originalName": "按钮_主线金蟾宝宫",
+              "originalPath": [
+                "主线副本",
+                "六欲魔天"
+              ],
+              "constraintHint": "repeatable",
+              "executionAvailable": false
+            },
+            {
+              "id": 372600066,
+              "name": "魔音幽谷",
+              "originalName": "按钮_主线魔音幽谷",
               "originalPath": [
                 "主线副本",
                 "六欲魔天"
@@ -7251,7 +7274,7 @@
             },
             {
               "id": 369394337,
-              "name": "夙夜径 ",
+              "name": "夙夜径",
               "originalName": "按钮_噩梦夙夜径",
               "originalPath": [
                 "噩梦副本",
@@ -7273,7 +7296,7 @@
             },
             {
               "id": 369394339,
-              "name": "钟暑极地",
+              "name": "钟晷极地",
               "originalName": "按钮_噩梦钟暑极地",
               "originalPath": [
                 "噩梦副本",
@@ -7373,7 +7396,7 @@
           "stages": [
             {
               "id": 369394349,
-              "name": "孤魂岭 ",
+              "name": "孤魂岭",
               "originalName": "按钮_噩梦孤魂岭",
               "originalPath": [
                 "噩梦副本",
@@ -7942,7 +7965,7 @@
     },
     {
       "id": "family-4",
-      "name": "螺旋地域",
+      "name": "螺旋地狱",
       "regions": [
         {
           "id": "family-4/all",
@@ -8000,7 +8023,7 @@
             },
             {
               "id": 369433306,
-              "name": "转轮地域+转轮王",
+              "name": "转轮地狱+转轮王",
               "originalName": "按钮_螺旋转轮地域",
               "originalPath": [
                 "螺旋地域"

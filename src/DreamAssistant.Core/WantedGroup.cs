@@ -29,11 +29,14 @@ public sealed record WantedRow(int Id,string Name,string Target,[property:JsonRe
 }
 public sealed record WantedGroup(string Group,int Maximum,[property:JsonRequired]int Used,IReadOnlyList<WantedRow> Rows)
 {
+    public long? RemainTimeMs { get; init; }
+    public IReadOnlyList<int>? DoubleRewardIds { get; init; }
+    public int AcceptanceCost(WantedRow row)=>row.Status!="open"?0:DoubleRewardIds?.Contains(row.Id)==true?2:1;
     [JsonIgnore] public int Remaining=>Math.Max(0,Maximum-Used);
     public bool HasOtherAccepted(WantedRow row)=>Rows.Any(r=>r.Id!=row.Id && r.Status is "accepted" or "ready");
     public TaskInstance? DirectTask(WantedRow row)
     {
-        if(Remaining<=0 || !Rows.Contains(row) || row.Status=="open" && HasOtherAccepted(row) ||
+        if(AcceptanceCost(row)>Remaining || !Rows.Contains(row) || row.Status=="open" && HasOtherAccepted(row) ||
             row.SelectedTask(Group) is not {} task)return null;
         task.Daily.TaskAction=row.Status=="ready"?"claim":"complete";
         return task;
@@ -41,7 +44,9 @@ public sealed record WantedGroup(string Group,int Maximum,[property:JsonRequired
 
     public static bool Valid(IReadOnlyList<WantedGroup> groups)=>
         groups.Count is 1 or 2 && groups.All(g=>g!=null && g.Group is "normal" or "shenyu" &&
-            g.Maximum is 5 or 6 && g.Used is >=0 and <=10000 && g.Rows is {Count:<=1000} &&
+            g.Maximum is 5 or 6 && g.RemainTimeMs is not (<0 or >9007199254740991) &&
+            (g.DoubleRewardIds is null || g.DoubleRewardIds.Count<=1000 && g.DoubleRewardIds.All(i=>i>0) &&
+                g.DoubleRewardIds.Distinct().Count()==g.DoubleRewardIds.Count) && g.Used is >=0 and <=10000 && g.Rows is {Count:<=1000} &&
             g.Rows.All(r=>r!=null && r.Id>0 && !string.IsNullOrWhiteSpace(r.Name) && r.Name.Length<=96 &&
                 !r.Name.Any(char.IsControl) && r.Target is {Length:<=512} &&
                 r.Status is "claimed" or "ready" or "accepted" or "open") &&
@@ -68,13 +73,13 @@ public static class PalaceSouls
 {
     public const int Map=3006;
     public const string Title="皇宫 #3006 · 守卫太宗";
-    public static WantedRow[] Available(WantedGroup group)=>group.Group!="normal" || group.Remaining<=0 ? [] :
+    public static WantedRow[] Available(WantedGroup group)=>group.Group!="normal" ? [] :
         group.Rows.Where(row=>row.Status is "open" or "accepted" &&
-            QuestReward.For(row,group.Group)?.DungeonId==Map).ToArray();
+            group.AcceptanceCost(row)<=group.Remaining && QuestReward.For(row,group.Group)?.DungeonId==Map).ToArray();
 
     public static RoutinePlan? Plan(WantedGroup group,IReadOnlyList<WantedRow> selected)
     {
-        if(!WantedGroup.Valid([group]) || selected.Count==0 || selected.Count>group.Remaining ||
+        if(!WantedGroup.Valid([group]) || selected.Count==0 || selected.Sum(group.AcceptanceCost)>group.Remaining ||
             selected.DistinctBy(r=>r.Id).Count()!=selected.Count)return null;
         var eligible=Available(group);
         if(selected.Any(row=>!eligible.Contains(row)))return null;

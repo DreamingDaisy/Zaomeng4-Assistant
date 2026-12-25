@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -37,7 +38,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         "ProtocolInvalid", "TimedOut", "Disconnected", "SessionKicked", "HeartbeatTimeout",
         "GameAuthorizationRejected", "GatewayRejected", "RecordsUnavailable", "SaveUnavailable",
         "EntryRejected", "EntryClientVersionRejected", "EntryVersionUnavailable", "SceneRejected", "SceneIdentityUnverified", "EndpointRejected",
-        "RouteRejected", "InvalidRequest", "NotConnected", "InternalError", "ResponseTooLarge", "OperationInProgress"
+        "ResourceUnverified", "RouteRejected", "InvalidRequest", "NotConnected", "InternalError", "ResponseTooLarge", "OperationInProgress"
     };
     private readonly object sync = new();
     private readonly SemaphoreSlim operations = new(1, 1);
@@ -321,11 +322,64 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
                 if (limit == 999) continue;
                 limits.Add(new(gameId,name,family,remaining,used,limit,period,pool,recorded.GetBoolean()));
             }
+            var snapshot = new GameResourceReadback(save, observedAt, balances.ToFrozenDictionary(), limits.AsReadOnly())
+            {
+                PlayerLevel = OptionalCount(resources, "playerLevel", 10000),
+                FreeItemSlots = OptionalCount(resources, "freeItemSlots", 2048),
+                PassedMapIds = ParsePassedMaps(resources),
+                FeatureQuotas = ParseFeatureQuotas(resources)
+            };
             SetState(current, observed, OfficialGameConnectionCode.SaveEntered);
-            return new(save, observedAt, new System.Collections.ObjectModel.ReadOnlyDictionary<string, ResourceObservation>(balances), limits.AsReadOnly());
+            return snapshot;
         }
         catch (OperationCanceledException) { StopWorker(); throw; }
         finally { operations.Release(); }
+    }
+
+    private int? OptionalCount(JsonElement source, string key, int maximum)
+    {
+        if (!source.TryGetProperty(key, out var raw) || raw.ValueKind == JsonValueKind.Null) return null;
+        if (raw.ValueKind != JsonValueKind.Number || !raw.TryGetInt32(out int value) || value < 0 || value > maximum)
+            throw InvalidResponse();
+        return value;
+    }
+
+    private IReadOnlySet<int>? ParsePassedMaps(JsonElement source)
+    {
+        if (!source.TryGetProperty("passedMapIds", out var rows) || rows.ValueKind == JsonValueKind.Null) return null;
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > 10000) throw InvalidResponse();
+        var ids = new HashSet<int>();
+        foreach (var row in rows.EnumerateArray())
+            if (row.ValueKind != JsonValueKind.Number || !row.TryGetInt32(out int id) || id < 0 || !ids.Add(id))
+                throw InvalidResponse();
+        return ids.ToFrozenSet();
+    }
+
+    private IReadOnlyDictionary<string, FeatureQuotaObservation>? ParseFeatureQuotas(JsonElement source)
+    {
+        if (!source.TryGetProperty("featureQuotas", out var rows) || rows.ValueKind == JsonValueKind.Null) return null;
+        if (rows.ValueKind != JsonValueKind.Object) throw InvalidResponse();
+        var quotas = new Dictionary<string, FeatureQuotaObservation>(StringComparer.Ordinal);
+        foreach (var field in rows.EnumerateObject())
+        {
+            var row = field.Value;
+            if (row.ValueKind != JsonValueKind.Object ||
+                OptionalCount(row, "used", 10000) is not int used ||
+                OptionalCount(row, "limit", 10) is not int limit ||
+                OptionalCount(row, "remaining", 10) != Math.Max(0, limit - used) ||
+                !Text(row, "period", 16, out var period)) throw InvalidResponse();
+            bool valid = field.Name switch
+            {
+                "arena" or "pet-arena" => period == "daily" && limit == 10,
+                "union-buff" => period == "daily" && limit == 1,
+                "daily-quest" => period == "daily" && limit is >= 4 and <= 7,
+                "west-reward" => period == "weekly" && limit == 1,
+                "zhu-xie" => period == "progress" && limit == 8,
+                _ => false
+            };
+            if (!valid || !quotas.TryAdd(field.Name, new(used, limit, period))) throw InvalidResponse();
+        }
+        return quotas.ToFrozenDictionary();
     }
 
     public Task LogoutAsync(CancellationToken cancellationToken)
@@ -336,6 +390,50 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         loginSession.Clear();
         SetCode(OfficialGameConnectionCode.Closed);
         return Task.CompletedTask;
+    }
+
+    public Task<TimeBoatStatus> ReadTimeBoatStatusAsync(
+        GameAccountIdentity account, GameSaveKey save, CancellationToken token) =>
+        ReadStatusAsync(account, save, "time-boat", result =>
+        {
+            var fields = System.Text.Json.Nodes.JsonNode.Parse(result.GetRawText())!.AsObject();
+            fields.Remove("session");
+            var status = fields.Deserialize<TimeBoatStatus>(JsonFormat.Options);
+            return status?.Valid() == true ? status : throw InvalidResponse();
+        }, token);
+
+    public Task<IReadOnlyList<CurrentEventLiveStatus>> ReadCurrentEventsStatusAsync(
+        GameAccountIdentity account, GameSaveKey save, CancellationToken token) =>
+        ReadStatusAsync<IReadOnlyList<CurrentEventLiveStatus>>(account, save, "events-status", result =>
+        {
+            if (!result.TryGetProperty("events", out var rows) || rows.ValueKind != JsonValueKind.Array ||
+                rows.GetArrayLength() != CurrentEventsCatalog.Items.Count) throw InvalidResponse();
+            var events = rows.Deserialize<List<CurrentEventLiveStatus>>(JsonFormat.Options)!;
+            if (events.Any(e => e == null || !e.Valid()) ||
+                events.Select(e => e.Id).Distinct().Count() != events.Count) throw InvalidResponse();
+            return events;
+        }, token);
+
+    private async Task<T> ReadStatusAsync<T>(GameAccountIdentity account, GameSaveKey save, string command,
+        Func<JsonElement, T> parse, CancellationToken token)
+    {
+        await operations.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var current = RequireWorker(account);
+            if (ReadState().Selected?.Key != save) throw new InvalidOperationException("请先进入存档。");
+            var result = await RequestAsync(current, command, null, token).ConfigureAwait(false);
+            if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("session", out var session))
+                throw InvalidResponse();
+            var observed = ParseState(session, account.AccountId);
+            if (observed.Selected?.Key != save) throw InvalidResponse();
+            var status = parse(result);
+            SetState(current, observed, OfficialGameConnectionCode.SaveEntered);
+            return status;
+        }
+        catch (JsonException) { throw InvalidResponse(); }
+        catch (OperationCanceledException) { StopWorker(); throw; }
+        finally { operations.Release(); }
     }
 
     public void Dispose()

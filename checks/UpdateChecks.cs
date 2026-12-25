@@ -11,8 +11,15 @@ internal static class UpdateChecks
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
             =>Task.FromResult(reply(request.RequestUri!));
     }
+    private sealed class AsyncFake(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> reply):HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+            =>reply(request,token);
+    }
     public static void Run(string root,Action<string,Action> check,Action<bool,string> assert,Action<Action> reject)
     {
+        check("release_version_0_77_0", () =>
+            assert(ReleaseUpdate.Current == new Version(0, 77, 0), "release version"));
         var folder=Path.Combine(root,"updater-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         const string repo="demo/test";
@@ -74,6 +81,154 @@ internal static class UpdateChecks
                 void Download()=>client.Download(release,zip,CancellationToken.None).GetAwaiter().GetResult();
                 if(mode=="ok"){Download();assert(File.ReadAllBytes(zip).SequenceEqual(payload),"zip");}
                 else reject(Download);
+            }
+        });
+        var mirror=new Uri("https://update.example.com/");
+        var updateAsset=ReleaseUpdate.Parse(repo,ReleaseUpdate.Current,Release())!;
+        check("release_mirror_prefix_validation",()=>{
+            assert(ReleaseMirrors.NormalizePrefix("  ")==null,"optional prefix");
+            assert(ReleaseMirrors.NormalizePrefix(" https://update.example.com/ ")==mirror,"https");
+            var prefix=ReleaseMirrors.NormalizePrefix("https://update.example.com:443/files///")!;
+            assert(prefix.AbsoluteUri=="https://update.example.com/files","trim path");
+            foreach(string invalid in new[]{"http://update.example.com","https://user@update.example.com",
+                "https://update.example.com?a=1","https://update.example.com/#tag","https://update.example.com:444/",
+                "update.example.com","https://","/relative"})
+                reject(()=>ReleaseMirrors.NormalizePrefix(invalid));
+            var urls=ReleaseMirrors.ForAsset(updateAsset.Asset,[prefix,prefix,mirror]);
+            assert(urls.Count==3 && urls[0]==updateAsset.Asset &&
+                urls[1].AbsoluteUri==$"{prefix.AbsoluteUri}/{updateAsset.Asset.AbsoluteUri}" &&
+                urls[2].AbsoluteUri==mirror.AbsoluteUri+updateAsset.Asset.AbsoluteUri,"order and deduplication");
+            assert(ReleaseMirrors.BuiltIn.TakeLast(3).Select(m=>m.Host).SequenceEqual(
+                ["gh-proxy.com","hk.gh-proxy.org","ghproxy.net"]),"built-in order");
+        });
+
+        HttpResponseMessage Bytes(byte[] data)=>new(HttpStatusCode.OK){Content=new ByteArrayContent(data)};
+        HttpResponseMessage Redirect(string url)=>new(HttpStatusCode.Found){Headers={Location=new Uri(url)}};
+        check("release_mirror_never_supplies_metadata_or_digest",()=>{
+            foreach(var mode in new[]{"redirect","bad-digest"})
+            {
+                int calls=0;
+                using var http=new HttpClient(new Fake(url=>{
+                    calls++;
+                    assert(url.AbsoluteUri=="https://api.github.com/repos/demo/test/releases/latest","GitHub API only");
+                    return mode=="redirect"?Redirect(mirror.AbsoluteUri):Bytes(Release(digest:new string('g',64)));
+                }));
+                reject(()=>new ReleaseClient(http,[mirror]).Check(repo,CancellationToken.None).GetAwaiter().GetResult());
+                assert(calls==1,"metadata must not retry on mirrors");
+            }
+        });
+        check("release_mirror_empty_list_preserves_direct_create_new",()=>{
+            int calls=0;
+            using var http=new HttpClient(new AsyncFake((request,_)=>{
+                calls++;
+                assert(request.RequestUri==updateAsset.Asset && request.Headers.Range==null,"direct only");
+                return Task.FromResult(Bytes(payload));
+            }));
+            var path=Path.Combine(folder,"existing.zip");
+            File.WriteAllText(path,"keep");
+            reject(()=>new ReleaseClient(http,[]).Download(updateAsset,path,CancellationToken.None).GetAwaiter().GetResult());
+            assert(calls==1 && File.ReadAllText(path)=="keep","direct CreateNew");
+        });
+        void Race(string mode)
+        {
+            var full=new List<string>();
+            var zip=Path.Combine(folder,mode+".part");
+            File.WriteAllText(zip,"stale");
+            CancellationToken directProbe=default;
+            using var http=new HttpClient(new AsyncFake(async (request,token)=>{
+                var url=request.RequestUri!;
+                if(url.Host=="api.github.com")
+                {
+                    assert(request.Headers.Range==null && url.AbsolutePath=="/repos/demo/test/releases/latest","metadata");
+                    return Bytes(Release());
+                }
+                bool direct=url==updateAsset.Asset;
+                assert(direct || url.AbsoluteUri==mirror.AbsoluteUri+updateAsset.Asset.AbsoluteUri,"unexpected destination");
+                if(request.Headers.Range is {} range)
+                {
+                    assert(range.ToString()=="bytes=0-63","probe range");
+                    if(direct)
+                    {
+                        directProbe=token;
+                        await Task.Delay(250,token);
+                        return Bytes(payload);
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.PartialContent);
+                }
+                assert(!File.Exists(zip),"stale or unverified file left behind");
+                full.Add(url.Host);
+                if(direct)return Bytes(payload);
+                return mode switch {
+                    "tampered"=>Bytes(new byte[payload.Length]),
+                    "truncated"=>Bytes([1,2]),
+                    "oversized"=>Bytes([..payload,0]),
+                    "server"=>new(HttpStatusCode.InternalServerError),
+                    "html"=>new(HttpStatusCode.OK){Content=new StringContent("<html/>",null,"text/html")},
+                    "redirect"=>Redirect("https://evil.example/payload"),
+                    "timeout"=>throw new TaskCanceledException(),
+                    "network"=>throw new HttpRequestException(),
+                    "interrupted"=>throw new HttpIOException(HttpRequestError.ResponseEnded),
+                    _=>Bytes(payload)
+                };
+            }));
+            var client=new ReleaseClient(http,[mirror]);
+            var release=client.Check(repo,CancellationToken.None).GetAwaiter().GetResult()!;
+            client.Download(release,zip,CancellationToken.None).GetAwaiter().GetResult();
+            assert(directProbe.IsCancellationRequested,"losing probe cancelled");
+            assert(full.SequenceEqual(mode=="fast"?[mirror.Host]:new[]{mirror.Host,"github.com"}),mode+" full order");
+            assert(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(zip)))==hash,mode+" verified bytes");
+        }
+        check("release_mirror_racing_picks_fastest_source",()=>Race("fast"));
+        check("release_mirror_tampered_hash_falls_back_to_github",()=>Race("tampered"));
+        check("release_mirror_rejects_untrusted_redirect_and_falls_back",()=>Race("redirect"));
+        check("release_mirror_size_network_and_timeout_fallback",()=>{
+            foreach(string mode in new[]{"truncated","oversized","server","html","timeout","network","interrupted"})Race(mode);
+        });
+        check("release_mirror_failed_probes_preserve_order_and_safe_redirects",()=>{
+            var full=new List<string>();
+            var second=new Uri("https://second.example/");
+            using var http=new HttpClient(new AsyncFake((request,_)=>{
+                var url=request.RequestUri!;
+                if(request.Headers.Range!=null)
+                    return Task.FromResult<HttpResponseMessage>(url.Host==mirror.Host
+                        ?new(HttpStatusCode.OK){Content=new StringContent("<html/>",null,"text/html")}
+                        :new(HttpStatusCode.ServiceUnavailable));
+                full.Add(url.Host);
+                return Task.FromResult(url.Host switch {
+                    "github.com" when url==updateAsset.Asset=>Redirect("https://github.com/login"),
+                    "update.example.com"=>Redirect("https://update.example.com:444/bad"),
+                    "second.example" when url.AbsolutePath!="/next"=>Redirect("https://second.example/next"),
+                    "second.example"=>Redirect("https://github.com/download"),
+                    "github.com" when url.AbsolutePath=="/download"=>Redirect("https://objects.githubusercontent.com/release"),
+                    "objects.githubusercontent.com"=>Bytes(payload),
+                    _=>throw new InvalidOperationException("unsafe redirect")
+                });
+            }));
+            var zip=Path.Combine(folder,"all-probes-failed.part");
+            new ReleaseClient(http,[mirror,second]).Download(updateAsset,zip,CancellationToken.None).GetAwaiter().GetResult();
+            assert(full.SequenceEqual(["github.com",mirror.Host,second.Host,second.Host,"github.com","objects.githubusercontent.com"])
+                && File.ReadAllBytes(zip).SequenceEqual(payload),"probe failures must not discard candidates");
+        });
+        check("release_mirror_final_failure_and_cancellation_clean_up",()=>{
+            foreach(bool cancel in new[]{false,true})
+            {
+                using var outer=new CancellationTokenSource();
+                int attempts=0;
+                using var http=new HttpClient(new AsyncFake((request,_)=>{
+                    if(request.Headers.Range!=null)return Task.FromResult(Bytes(payload));
+                    attempts++;
+                    if(cancel)outer.Cancel();
+                    return Task.FromResult(attempts==1?Bytes([..payload,0]):Bytes(new byte[payload.Length]));
+                }));
+                var zip=Path.Combine(folder,"failed.part");
+                try
+                {
+                    new ReleaseClient(http,[mirror]).Download(updateAsset,zip,outer.Token).GetAwaiter().GetResult();
+                    throw new InvalidOperationException("unexpected download success");
+                }
+                catch(OperationCanceledException) when(cancel) {}
+                catch(InvalidDataException ex) when(!cancel) {assert(ex.Message.Contains("SHA-256"),"last error");}
+                assert(attempts==(cancel?1:2) && !File.Exists(zip),"cleanup and stop on outer cancellation");
             }
         });
         check("update_rejects_user_data_traversal_links_and_wrong_hash",()=>{

@@ -68,6 +68,10 @@ public static class ConfigurationMigration
         {
             if (profile is null || profile.Plans is null) throw new InvalidDataException("档案或方案列表无效。");
             foreach (var plan in profile.Plans ?? []) Upgrade(plan);
+            if(profile.QuickDaily is {} quick) QuickDailyPlan.IncludeSurvival(catalog,quick);
+            if(profile.SaveDailyPlans!=null)
+                foreach(var saved in profile.SaveDailyPlans.Values)
+                    if(saved!=null) QuickDailyPlan.IncludeSurvival(catalog,saved);
             if (profile.FarmingDraft?.Kind=="dungeon") { DungeonCatalogCompatibility.Normalize(profile.FarmingDraft.Dungeon); NormalizeActivity(profile.FarmingDraft); }
             if (legacy && profile.FarmingDraft is null && profile.Farming is not null)
             {

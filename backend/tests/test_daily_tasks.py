@@ -68,8 +68,9 @@ class DailyTests(unittest.TestCase):
         rows=rewards({'items':[{'id':102000015,'count':2},{'id':102000015,'count':3}],'gem':999,'totalSpirit':12345},'reward')
         self.assertEqual(rows[0]['quantity'],5)
         self.assertEqual(rewards({'items':[]},'reward'),[])
-        for raw in [{},{'items':None},{'items':[{'id':1,'count':True}]},{'items':[{'id':1,'count':10001}]},{'items':[],'addItems':[{'id':1,'count':100}]}]:self.assertIsNone(rewards(raw,'reward'))
-        self.assertIsNone(rewards({'items':[],'equips':[{'id':1}]},'reward'))
+        for raw in [{},{'items':None},{'items':[{'id':1,'count':True}]},{'items':[{'id':1,'count':10001}]}]:self.assertIsNone(rewards(raw,'reward'))
+        self.assertEqual(rewards({'items':[],'addItems':[{'id':1,'count':100}]},'reward')[0]['quantity'],100)
+        self.assertEqual(rewards({'items':[],'equips':[{'id':1}]},'reward')[0]['quantity'],1)
 
     def test_fixed_route_allowlist_and_actual_codec(self):
         client,_=b.load_schemas();codec=b.RequestCodec(client)

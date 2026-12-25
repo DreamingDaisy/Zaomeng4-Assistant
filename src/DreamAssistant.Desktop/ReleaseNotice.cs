@@ -1,6 +1,10 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Text.RegularExpressions;
 using DreamAssistant.Core;
 
 namespace DreamAssistant.Desktop;
@@ -12,6 +16,15 @@ public partial class MainWindow
     private sealed record PastReleaseNotice(string Version, string Date, string Title, string Body);
 
     private const string LocalNews = """
+        祝各位造梦玩家圣诞快乐！🎄 愿大家省下刷日常的时间，玩得开心、欧气满满。
+
+        本次 v0.77.0 更新：
+        · 新增「当期活动」专区与「生存大冒险」一键自动答题，并精简隐藏过期活动。
+        · 同步新主线「魔音幽谷」，新增全副本主要掉落预览与全界面实时次数显示。
+        · 全面加固防封安全校验，打磨全新磨砂玻璃质感与快捷交互体验。
+        """;
+
+    private const string MainlineNews = """
         感谢社区玩家在 Issue #1 反馈的问题！本次 v0.76.4 主要更新：
 
         · 普通主线补齐 Boss 房：西牛贺洲、幽冥血海、六欲魔天共 21 个分房关卡现会自动续刷普通 Boss 房，血河池补齐二阶段，已有方案无需重建。
@@ -32,6 +45,11 @@ public partial class MainWindow
 
     private static readonly PastReleaseNotice[] PreviousNotices =
     [
+        new(
+            "0.76.4",
+            "2026-12-22",
+            "主线分房与新手引导",
+            MainlineNews),
         new(
             "0.76.3",
             "2026-12-16",
@@ -54,6 +72,81 @@ public partial class MainWindow
             安全提醒：出售、分解、放生、兑换等不可逆操作请在确认弹窗中仔细核对账号、存档与数量；实验性「前台自动放生」默认关闭，建议保持关闭并使用背包回读手动核对。
             """)
     ];
+
+    private static TextBlock BuildRichAnnouncementText(string text)
+    {
+        var block = AppDialog.Label("");
+        AutomationProperties.SetName(block, text);
+        int start = 0;
+        foreach (Match match in Regex.Matches(text, @"(🎄|✨|🎁|🎉|🔥)\uFE0F?"))
+        {
+            if (start < match.Index) block.Inlines.Add(new Run(text[start..match.Index]));
+            var icon = AnnouncementIcon(match.Groups[1].Value);
+            AutomationProperties.SetName(icon, match.Value);
+            block.Inlines.Add(new InlineUIContainer(icon) { BaselineAlignment = BaselineAlignment.Center });
+            start = match.Index + match.Length;
+        }
+        if (start < text.Length) block.Inlines.Add(new Run(text[start..]));
+        return block;
+    }
+
+    private static Viewbox AnnouncementIcon(string symbol)
+    {
+        var art = new Canvas { Width = 24, Height = 24 };
+        void Shape(string color, string path)
+        {
+            var fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+            fill.Freeze();
+            art.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(path), Fill = fill });
+        }
+        void Dot(Brush fill, double x, double y)
+        {
+            var ornament = new System.Windows.Shapes.Ellipse { Fill = fill, Width = 3.6, Height = 3.6 };
+            Canvas.SetLeft(ornament, x - 1.8);
+            Canvas.SetTop(ornament, y - 1.8);
+            art.Children.Add(ornament);
+        }
+
+        const string gold = "#FFB514", red = "#F04346";
+        switch (symbol)
+        {
+            case "🎄":
+                Shape("#AA5A2B", "M10 17 H14 V24 H10 Z");
+                Shape("#08734C", "M12 6 L23 20 Q12 23 1 20 Z");
+                Shape("#0EAB63", "M12 4 L21 14 Q12 18 3 14 Z");
+                Shape("#40CF77", "M12 2 L18.5 10 Q12 13 5.5 10 Z");
+                Shape(gold, "M12 0 L13.4 2.5 16.4 3 14.2 5 14.7 8 12 6.5 9.3 8 9.8 5 7.6 3 10.6 2.5 Z");
+                Dot(Brushes.Crimson, 10, 11);
+                Dot(Brushes.Gold, 15, 14);
+                Dot(Brushes.Gold, 7, 18);
+                Dot(Brushes.OrangeRed, 17, 19);
+                break;
+            case "✨":
+                Shape(gold, "M10 3 Q11 12 19 13 Q11 14 10 24 Q9 14 1 13 Q9 12 10 3 Z");
+                Shape("#FFF4B0", "M10 9 L12 13 10 17 8 13 Z");
+                Shape("#FFE258", "M19 0 L20.5 4 24 5.5 20.5 7 19 11 17.5 7 14 5.5 17.5 4 Z M20 15 L21 18 24 19 21 20 20 23 19 20 16 19 19 18 Z");
+                break;
+            case "🎁":
+                Shape("#BC2144", "M3 9 H21 V23 H3 Z");
+                Shape(red, "M1 6 H23 V12 H1 Z M3 13 H16 V23 H3 Z");
+                Shape(gold, "M10 6 H14 V23 H10 Z M12 7 C-5 7 9 -7 12 5 C15 -7 29 7 12 7 Z");
+                Shape("#FFE376", "M10 6 H14 V12 H10 Z");
+                break;
+            case "🎉":
+                Shape(gold, "M1 23 L6 6 18 18 Z");
+                Shape("#ED3968", "M3 16 L4 12 12 20 8 21 Z M6 6 Q14 6 18 18 Q10 16 6 6 Z");
+                Shape("#16B9A0", "M11 9 Q15 3 10 2 L13 0 Q18 4 11 9 Z M15 13 Q23 8 24 15 L21 15 Q21 12 15 13 Z");
+                Dot(Brushes.OrangeRed, 20, 4);
+                Dot(Brushes.MediumPurple, 18, 9);
+                break;
+            case "🔥":
+                Shape("#F34120", "M12 24 C2 24 0 14 6 7 Q6 11 9 11 Q15 6 11 0 Q19 3 17 11 L20 7 C25 17 19 24 12 24 Z");
+                Shape("#FF9821", "M12 24 Q3 21 9 13 L11 16 Q15 13 14 9 Q23 20 12 24 Z");
+                Shape("#FFEA65", "M12 24 Q8 22 13 17 Q18 23 12 24 Z");
+                break;
+        }
+        return new Viewbox { Child = art, Width = 16, Height = 16, Margin = new(1, 0, 2, -2) };
+    }
 
     private void ShowUnreadNotice(object? sender,EventArgs args)
     {
@@ -114,10 +207,11 @@ public partial class MainWindow
         window.Body.Children.Add(header);
 
         var timeline = new StackPanel();
-        var announcement = AppDialog.Label(text, 13);
+        var timelineScroll = Scroll(timeline);
+        var announcement = BuildRichAnnouncementText(text);
         announcement.LineHeight = 22;
-        var currentCard = Callout(announcement);
-        currentCard.CornerRadius = new(8);
+        var currentCard = Callout(announcement, "HeroSurfaceBrush", "TintBorderBrush");
+        currentCard.CornerRadius = new(10);
         currentCard.Padding = new(16, 14, 16, 14);
         timeline.Children.Add(currentCard);
 
@@ -126,7 +220,7 @@ public partial class MainWindow
         {
             var dividerRow = Columns(GridLength.Auto, new GridLength(1, GridUnitType.Star));
             dividerRow.Margin = new(0, 18, 0, 10);
-            var historyLabel = Text("历史版本更新记录", 12, true, "MutedBrush");
+            var historyLabel = Text("近期历史版本", 12, true, "MutedBrush");
             historyLabel.Margin = new(0, 0, 10, 0);
             historyLabel.VerticalAlignment = VerticalAlignment.Center;
             Add(dividerRow, historyLabel, 0);
@@ -135,10 +229,10 @@ public partial class MainWindow
             Add(dividerRow, rule, 1);
             timeline.Children.Add(dividerRow);
 
-            foreach (var past in pastEntries)
+            Border PastCard(PastReleaseNotice past)
             {
                 var pastStack = new StackPanel();
-                var pastHeader = new DockPanel { Margin = new(0, 0, 0, 10) };
+                var pastHeader = new DockPanel { Margin = new(0, 0, 0, 6) };
                 var pastDate = MonoText(past.Date, 11, false, "DimBrush");
                 pastDate.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(pastDate, Dock.Right);
@@ -156,25 +250,48 @@ public partial class MainWindow
                 pastHeader.Children.Add(pastLeft);
                 pastStack.Children.Add(pastHeader);
 
-                var pastBody = Text(past.Body, 12.5, false, "MutedBrush");
+                var pastBody = BuildRichAnnouncementText(past.Body.ReplaceLineEndings("\n").Replace("\n\n", "\n"));
+                pastBody.FontSize = 12.5;
+                pastBody.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
                 pastBody.LineHeight = 20;
                 pastStack.Children.Add(pastBody);
 
                 var pastCard = new Border { Child = pastStack, CornerRadius = new(8), BorderThickness = new(1), Padding = new(14, 12, 14, 12), Margin = new(0, 0, 0, 10) };
                 pastCard.SetResourceReference(Border.BackgroundProperty, "CardBrush");
                 pastCard.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-                timeline.Children.Add(pastCard);
+                return pastCard;
+            }
+
+            foreach (var past in pastEntries.Take(2)) timeline.Children.Add(PastCard(past));
+            var tip = HelpText("默认展示最近 3 个版本；点击下方可展开更早历史，随时可在「设置 → 软件更新 → 版本公告」重看。");
+            tip.Margin = new(0, 2, 0, 8);
+            timeline.Children.Add(tip);
+            var older = pastEntries.Skip(2).ToArray();
+            if (older.Length > 0)
+            {
+                var history = new StackPanel();
+                foreach (var past in older) history.Children.Add(PastCard(past));
+                var expander = new Expander
+                {
+                    Header = $"查看更早历史版本（{older.Length} 个）", IsExpanded = false,
+                    Content = history, Padding = new(0, 8, 0, 0), FontSize = 12
+                };
+                expander.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
+                expander.Expanded += (_, _) => expander.Dispatcher.InvokeAsync(() =>
+                {
+                    if (expander.IsExpanded)
+                        timelineScroll.ScrollToVerticalOffset(expander.TranslatePoint(new Point(), timeline).Y);
+                }, System.Windows.Threading.DispatcherPriority.Loaded);
+                var frame = new Border { Child = expander, BorderThickness = new(0, 1, 0, 0), Padding = new(0, 5, 0, 0) };
+                frame.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
+                timeline.Children.Add(frame);
             }
         }
 
-        var timelineScroll = Scroll(timeline);
-        timelineScroll.MaxHeight = Math.Max(240, Math.Min(420, SystemParameters.WorkArea.Height - 420));
+        timelineScroll.MaxHeight = Math.Max(240, Math.Min(790, SystemParameters.WorkArea.Height - 320));
         timelineScroll.Padding = new(0, 0, 4, 0);
         window.Body.Children.Add(timelineScroll);
 
-        var tip = HelpText("向下滚动可查看历次版本公告；随时可在「设置 → 软件更新 → 版本公告」中重新打开。");
-        tip.Margin = new(0, 12, 0, 0);
-        window.Body.Children.Add(tip);
         var mute=new CheckBox{Content="下次更新前不再显示",IsChecked=hidden,Margin=new(0,12,0,0)};
         window.Body.Children.Add(mute);
         window.AddAction("我知道了",DialogChoice.Primary,true,true);

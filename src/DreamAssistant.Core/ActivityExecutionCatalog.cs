@@ -36,7 +36,7 @@ public static class ActivityExecutionCatalog
         new(371932642,"default","默认",new ExecutableDungeon(371932642,2161,"玉兔逐月", SpecialEntranceId: 371932642, ExecutionCategory: "activity", QuotaLimit: 2, QuotaPool: "quota:2161", QuotaGameId: 2161)),
         new(371992399,"default","默认",new ExecutableDungeon(371992399,2166,"福果来", SpecialEntranceId: 371992399, ExecutionCategory: "activity", QuotaLimit: 1, QuotaPool: "quota:2166", QuotaGameId: 2166)),
         new(372070188,"default","默认",new ExecutableDungeon(372070188,0,"魔渊诛邪", SpecialEntranceId: 372070188, ExecutionCategory: "activity", ActivityOperation: "zhu-xie")),
-        new(372263364,"default","默认",new ExecutableDungeon(372263364,2173,"极乐试炼", SpecialEntranceId: 372263364, ExecutionCategory: "activity")),
+        new(372263364,"default","默认",new ExecutableDungeon(372263364,2173,"极乐试炼", SpecialEntranceId: 372263364, ExecutionCategory: "activity", QuotaLimit: 5, QuotaPool: "quota:2173", QuotaGameId: 2173, QuotaPeriod: "weekly")),
     });
     public static readonly IReadOnlyList<ExecutableDungeon> Defaults = Variants.Where(v=>v.Id=="default").Select(v=>v.Map).ToArray();
     public static readonly IReadOnlyList<ExecutableDungeon> ResolvedMaps = Array.AsReadOnly(new ExecutableDungeon[] {

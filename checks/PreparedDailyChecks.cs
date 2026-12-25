@@ -13,7 +13,7 @@ static class PreparedDailyChecks
             var workspace=WorkspaceState.Create(catalog);
             var original=workspace.ActivePlan.PlanId;
             var draft=QuickDailyPlan.Draft(catalog,workspace.ActiveProfile);
-            Require(draft.Tasks.Count==34 && draft.Tasks.Sum(t=>t.Values.Count+1)==75 &&
+            Require(draft.Tasks.Count==35 && draft.Tasks.Sum(t=>t.Values.Count+1)==76 &&
                 draft.Tasks.All(t=>!t.Enabled && DailyExecutionCatalog.Find(t)!=null));
             File.WriteAllText(Path.Combine(root,"quick-daily-defaults.json"),JsonSerializer.Serialize(draft,JsonFormat.Options));
             var arena=draft.Tasks.FindIndex(t=>t.DefinitionId=="RCP-002");
@@ -160,17 +160,32 @@ static class PreparedDailyChecks
             var t=catalog.Task("RCP-020").Create();t.Values["target"]=0;t.Values["mode"]=2;
             Require(DailyExecutionCatalog.RouteHint(t)!.Contains("没有"));t.Values["mode"]=0;Require(DailyExecutionCatalog.RouteHint(t)!.Contains("挑战顺序"));
         });
-        check("survival_old_plan_entries_load_but_only_local_preview_is_available",()=>
+        check("survival_free_daily_enabled_legacy_weekdays_stay_inert",()=>
         {
             var old = catalog.Task("RCP-007").Create();
             old.Enabled = true;
             var weekday = new TaskInstance { Kind = "action", DefinitionId = "BTN-369431616", Enabled = true };
             var plan = new RoutinePlan { Tasks = [old, weekday] };
             Require(new PlanValidator(catalog).Validate(plan).Count == 0);
-            Require(plan.Tasks.All(t => DailyExecutionCatalog.IsLocalSurvival(t) && DailyExecutionCatalog.Find(t) is null));
-            Require(DailyExecutionCatalog.PlanBlocker(plan) is not null);
-            plan.Tasks.Add(Task());
+            Require(DailyExecutionCatalog.IsLocalSurvival(weekday) && DailyExecutionCatalog.Find(weekday) is null);
+            Require(!DailyExecutionCatalog.IsLocalSurvival(old) && DailyExecutionCatalog.Definition(old)?.Operation=="survival");
             Require(DailyExecutionCatalog.PlanBlocker(plan) is null);
+            old.Daily.Day=3;Require(DailyExecutionCatalog.PlanBlocker(plan)!=null);
+            old.Daily.Day=0;old.Settings.AllowPointCurrency=true;old.Settings.PointBudget=50;
+            Require(DailyExecutionCatalog.PlanBlocker(plan)!=null);
+        });
+        check("survival_old_quick_daily_preserves_selections_and_inserts_disabled",()=>
+        {
+            var state=WorkspaceState.Create(catalog);
+            var old=QuickDailyPlan.Create(catalog);
+            old.Tasks.RemoveAll(t=>t.DefinitionId=="RCP-007");
+            old.Tasks.First().Enabled=true;
+            state.ActiveProfile.QuickDaily=old;
+            ConfigurationMigration.Upgrade(state,catalog);
+            ConfigurationMigration.Upgrade(state,catalog);
+            Require(QuickDailyPlan.HasOriginalOrder(catalog,old) && old.Tasks.First().Enabled &&
+                !old.Tasks.Single(t=>t.DefinitionId=="RCP-007").Enabled);
+            new PlanValidator(catalog).RequireValid(state);
         });
         check("daily_legacy_defaults_preserve_native_counts_and_explicit_null_is_invalid",()=>
         {

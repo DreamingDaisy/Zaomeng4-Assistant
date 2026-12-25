@@ -3,9 +3,11 @@
 Server state, not static button captions, decides availability. All purchase
 prices come from the bundled public client configuration or a current quote.
 """
-import time
+import json
 from datetime import datetime,timezone,timedelta
-from daily_runtime import Condition,Uncertain,integer,config,RULES,CASES,today
+from daily_runtime import Condition,Uncertain,integer,wire_integer,config,RULES,CASES,fresh_game_time
+from eligibility import check_feature_eligibility, check_map_eligibility
+from reward_decoding import has_rewards
 from material_trial import legacy_uint
 
 def common(key):
@@ -41,26 +43,49 @@ def select_battles(j,definition,target=0,mode=0,count=1):
             p=route['phases'];j.add(' → '.join(RULES[m]['name'] for m in p)+f' · 第{n+1}次',lambda p=p,e=route['entranceId']:j.battle(p,e))
 
 def learn(j):
+    now=fresh_game_time(j.ctx)
     info=j.ctx.query('scene.socialHandler.getSocialInfo',{})['info']
     friends=info.get('friends')
     if not isinstance(friends,dict):raise Condition('StateUnverified')
     teacher=next((f for f in friends.values() if isinstance(f,dict) and f.get('type')==1),None)
     if teacher is None:raise Condition('ConditionNotMet')
     stamp=teacher.get('createTime')
-    if isinstance(stamp,str):
+    if isinstance(stamp,str) and not stamp.isdecimal():
         try:created=datetime.fromisoformat(stamp.replace('Z','+00:00'))
         except ValueError:raise Condition('StateUnverified')
         if created.tzinfo is None:created=created.replace(tzinfo=timezone(timedelta(hours=8)))
-        days=max(9,(datetime.now(created.tzinfo)-created).days)
-    else:days=max(9,(int(time.time()*1000)-integer(stamp))//86400000)
-    vip=integer(field(j.ctx.scene,'vipLevel'))
-    rows=[r for r in config('learnskill') if int(r['type'])==1 and int(r['vip'])==vip and int(r['day'])<=days]
+        stamp=int(created.timestamp()*1000)
+    elapsed=int(now.timestamp()*1000)-wire_integer(stamp,9007199254740991)
+    if elapsed<0:raise Condition('StateUnverified')
+    days=elapsed//86400000
+    vip=wire_integer(field(j.ctx.scene,'vipLevel'),8)
+    rows=[r for r in config('learnskill') if int(r['type'])==1 and int(r['vip'])==vip and int(r['day'])>=days]
     if not rows:raise Condition('StateUnverified')
-    selected=max(rows,key=lambda r:int(r['day']));price=int(selected['num'])
+    selected=min(rows,key=lambda r:int(r['day']));price=int(selected['num'])
     # The original always uses the spirit branch, gem=0.
     j.act('scene.socialHandler.learnSkill',{'learnSkillId':int(selected['id']),'gem':0},costs={'souls':price})
 
+def require_league(j):
+    user = j.ctx.scene.get('user')
+    if isinstance(user, dict) and 'leagueId' in user:
+        identity = user['leagueId']
+        if not identity or str(identity).strip() in ('', '0'):
+            raise Condition('ConditionNotMet', detail='当前角色尚未加入联盟，未提交联盟操作。')
+
+
+def donate(j):
+    require_league(j)
+    j.act('scene.leagueHandler.playerDevoteLeague', {'type':1}, costs={'souls':1000})
+
+
+def require_feature(ctx, key):
+    ok, _, detail = check_feature_eligibility(ctx.record, key)
+    if not ok:
+        raise Condition('ConditionNotMet', detail=detail)
+
+
 def league_buff(j,index):
+    require_league(j)
     data=j.ctx.query('league.leagueHandler.getLeagueInfo1',{})
     maximum=integer(data['leagueInfo']['numMax'])
     row=next((r for r in config('union') if int(r['numMax'])==maximum),None)
@@ -78,6 +103,7 @@ def league_buff(j,index):
     j.ctx.scene['user']['unionBuffDayNum']=used+1
 
 def secret(j):
+    require_feature(j.ctx, 'secret-shop')
     # A previous task (notably league donation) may have spent spirit
     # without returning its new balance. Refresh before opening the stall.
     # Further soul purchases use the preceding verified closing balance.
@@ -87,6 +113,7 @@ def secret(j):
         except Exception:
             j.details.append('神秘商店购买前无法核实同一存档的余额，未提交购买。')
             raise Uncertain() from None
+        require_feature(j.ctx, 'secret-shop')
     data=j.ctx.query('scene.itemHandler.enterSecretShop',{})
     stalls=data.get('stallData')
     if not isinstance(stalls,(list,dict)):
@@ -127,9 +154,13 @@ def likes(j):
     if not isinstance(data,dict):raise Condition('StateUnverified')
     # The original hard-codes an author's UID. Use an actual current top rank,
     # from the official rank response, rather than retaining that hidden target.
-    target=next((r for _,r in sorted(data.items()) if isinstance(r,dict) and type(r.get('uid')) in (int,float)),None)
-    if target is None:raise Condition('ConditionNotMet')
-    uid=integer(target['uid']);j.act('scene.roleRankHandler.criticiseTop1Like',{'uid':uid})
+    from resource_projection import wire_uint
+    for _,row in sorted(data.items()):
+        uid=wire_uint(row.get('uid')) if isinstance(row,dict) else None
+        if uid:
+            j.act('scene.roleRankHandler.criticiseTop1Like',{'uid':uid})
+            return
+    raise Condition('ConditionNotMet')
 
 def spend(j):
     row=config('shop')[0];price=int(row['consumeSpirit'])
@@ -144,29 +175,136 @@ def activity(j,route,body,projection=None):
     reply=j.act(route,body,projection)
     if 'yuanxiaoCoin' in reply:j.note('当前元宵积分',reply['yuanxiaoCoin'])
     if 'score' in reply:j.note('本次积分',reply['score'])
-    if projection is None and 'items' in reply:j.read_rewards(reply)
+    if projection is None and has_rewards(reply):j.read_rewards(reply)
     return reply
 
 def theme(j):
+    require_feature(j.ctx, 'theme')
     reply=j.ctx.query('scene.copyHandler.getDungeonThemeList',{})
-    row=next((r for r in config('dungeonthemelist') if int(r['id'])==reply.get('id')),None)
+    identity=wire_integer(reply.get('id'))
+    row=next((r for r in config('dungeonthemelist') if int(r['id'])==identity),None)
     if row is None:raise Condition('NotOpen')
     target=j.values['target'];maps=[int(m) for m in row['dungeon'].split(';')]
     if target>=len(maps) or maps[target] not in RULES:raise Condition('StateUnverified')
     j.battle([maps[target]])
+
+RESET_LEVELS={int(r['id']):int(r['level']) for r in config('timerepeat')}
+RESET_DAYS=frozenset(map(int,next(r['timeWeekReset'] for r in config('common') if 'timeWeekReset' in r).split(';')))
+RESET_TOTAL=common('timeRepeatNum')
+
+def reset_ids(raw,*,initial=False):
+    if initial and isinstance(raw,str) and len(raw)<=64:
+        raw=raw.split(',') if raw else []
+    if not isinstance(raw,list) or len(raw)>RESET_TOTAL:raise Condition('StateUnverified')
+    ids=[wire_integer(i) for i in raw]
+    if len(set(ids))!=len(ids) or not set(ids)<=RESET_LEVELS.keys():raise Condition('StateUnverified')
+    return ids
+
+def time_boat_status(ctx,now):
+    player=ctx.record.get('p1')
+    if not isinstance(player,dict):raise Condition('StateUnverified')
+    level=wire_integer(player.get('level'),10000)
+    gift=ctx.query('scene.playerThirdHandler.getTimeGiftInfo',{}).get('timeGift')
+    if not isinstance(gift,dict):raise Condition('StateUnverified')
+    ids=reset_ids(gift.get('returnTimeList'),initial=True)
+    weekday=now.isoweekday()%7
+    return dict(open=weekday in RESET_DAYS,weekday=weekday,total=RESET_TOTAL,used=len(ids),
+                remaining=RESET_TOTAL-len(ids),resetIds=ids,playerLevel=level,observedAt=int(now.timestamp()*1000))
 
 def time_reset(j):
     from pathlib import Path
     import json
     resets=json.loads(Path(__file__).with_name('daily-resets.json').read_text(encoding='utf-8'))
     identity=resets[j.definition['definitionId']]
-    # This is the original free, weekly time-boat reset (not a purchase).
-    week=next(r['timeWeekReset'] for r in config('common') if 'timeWeekReset' in r)
-    if str(today()%7) not in week.split(';'):raise Condition('NotOpen')
-    j.act('scene.playerThirdHandler.returnTime',{'id':identity})
+    # V59.6 TimeRepeatView.isCan matches getServeDate().day against timeWeekReset.
+    now=fresh_game_time(j.ctx)
+    if now.isoweekday()%7 not in RESET_DAYS:
+        raise Condition('NotOpen', detail='时光之舟仅在每周五、周六、周日开放重置（北京时间），今天未开放。')
+    status=time_boat_status(j.ctx,now)
+    if identity in status['resetIds']:raise Condition('AlreadyCompleted')
+    if not status['remaining']:raise Condition('NoAvailableAttempts')
+    if status['playerLevel']<RESET_LEVELS[identity]:raise Condition('ConditionNotMet')
+    reply=j.act('scene.playerThirdHandler.returnTime',{'id':identity})
+    try:
+        updated=reset_ids(reply.get('returnTimeList'))
+        if wire_integer(reply.get('id'))!=identity or set(updated)!=set(status['resetIds'])|{identity}:
+            raise Condition('StateUnverified')
+    except Condition as exc:
+        j.details.append('重置回执与请求不符，请在游戏内核对，未重试。')
+        raise Uncertain() from exc
+
+def free_event(j, op):
+    from activity_calendar import blocked, YX_START, YX_DAYS
+    now = fresh_game_time(j.ctx)
+    condition = blocked(j.ctx.session.activity_windows, op, now)
+    if condition:
+        raise Condition(condition[0], detail=condition[1])
+    record = j.ctx.record
+    if op == 'yunxiao-sign':
+        # ItemNode.updateView: signed 0 today, 1 makeup, 2 disabled.
+        # StartGameCmd initializes the record first, then user account data.
+        offset = (now.date() - YX_START).days
+        if not 0 <= offset < YX_DAYS:
+            raise Condition('NotOpen', detail='今日没有云霄免费签到。')
+        key = f'{now.year}/{now.month}/{now.day}'
+        for source in (record, j.ctx.scene.get('user')):
+            if not isinstance(source, dict):
+                raise Condition('StateUnverified')
+            state = source.get('yxSign', {})
+            if not isinstance(state, dict) or not isinstance(state.get('signDay', {}), dict):
+                raise Condition('StateUnverified')
+            if state.get('signDay', {}).get(key):
+                raise Condition('AlreadyCompleted', detail='今日云霄已签到。')
+        reply = j.act('scene.holidayHandler.yunXiaoSign', {'id':offset+1, 'signed':0})
+        state = reply.get('yxSign')
+        if (not isinstance(state, dict) or not isinstance(state.get('signDay'), dict)
+                or not state['signDay'].get(key)):
+            j.details.append('未确认当日签到标记，请在游戏内核对，未重试。')
+            raise Uncertain()
+        j.ctx.scene['user']['yxSign'] = state
+        grant = reply
+    else:
+        # ShengDanGift.setConfigVo uses only activeId. Its separate buyMall
+        # button uses childId and must never be invoked for the login gift.
+        observation = getattr(getattr(j.ctx.session, 'connection', None), 'gift_observation', None)
+        active = observation.read(record['_id']) if observation else record.get('activeList')
+        if not isinstance(active, dict):
+            raise Condition('StateUnverified', detail='未读到礼包领取记录，未提交。')
+        keys = ('1468', f"{record['_id']}_1468")
+        if any(active.get(k) in (1, '1') for k in keys):
+            raise Condition('AlreadyCompleted', detail='圣诞奇遇礼包已领取。')
+        if any(active.get(k, 0) != 0 for k in keys):
+            raise Condition('StateUnverified')
+        reply = j.act('scene.playerHandler.rewardGiftByFree', {'activeId':1468})
+        # ActivityAloneProxy.getRewardBack parses a JSON string in error.
+        try:
+            grant = json.loads(reply['error'])
+            if not isinstance(grant, dict) or str(grant.get('activeId')) not in keys:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError) as exc:
+            j.details.append('未确认圣诞奇遇礼包编号，请在游戏内核对，未重试。')
+            raise Uncertain() from exc
+        active[str(grant['activeId'])] = 1
+    if grant.get('consume') or grant.get('removeItems'):
+        raise Uncertain()
+    j.read_rewards(grant)
+
+
+def upgrade_difficulty(j, mid):
+    ok, _, detail = check_map_eligibility(j.ctx.record, mid)
+    if not ok:
+        raise Condition('ConditionNotMet', detail=detail)
+    j.act('scene.copyHandler.upCopyLevel', {'copyId':mid})
+
 
 def build(j,op):
     count=j.options['count']
+    if op in ('yunxiao-sign', 'christmas-gift'):
+        j.add(j.definition['name'], lambda: free_event(j, op))
+        return
+    if op=='survival':
+        from daily_survival import build as survival
+        return survival(j)
     if op in ('arena','pet-arena'):
         from daily_competition import build as arena
         return arena(j,op)
@@ -183,7 +321,7 @@ def build(j,op):
         return
     if op=='three-stars':
         for mid in (2003,2020,2046):
-            if j.options['upgradeDifficulty']:add_action(j,'提升'+RULES[mid]['name']+'难度','scene.copyHandler.upCopyLevel',{'copyId':mid})
+            if j.options['upgradeDifficulty']:j.add('提升'+RULES[mid]['name']+'难度',lambda m=mid:upgrade_difficulty(j,m))
             j.add(RULES[mid]['name'],lambda m=mid:j.battle([m]))
         return
     if op=='spiral-five':
@@ -215,7 +353,7 @@ def build(j,op):
         return
     for n in range(count):
         name=j.definition['name']+(f' · 第{n+1}次' if count>1 else '')
-        if op=='league-donate':j.add(name,lambda:j.act('scene.leagueHandler.playerDevoteLeague',{'type':1},costs={'souls':1000}))
+        if op=='league-donate':j.add(name,lambda:donate(j))
         elif op.startswith('league-'):j.add(name,lambda i={'league-health':0,'league-magic':1,'league-drop':2,'league-attack':3}[op]:league_buff(j,i))
         elif op=='learn':j.add(name,lambda:learn(j))
         elif op=='secret-shop':j.add(name,lambda:secret(j))

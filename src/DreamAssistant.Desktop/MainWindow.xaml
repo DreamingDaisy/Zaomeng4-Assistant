@@ -50,15 +50,36 @@
               <TextBlock x:Name="BuildLabel" Text="任务管理" Foreground="{DynamicResource AccentBrush}"
                          VerticalAlignment="Center" FontSize="11" FontWeight="Medium"/>
             </Border>
+            <Button x:Name="QuickJump" Style="{StaticResource Compact}" Height="26" Width="140" Margin="16,0,0,0"
+                    Padding="4,0" Foreground="{DynamicResource MutedBrush}" Content="快速跳转"
+                    local:UiProps.IconData="{x:Static local:UiProps.Search}" local:UiProps.KeycapText="Ctrl+K"
+                    AutomationProperties.Name="快速跳转" AutomationProperties.AcceleratorKey="Ctrl+K" Click="OpenCommandPalette"/>
           </StackPanel>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-            <Button x:Name="ResourcePill" Click="OpenResources" Style="{StaticResource Compact}" MaxWidth="382"
-                    FontFamily="{StaticResource MonoFont}" ToolTip="查看资源详情" AutomationProperties.Name="查看资源详情">
-              <TextBlock MaxWidth="360" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}">灵魂 <Run x:Name="SoulValue" Foreground="{DynamicResource AccentBrush}">—</Run>   /   体力 <Run x:Name="StaminaValue" Foreground="{DynamicResource AccentBrush}">—</Run>   /   点券 <Run x:Name="PointValue" Foreground="{DynamicResource AccentBrush}">—</Run></TextBlock>
+            <Button x:Name="ResourcePill" Click="OpenResources" Style="{StaticResource Compact}" MaxWidth="382" Padding="12,0" local:UiProps.CornerRadius="14"
+                    FontFamily="Segoe UI, Microsoft YaHei UI" ToolTip="查看资源详情" AutomationProperties.Name="查看资源详情">
+              <Viewbox MaxWidth="356" StretchDirection="DownOnly">
+                <TextBlock Foreground="{DynamicResource MutedBrush}">灵魂 <Run x:Name="SoulValue" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource DimBrush}">—</Run>
+                  <Run Foreground="{DynamicResource StrongLineBrush}">│</Run> 体力 <Run x:Name="StaminaValue" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource DimBrush}">—</Run>
+                  <Run Foreground="{DynamicResource StrongLineBrush}">│</Run> 点券 <Run x:Name="PointValue" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource DimBrush}">—</Run></TextBlock>
+              </Viewbox>
             </Button>
             <Grid Margin="9,0">
-              <Button x:Name="AccountButton" Content="登录游戏" Click="OpenAccount" Style="{StaticResource Compact}" Padding="24,0,10,0"/>
-              <Ellipse x:Name="AccountDot" Width="7" Height="7" HorizontalAlignment="Left" Margin="10,0,0,0" IsHitTestVisible="False"/>
+              <Button x:Name="AccountButton" local:UiProps.CornerRadius="14" Content="登录游戏" Click="OpenAccount" Style="{StaticResource Compact}" Padding="24,0,10,0"/>
+              <Ellipse x:Name="AccountDot" Width="7" Height="7" HorizontalAlignment="Left" Margin="10,0,0,0" IsHitTestVisible="False">
+                <Ellipse.Style>
+                  <Style TargetType="Ellipse">
+                    <Style.Triggers>
+                      <Trigger Property="local:UiProps.IsActive" Value="True">
+                        <Setter Property="Effect"><Setter.Value>
+                          <DropShadowEffect BlurRadius="7" ShadowDepth="0" Opacity="0.55"
+                                            Color="{Binding Fill.Color, ElementName=AccountDot}"/>
+                        </Setter.Value></Setter>
+                      </Trigger>
+                    </Style.Triggers>
+                  </Style>
+                </Ellipse.Style>
+              </Ellipse>
             </Grid>
             <ComboBox x:Name="ProfilePicker" Width="136" Height="28" MinHeight="28" FontSize="12" DisplayMemberPath="Name"
                       SelectionChanged="ProfileChanged" ToolTip="切换档案可查看各自的方案和设置。" AutomationProperties.Name="本地档案"/>
@@ -107,6 +128,8 @@
                       local:UiProps.IconData="M1 3 L3 5 6 1 M9 3 H19 M1 10 L3 12 6 8 M9 10 H19 M1 17 L3 19 6 15 M9 17 H19"/>
               <Button x:Name="RoutineNav" Content="日常任务" Tag="routine" Style="{StaticResource NavButton}" Click="Navigate"
                       local:UiProps.IconData="M15 10 A5 5 0 1 1 5 10 A5 5 0 1 1 15 10 M10 0 V2 M10 18 V20 M0 10 H2 M18 10 H20 M3 3 L4.5 4.5 M15.5 15.5 L17 17 M3 17 L4.5 15.5 M15.5 4.5 L17 3"/>
+              <Button x:Name="EventsNav" Content="当期活动" Tag="events" Style="{StaticResource NavButton}" Click="Navigate"
+                      local:UiProps.IconData="M10 1 L12.4 7.6 L19 10 L12.4 12.4 L10 19 L7.6 12.4 L1 10 L7.6 7.6 Z"/>
               <Button x:Name="FarmingNav" Content="副本刷取" Tag="farming" Style="{StaticResource NavButton}" Click="Navigate"
                       local:UiProps.IconData="M19 10 A9 9 0 1 1 1 10 A9 9 0 1 1 19 10 M14 6 L11.5 11.5 6 14 8.5 8.5 Z"/>
               <TextBlock Text="档案与记录" Style="{StaticResource NavGroup}"/>
@@ -117,12 +140,7 @@
             </StackPanel>
           </DockPanel>
         </Border>
-        <Grid x:Name="PageHost" Grid.Column="1" Margin="24,20,24,16">
-          <Grid.Resources>
-            <!-- Reserve solid emphasis for Save in the shell and the primary choice in dialogs. -->
-            <Style x:Key="EmphasisButton" TargetType="Button" BasedOn="{StaticResource AccentTintButton}"/>
-          </Grid.Resources>
-        </Grid>
+        <Grid x:Name="PageHost" Grid.Column="1" Margin="24,20,24,16"/>
         <Border x:Name="MonitorDrawer" Grid.Column="2" Width="288" Visibility="Collapsed" Background="{DynamicResource CardBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="16,12,14,12">
           <DockPanel x:Name="MonitorHost"/>
@@ -148,6 +166,94 @@
           </DockPanel>
         </DockPanel>
       </Border>
+      <Grid x:Name="ToastHud" Grid.Row="1" Panel.ZIndex="90" IsHitTestVisible="False"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Opacity="0" Visibility="Collapsed">
+        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="10" Effect="{StaticResource PopupShadow}"/>
+        <Border Background="{DynamicResource ElevatedBrush}" BorderBrush="{DynamicResource TopHighlightBrush}"
+                BorderThickness="1" CornerRadius="10" Padding="16,9">
+          <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="ToastDot" Width="7" Height="7" Margin="0,0,9,0"/>
+            <TextBlock x:Name="ToastText" FontSize="12.5" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </Border>
+      </Grid>
+      <Grid x:Name="CommandLayer" Grid.RowSpan="3" Panel.ZIndex="95" Visibility="Collapsed"
+            KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+        <Border Background="#66090B0E" MouseLeftButtonDown="DismissCommandPalette"/>
+        <!-- Keep the search field stationary as the result list shrinks. -->
+        <Grid Width="540" Height="480" VerticalAlignment="Center" Margin="0,0,0,80">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Border CornerRadius="12" Background="{DynamicResource CardBrush}">
+            <Border.Effect><DropShadowEffect BlurRadius="32" ShadowDepth="8" Opacity="0.35"/></Border.Effect>
+          </Border>
+          <Border Background="{DynamicResource CardSurfaceBrush}" BorderBrush="{DynamicResource TopHighlightBrush}"
+                  BorderThickness="1" CornerRadius="12" Padding="10">
+            <StackPanel>
+              <DockPanel Margin="2,2,2,10">
+                <Button x:Name="DismissJump" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="Esc" FontSize="11"
+                        FontFamily="{StaticResource MonoFont}" Margin="8,0,0,0" Padding="8,4" VerticalAlignment="Center"
+                        Click="DismissCommandPalette" AutomationProperties.Name="关闭快速跳转"/>
+                <TextBox x:Name="CommandSearch" Tag="搜索页面、当期活动或快捷操作…" FontSize="15" Height="42"
+                         local:UiProps.IconData="{x:Static local:UiProps.Search}" AutomationProperties.Name="搜索页面、当期活动或快捷操作"
+                         TextChanged="FilterCommands"/>
+              </DockPanel>
+              <Grid MinHeight="40" MaxHeight="360">
+                <ListBox x:Name="CommandResults" AutomationProperties.Name="快速跳转结果" Focusable="False"
+                         ScrollViewer.CanContentScroll="False">
+                  <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                      <EventSetter Event="PreviewMouseLeftButtonUp" Handler="PickCommand"/>
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Label}"/>
+                      <Setter Property="Cursor" Value="Hand"/>
+                      <Setter Property="Focusable" Value="False"/>
+                      <Setter Property="Template"><Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                          <Border x:Name="Row" Height="40" CornerRadius="7" Background="Transparent" Padding="10,0" BorderThickness="1">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource NavHoverBrush}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                              <Setter TargetName="Row" Property="Background" Value="{DynamicResource SelectedBrush}"/>
+                              <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource TintBorderBrush}"/>
+                              <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Setter.Value></Setter>
+                    </Style>
+                  </ListBox.ItemContainerStyle>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <DockPanel>
+                        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="10" Margin="0,0,12,0" Padding="9,3">
+                          <TextBlock FontSize="11" Foreground="{DynamicResource MutedBrush}" Text="{Binding Category}"/>
+                        </Border>
+                        <Border DockPanel.Dock="Right" CornerRadius="4" Padding="5,2" BorderThickness="1" BorderBrush="{DynamicResource StrongLineBrush}">
+                          <Border.Style>
+                            <Style TargetType="Border">
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding Shortcut}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </Border.Style>
+                          <TextBlock FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Text="{Binding Shortcut}"/>
+                        </Border>
+                        <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                      </DockPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="NoCommands" Text="没有匹配的结果" Foreground="{DynamicResource MutedBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+              </Grid>
+              <Border Margin="0,8,0,0" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource LineBrush}" Padding="10,9,10,2">
+                <TextBlock Text="↑ ↓  选择      Enter  打开      Esc  关闭" FontSize="11" Foreground="{DynamicResource MutedBrush}"/>
+              </Border>
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Grid>
       <Grid x:Name="OnboardingLayer" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="100" ClipToBounds="True">
         <Path x:Name="OnboardingScrim" Stretch="None"/>
         <Border x:Name="OnboardingSpotlight" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top"

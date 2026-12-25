@@ -51,7 +51,6 @@ public static class DailyExecutionCatalog
     public static DailyOperationDefinition? Definition(TaskInstance task)=>Definitions.SingleOrDefault(d=>d.Kind==task.Kind && d.DefinitionId==task.DefinitionId);
     public static bool IsPrepared(TaskInstance task)=>Definition(task) is not null;
     public static bool IsLocalSurvival(TaskInstance task) =>
-        task.Kind == "daily" && task.DefinitionId == "RCP-007" ||
         task.Kind == "action" && task.DefinitionId is "BTN-372052514" or "BTN-371056325" or
             "BTN-369431616" or "BTN-369431617" or "BTN-369431618" or "BTN-369431619" or
             "BTN-369431620" or "BTN-369431621" or "BTN-369431622";
@@ -65,7 +64,7 @@ public static class DailyExecutionCatalog
     public static ExecutionSettings DefaultSettings(string kind,string id)=>new()
     {
         BetweenRoundsMs=Definitions.SingleOrDefault(d=>d.Kind==kind && d.DefinitionId==id)?.Operation is "arena" or "pet-arena"?0:1000,
-        DoNotClear = !IsSpiral(kind,id)
+        DoNotClear = !IsSpiral(kind,id) && (kind,id) != ("daily","RCP-014")
     };
     public static RoutinePlan CreateNonCombatTemplate(Catalog catalog)
     {
@@ -86,7 +85,7 @@ public static class DailyExecutionCatalog
         plan.Tasks.Insert(plan.Tasks.FindIndex(t=>t.DefinitionId=="RCP-002"),weekend);
         return plan;
     }
-    private static readonly Lazy<Dictionary<(string,int,int),(string Hint,int FirstMap,int Variable,int Fixed)>> Routes=new(()=>
+    private static readonly Lazy<Dictionary<(string,int,int),(string Hint,IReadOnlyList<int> Entries,int Variable,int Fixed)>> Routes=new(()=>
     {
         using var s=typeof(Catalog).Assembly.GetManifestResourceStream("DreamAssistant.Core.Data.daily-operations.json")!;
         using var doc=JsonDocument.Parse(s);
@@ -96,12 +95,24 @@ public static class DailyExecutionCatalog
             .ToDictionary(r=>(r.GetProperty("definitionId").GetString()!,r.GetProperty("target").GetInt32(),r.GetProperty("mode").GetInt32()),
                 r=>("挑战顺序："+string.Join("；",r.GetProperty("battles").EnumerateArray().Select(b=>string.Join(" → ",
                     b.GetProperty("phases").EnumerateArray().Select(m=>names.GetProperty(m.GetInt32().ToString()).GetString())))),
-                    r.GetProperty("battles")[0].GetProperty("phases")[0].GetInt32(),
+                    BattleEntries(r),
                     r.GetProperty("battles").EnumerateArray().Count(b=>b.GetProperty("countFromField").GetBoolean()),
                     r.GetProperty("battles").EnumerateArray().Count(b=>!b.GetProperty("countFromField").GetBoolean())));
     });
+    private static IReadOnlyList<int> BattleEntries(JsonElement route)
+    {
+        // Spiral's first phase is a shared preparation room. The selected
+        // target has its own entry conditions (and, for 转轮王, its own cap).
+        return Array.AsReadOnly(route.GetProperty("battles").EnumerateArray()
+            .Select(b => b.GetProperty("phases"))
+            .Select(p => p[0].GetInt32() == 2007 && p.GetArrayLength() > 1 ? p[1].GetInt32() : p[0].GetInt32())
+            .Distinct().ToArray());
+    }
     private static (string,int,int) RouteKey(TaskInstance task)=>
         (task.DefinitionId,task.Values.GetValueOrDefault("target"),task.Values.GetValueOrDefault("mode"));
+    // Only independent battle entrances are checked against the pre-run save.
+    public static IReadOnlyList<int> EntryMaps(TaskInstance task) =>
+        Routes.Value.TryGetValue(RouteKey(task), out var route) ? route.Entries : [];
     public static bool HasRoute(TaskInstance task)=>Routes.Value.ContainsKey(RouteKey(task));
     public static bool FixedRounds(TaskInstance task)=>Routes.Value.TryGetValue(RouteKey(task),out var row) && row.Variable==0;
     public static int? BattleRounds(TaskInstance task)=>Routes.Value.TryGetValue(RouteKey(task),out var row)
@@ -127,7 +138,7 @@ public static class DailyExecutionCatalog
             return "这个目标没有此阶数的路线，请换个阶数或目标。";
         string? note=TierNote(task,task.Values.GetValueOrDefault("mode"));
         var times=RoundHint(task);
-        var level=task.DefinitionId=="RCP-020" && RohanLevels.For(route.FirstMap) is int n ? $"配置等级 {n} · " : "";
+        var level=task.DefinitionId=="RCP-020" && RohanLevels.For(route.Entries[0]) is int n ? $"配置等级 {n} · " : "";
         return (note==null ? "" : note+"。")+(times==null ? "" : times+"。")+level+route.Hint;
     }
 
@@ -141,7 +152,7 @@ public static class DailyExecutionCatalog
         {
             if(!Routes.Value.TryGetValue((definition.Id,option.Index,tier.Index),out var route))continue;
             var name=option.Text.Trim()+(tier.Index==0?"":$"{tier.Index+1}阶");
-            var map=DungeonExecutionCatalog.Maps.SingleOrDefault(m=>m.MapId==route.FirstMap && m.QuotaGameId==6001 && m.Name==name);
+            var map=DungeonExecutionCatalog.Maps.SingleOrDefault(m=>m.MapId==route.Entries[0] && m.QuotaGameId==6001 && m.Name==name);
             if(map!=null)yield return (option.Index,tier.Index,map);
         }
     }
@@ -162,7 +173,7 @@ public static class DailyExecutionCatalog
         if (!Routes.Value.TryGetValue((task.DefinitionId,target,mode),out var selected)) return "无对应路线";
         for(int earlier=0;earlier<mode;earlier++)
             if (Routes.Value.TryGetValue((task.DefinitionId,target,earlier),out var tier) &&
-                tier.FirstMap==selected.FirstMap)
+                tier.Entries[0]==selected.Entries[0])
                 return earlier==0 ? "实际执行一阶" : "实际执行二阶";
         return null;
     }
@@ -179,9 +190,18 @@ public static class DailyExecutionCatalog
     public static string? Blocker(TaskInstance task)
     {
         if(task.Kind=="dungeon")return DungeonExecutionCatalog.Blocker(task);
-        if(IsLocalSurvival(task))return "生存大冒险请在日常任务的「生存推衍」页计算。";
+        if(IsLocalSurvival(task))return "请改用「生存大冒险」的今日免费答题。";
         if(Find(task) is null)return "此任务无法在方案中运行。取消勾选后可以继续。";
         if(task.Dungeon is not null || task.Daily is null || !task.Daily.Valid())return "日常任务参数无效。";
+        if(task.DefinitionId=="RCP-007" && (task.Daily.Day!=0 || task.Daily.AnswerMode!="optimal" ||
+            task.Daily.Count!=1 || task.Settings.AllowPointCurrency || task.Settings.PointBudget!=0 ||
+            task.Settings.RepeatMode!="fixed" || task.Settings.RepeatCount!=1))
+            return "生存大冒险仅支持当日免费最优答题，请移除旧任务并重新添加。";
+        if (Definition(task)?.Operation is "yunxiao-sign" or "christmas-gift" &&
+            (task.Daily.Count != 1 || task.Daily.Day != 0 || task.Daily.AllowItems || task.Daily.ItemLimit != 0 ||
+             task.Settings.AllowActivityItems || task.Settings.AllowPointCurrency || task.Settings.PointBudget != 0 ||
+             task.Settings.RepeatMode != "fixed" || task.Settings.RepeatCount != 1))
+            return "当期福利仅支持免费领取一次，请移除额外次数或消耗设置。";
         if(RouteLimit(task) is string limit) return limit;
         if(!IsPrepared(task) && task.Values.Count!=0)return "此领取任务不接受附加参数。";
         if(task.Settings.AllowPointCurrency && task.Settings.PointBudget<=0)return "启用点券后请设置本任务支出上限。";
@@ -197,7 +217,10 @@ public static class DailyExecutionCatalog
 }
 public sealed record DailyResourceCost(string Resource,long Amount);
 public sealed record DailyResourceGain(string Resource,long Amount);
-public sealed record DailyStepReply(Guid RunId,string Workflow,int Step,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null);
+public sealed record DailyStepReply(Guid RunId,string Workflow,int Step,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null)
+{
+    public bool PartialDropDetails { get; init; }
+}
 public sealed record DailyStepRecord(Guid RunId,string Name,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null);
 public interface IDailyStepBackend
 {
@@ -261,7 +284,7 @@ public sealed partial class OfficialGameAccountAdapter
             if(result.TryGetProperty("questQuota",out var limit) && limit.ValueKind!=JsonValueKind.Null)
             {
                 if(limit.ValueKind!=JsonValueKind.Object || !limit.TryGetProperty("used",out _) ||
-                    limit.Deserialize<QuestQuota>(JsonFormat.Options) is not { Used:>=0 and <=10000,Maximum:>=4 and <=6 } verified)
+                    limit.Deserialize<QuestQuota>(JsonFormat.Options) is not { Used:>=0 and <=10000,Maximum:>=4 and <=7 } verified)
                     throw InvalidResponse();
                 quota=verified;
             }
@@ -317,6 +340,8 @@ public sealed partial class OfficialGameAccountAdapter
         DailyStepReply reply;
         try{reply=JsonSerializer.Deserialize<DailyStepReply>(data,JsonFormat.Options)??throw new InvalidDataException("日常回复未能核对。");}
         catch(JsonException){throw new InvalidDataException("日常回复未能核对。");}
+        if(reply.PartialDropDetails && (reply.UnknownRewardParts < 1 || reply.Rewards is not { Count: > 0 }))
+            throw new InvalidDataException("日常掉落明细标记不一致。");
         if(reply.RunId!=runId || reply.Workflow!=flow.Key || reply.Step!=step || reply.Status is not ("confirmed" or "rejected" or "uncertain") ||
             reply.Status=="confirmed" && reply.Code!=200 || reply.Status=="rejected" && (reply.Code is null or 200 or <0) || reply.Status=="uncertain" && reply.Code is not null ||
             reply.Status!="confirmed" && reply.Outcome!="Partial" && (reply.Rewards is not null || reply.Gains is {Count:>0}) || !QuestReceipt.Valid(reply.QuestReceipt,reply.Status,reply.Rewards) || !MaterialDropDetails.Valid(reply.Rewards) || !DailyHistory.ValidExtras(reply.Outcome,reply.PointsSpent,reply.PointStatus,reply.UnknownRewardParts,reply.Costs,reply.Detail,reply.Gains))throw new InvalidDataException("日常回复未能核对。");

@@ -13,8 +13,11 @@ public partial class MainWindow
         var context = AccountState.ResourceContext;
         bool range = slot == 0, souls = slot == -1;
         string title = range ? "一键通关" : souls ? "刷灵魂" : $"快捷副本 {slot}";
-        var options = slot > 0 ? QuickStage.SlotOptions(catalog) : QuickStage.Mainline(catalog);
         var saved = profile.QuickSlots?.GetValueOrDefault(slot);
+        var options = slot > 0 ? QuickStage.SlotOptions(catalog).Where(s =>
+            s.Map.ExecutionCategory != "activity" || CurrentEventsCatalog.IsActiveDungeon(s.Map.ControlId) ||
+            (s.Map.ControlId == saved?.StageId && s.VariantId == saved.VariantId)).ToArray()
+            : QuickStage.Mainline(catalog);
         var draft=Draft().Dungeon;
         var initial = options.FirstOrDefault(s => s.Map.ControlId == (saved?.StageId ?? draft?.StageId) &&
             s.VariantId==(saved?.VariantId ?? draft?.VariantId ?? "default")) ?? options.First();
@@ -54,6 +57,8 @@ public partial class MainWindow
             mainOptions.Children.Add(filters);
         }
         mainOptions.Children.Add(Field(range ? "起始关卡" : "目标关卡", first));
+        var stageStatus = new WrapPanel();
+        mainOptions.Children.Add(stageStatus);
         if(!range)
         {
             var card=Callout(details);
@@ -73,8 +78,15 @@ public partial class MainWindow
                 Field("结算间隔 ms（1 至 60000）", delay),
                 Field("轮间等待 ms（0 至 60000）", gap)
             ], columns: 3));
-            mainOptions.Children.Add(HelpText("结算间隔遵守关卡最低时长。"));
         }
+        ExecutableDungeon?[] SelectedMaps()
+        {
+            if (first.SelectedItem is not QuickStage start) return [];
+            if (!range || last.SelectedItem is not QuickStage end) return [start.Map];
+            return options.Select(s => s.Map).Where(m => m.MapId >= start.Map.MapId && m.MapId <= end.Map.MapId).ToArray();
+        }
+        mainOptions.Children.Add(SettlementWarning(delay, SelectedMaps, first, last));
+        if (!range) mainOptions.Children.Add(HelpText("结算间隔遵守关卡最低时长。"));
         if (slot > 0) mainOptions.Children.Add(clear);
         var description = Guidance(range ? "逐关结算，每关一次。会改变存档通关进度，原版提示新号存在封号风险。请先核对起止关卡，结算确认不保证下一关已解锁。" :
             souls ? "重复刷取所选主线，不推进通关进度。按运行前后两次灵魂余额计算净变化，收益以实际结算为准。" :
@@ -185,6 +197,7 @@ public partial class MainWindow
                     return;
                 }
             }
+            UpdateStageStatus(stageStatus, (first.SelectedItem as QuickStage)?.Map);
             routePreview.Clear();
             save.IsEnabled = run.IsEnabled = false;
             if (first.SelectedItem is not QuickStage start || last.SelectedItem is not QuickStage end)
@@ -268,7 +281,9 @@ public partial class MainWindow
         count.TextChanged += (_, _) => Update();
         clear.Click += (_, _) => Update();
         Update();
-        dialog.ShowDialog();
+        ResourceDetailsChanged += Update;
+        try { dialog.ShowDialog(); }
+        finally { ResourceDetailsChanged -= Update; }
         if (dialog.Choice == DialogChoice.Cancel || plan == null || !ReferenceEquals(profile, state.ActiveProfile)) return;
         validator.RequireValid(plan);
         if (!range && !Palace())

@@ -196,11 +196,94 @@ public partial class MainWindow
         return line;
     }
 
+    private Guid? survivalRunTaskId;
+
+    private static string SurvivalResult(DungeonTaskProgress progress)
+    {
+        var score = progress.DailySteps?.Where(s => s.Status == "confirmed" && s.Detail != null)
+            .SelectMany(s => s.Detail!.Split('；')).LastOrDefault(part => part.StartsWith("累计积分：", StringComparison.Ordinal));
+        return ExecutionPresentation.TaskState(progress) + (score == null ? "" : " · " + score) +
+            "。详细逐题记录可在「运行记录」查看。";
+    }
+
     private UIElement BuildSurvivalPreviewPane()
     {
         var panel = new StackPanel();
+        var card = new StackPanel();
+        var header = new WrapPanel();
+        var title = Text("生存大冒险 · 一键自动答题", 17, true);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(title);
+        var free = Pill(Text("今日免费 1 次", 11, true, "SuccessBrush"), "SuccessTintBrush");
+        var optimal = Pill(Text("自动最高分", 11, true, "AccentBrush"));
+        optimal.BorderThickness = new(1);
+        optimal.SetResourceReference(Border.BorderBrushProperty, "TintBorderBrush");
+        var noPoints = NeutralPill(Text("不消耗点券", 11, false, "MutedBrush"));
+        foreach (var pill in new[] { free, optimal, noPoints })
+        {
+            pill.Margin = new(pill == free ? 10 : 6, 0, 0, 0);
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            header.Children.Add(pill);
+        }
+        card.Children.Add(header);
+        var explanation = Text("点一下自动读取今天的题目与角色属性，实时算出最高分选项并逐题答完；已答过几题会自动续答，今天做完则自动跳过。", 13, false, "MutedBrush");
+        explanation.LineHeight = 21;
+        explanation.Margin = new(0, 10, 0, 0);
+        card.Children.Add(explanation);
+        var actions = new WrapPanel { Margin = new(0, 16, 0, 14) };
+        var task = catalog.Task("RCP-007").Create();
+        task.Enabled = true;
+        var plan = new RoutinePlan { Name = "生存大冒险", Tasks = [task] };
+        var status = HelpText("");
+        var start = Button("一键完成今日冒险", () =>
+        {
+            survivalRunTaskId = task.InstanceId;
+            _ = StartDungeonPlanAsync(plan);
+        });
+        start.Style = Resource<Style>("PrimaryButton");
+        start.Padding = new(20, 9, 20, 9);
+        start.FontSize = 13.5;
+        start.FontWeight = FontWeights.SemiBold;
+        ToolTipService.SetShowOnDisabled(start, true);
+        actions.Children.Add(start);
+        var add = Button("加入执行方案", () => AddToCurrentPlan(task.Copy()));
+        add.Padding = new(14, 9, 14, 9);
+        add.FontSize = 13;
+        actions.Children.Add(add);
+        card.Children.Add(actions);
+        card.Children.Add(Callout(status));
+        panel.Children.Add(HeroCard(card, new(20, 18, 20, 18)));
+
+        // The runner rebuilds this page on completion. Bind feedback to the run and save.
+        refreshPageActions = () =>
+        {
+            var reason = CurrentPlanBlocker(plan);
+            start.IsEnabled = captureDirectory == null && reason == null;
+            start.ToolTip = AccountState.ResourceContext == null ? EventLoginHint : reason;
+            var progress = materialLastContext == AccountState.ResourceContext
+                ? executionRun?.Tasks.FirstOrDefault(t => t.TaskId == survivalRunTaskId) : null;
+            status.Text = AccountState.ResourceContext == null
+                ? "请先在右上角「登录游戏」并选定存档，即可一键完成今日冒险。"
+                : progress != null && materialTrialActive ? "正在读取今日进度并计算最高分路线…"
+                : progress != null && executionRun?.EndedAt != null ? SurvivalResult(progress)
+                : reason ?? "已就绪 · 仅使用今日免费机会，不补签、不重开、不消耗点券。";
+        };
+        refreshPageActions();
+
+        var advanced = new Expander { Header = "高级工具 · 手动离线推算（可选）", IsExpanded = false,
+            Content = BuildManualSurvivalPane() };
+        advanced.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
+        var tools = Card(advanced, new(14, 10, 14, 10));
+        tools.Margin = new(0, 14, 0, 0);
+        panel.Children.Add(tools);
+        return panel;
+    }
+
+    private UIElement BuildManualSurvivalPane()
+    {
+        var panel = new StackPanel { Margin = new(0, 12, 0, 0) };
         var form = new StackPanel();
-        var heading = Text("生存大冒险", 16, true);
+        var heading = Text("手动离线推算（仅本地计算，不提交答案）", 16, true);
         heading.Margin = new(0, 0, 0, 12);
         form.Children.Add(heading);
         panel.Children.Add(Elevated(form));
@@ -256,7 +339,7 @@ public partial class MainWindow
         form.Children.Add(stats);
         var actions = Columns(GridLength.Auto, new GridLength(1, GridUnitType.Star));
         var calculate = Button("开始本地推衍", () => { });
-        calculate.Style = Resource<Style>("PrimaryButton");
+        calculate.Style = Resource<Style>("AccentTintButton");
         calculate.Padding = new(18, 9, 18, 9);
         Add(actions, calculate, 0);
         var status = Text("", 12, false, "MutedBrush");

@@ -29,6 +29,9 @@ public partial class MainWindow
         if(DailyExecutionCatalog.IsSpiral(task.Kind,task.DefinitionId)) return "次数副本，不消耗体力。全组共用每日 5 次，转轮王另有每日 1 次限制。通关领奖，请预留背包格子。"+(operation=="spiral-five"?"依次挑战前五个目标，各一次。":"按所选目标和次数执行。");
         return operation switch {
             "dungeon-recipe"=>"按目标和阶数挑战，结算后记录材料和制作书。",
+            "survival"=>"按北京时间自动续答或开始今日免费冒险，逐题按最新属性选择最高分路线。不消耗点券。",
+            "yunxiao-sign"=>"仅签到当天，已签到时跳过，不补签。",
+            "christmas-gift"=>"每个账号仅领取一次免费登录礼包，不购买商城礼包。",
             "league-donate"=>"每次消耗 1,000 灵魂，为联盟增加贡献。",
             "secret-shop"=>"按神秘商店第一个摊位的商品和价格购买。点券支出受预算限制。",
             "learn"=>"按拜师天数和 VIP 等级选择花费灵魂的学艺档位。",
@@ -37,11 +40,11 @@ public partial class MainWindow
             "sailing"=>"航海寻宝每周最多领取 3 次。按周末限制，仅在周六、周日且当期活动开放时尝试；未开放直接跳过。",
             "spend-souls"=>"默认购买 200 次至臻之火，每次花费 500 万灵魂。可调整次数，请预留背包空间。",
             "bread"=>"每次使用 1 个馒头，默认 10 次。请先开启道具消耗并设置数量上限。",
-            "time-reset"=>"在开放日重置时光之舟的挑战次数。",
+            "time-reset"=>"时光之舟每周五、周六、周日开放重置（北京时间），每天共可重置 4 次。",
             "forum"=>"打开官方论坛签到。首次使用请先在论坛网页登录。",
             "theme"=>"按本期主题的位置选择第 1 至第 4 关，第 4 关是主题币关。",
             "spiral-five"=>"依次挑战螺旋地狱的前五个目标，各一次。",
-            "quest-wanted" or "quest-shenyu"=>"仅处理列表中指定编号的悬赏。执行前重新查询，列表可能更新。若编号消失、类别不符或次数已用完，不改做其他任务。",
+            "quest-wanted" or "quest-shenyu"=>"执行前重新查询，仅处理指定编号的悬赏。已接取或可交付的任务不再消耗接取次数。",
             "wanted" or "wanted-shenyu"=>"按类型接取可用悬赏，完成挑战后交付。",
             "eliminate"=>"自动选择消除组合，每轮最多 50 步。",
             var x when x?.StartsWith("dice-")==true=>"开启道具消耗后，可使用所选类型的骰子。",
@@ -58,6 +61,7 @@ public partial class MainWindow
         { panel.Children.Add(Text("按顺序领取免费奖励。",12,false,"MutedBrush"));return; }
         string op=definition.Operation;var options=task.Daily;var settings=task.Settings;
         var hint=Text(DailyHint(task),12,false,"AccentBrush");hint.Margin=new(0,12,0,16);panel.Children.Add(hint);
+        if(op is "survival" or "yunxiao-sign" or "christmas-gift") return;
         if(task.Kind=="quest")
         {
             var action=new ComboBox { ItemsSource=new[]{"接取并完成后交付","仅接取","仅交付已完成任务"},SelectedIndex=Array.IndexOf(new[]{"complete","accept","claim"},options.TaskAction) };
@@ -116,7 +120,7 @@ public partial class MainWindow
         if(op is "arena" or "pet-arena")
             panel.Children.Add(Field("场次间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false)));
         else panel.Children.Add(FormGrid([
-            Field("结算间隔 ms",NumberEditor(settings.SettlementDelayMs,task.InstanceId+".daily.settlement",v=>{settings.SettlementDelayMs=v;changed();},1,false)),
+            Field("结算间隔 ms",SettlementEditor(task, null, changed, trackDirty: false)),
             Field("步骤间等待 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false))]));
         var budgets=new StackPanel();destination=budgets;
         Toggle("允许使用点券",settings.AllowPointCurrency,v=>settings.AllowPointCurrency=v);
@@ -194,7 +198,7 @@ public partial class MainWindow
             var visible=board.Filter(group,search.Text,filter.SelectedIndex,samples).ToArray();
             tally.Text=$"显示 {visible.Length} 项 · 可交付 {visible.Count(r=>r.Completed)} 项";
             if(group=="daily")tally.Text+=board.Quota is {} quota ?
-                $" · 今日已交付 {quota.Used} 次 · 预计剩余 {quota.Remaining}/{quota.Maximum} 次" :
+                $" · 今日已接取 {quota.Used} 次 · 预计剩余 {quota.Remaining}/{quota.Maximum} 次" :
                 " · 今日剩余次数未核实";
             foreach(var row in visible)
             {

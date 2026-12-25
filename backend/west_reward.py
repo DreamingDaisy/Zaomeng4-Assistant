@@ -1,4 +1,4 @@
-"""Single additional weekly City West reward. Never part of a dungeon run."""
+"""Save-bound weekly treasure observations and the explicit City West purchase."""
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -6,7 +6,7 @@ import time
 from threading import Event
 from uuid import uuid4
 
-from resource_projection import number
+from resource_projection import number, wire_uint, weekly_used
 from inventory_projection import project_bag
 
 BUY = "scene.copyHandler.buyDungeonTreasureCount"
@@ -18,44 +18,48 @@ VALID_RULE = (PRICE == 400 and RULE["dungeonId"] == "2126" and RULE["activityId"
               and RULE["openDungeonId"] == "46" and RULE["emptyBagNum"] == "3")
 
 
-def weekly_used(record):
-    identity = record.get("_id")
-    if not isinstance(identity, str) or not identity:
-        return None
-    key = f"{identity}_DungeonTreasure_2127"
-    ledger = record.get("everyWeekSetting")
-    if not isinstance(ledger, dict):
-        return None
-    return number(ledger.get(key, 0))
-
-
 class WeeklyObservation:
-    """Retain one counter only during the current scene, never an entire push."""
+    """Retain only the two treasure counters for this scene."""
     def __init__(self, identity):
         self.identity = identity
         self.received = Event()
-        self.used = None
+        self.counters = {}
 
     def accept(self, payload):
-        if not isinstance(payload, dict):
-            return
-        if payload.get("type") == "onSendRecord":
+        if isinstance(payload, dict) and payload.get("type") == "onSendRecord":
             payload = payload.get("message")
-        if not isinstance(payload, dict) or not isinstance(self.identity, str):
+        if not isinstance(payload, dict) or not isinstance(self.identity, str) or not self.identity:
             return
-        key = f"{self.identity}_DungeonTreasure_2127"
         ledger = payload.get("everyWeekSetting")
-        if not isinstance(ledger, dict) or (key not in ledger and payload.get("rid") != self.identity):
+        if not isinstance(ledger, dict) or "rid" in payload and payload["rid"] != self.identity:
             return
-        self.used = number(ledger.get(key, 0))
-        self.received.set()
+        updates = {}
+        for mid in (2127, 2173):
+            key = f"{self.identity}_DungeonTreasure_{mid}"
+            if key in ledger or (payload.get("rid") == self.identity and key not in self.counters):
+                updates[key] = weekly_used({"_id": self.identity, "everyWeekSetting": ledger}, mid)
+        if updates:
+            self.counters = self.counters | updates
+            self.received.set()
 
     def merge(self, record, wait):
-        if record.get("_id") != self.identity or "everyWeekSetting" in record:
+        if record.get("_id") != self.identity:
             return record
-        if self.received.wait(wait) and self.used is not None:
-            return dict(record, everyWeekSetting={f"{self.identity}_DungeonTreasure_2127": self.used})
-        return record
+        current = record.get("everyWeekSetting")
+        if current is not None and not isinstance(current, dict):
+            return record
+        if not self.received.wait(wait if current is None else 0):
+            return record
+        # An isolated key without a full ledger cannot establish zero for its sibling.
+        ledger = dict(current) if current is not None else {
+            f"{self.identity}_DungeonTreasure_{mid}": None for mid in (2127, 2173)}
+        for key, value in self.counters.items():
+            if key.endswith("_2173") and value is not None:
+                value = max(value, wire_uint(ledger.get(key)) or 0)
+            if key.endswith("_2127") and isinstance(current, dict) and current.get(key) is not None:
+                continue
+            ledger[key] = value
+        return dict(record, everyWeekSetting=ledger)
 
 
 def inspect(record, user, protected):

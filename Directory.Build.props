@@ -5,10 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <Version>0.76.4</Version>
+    <Version>0.77.0</Version>
   </PropertyGroup>
   <Import Project="../UpdateSource.local.props" Condition="Exists('../UpdateSource.local.props')" />
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'DreamAssistant.Core' and '$(ZAOMENG_REPOSITORY)' != ''">
-    <AssemblyMetadata Include="DefaultUpdateSource" Value="$(ZAOMENG_REPOSITORY)" />
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'DreamAssistant.Core'">
+    <AssemblyMetadata Include="DefaultUpdateSource" Value="$(ZAOMENG_REPOSITORY)" Condition="'$(ZAOMENG_REPOSITORY)' != ''" />
+    <AssemblyMetadata Include="DefaultUpdateMirror" Value="$(ZAOMENG_UPDATE_MIRROR)" />
   </ItemGroup>
 </Project>

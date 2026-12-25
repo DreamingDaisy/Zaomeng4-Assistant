@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -95,36 +97,98 @@ public sealed record ReleaseUpdate(string Repository,Version Version,string Note
     }
 }
 
-public sealed class ReleaseClient(HttpClient http)
+public static class ReleaseMirrors
 {
-    private async Task<HttpResponseMessage> Fetch(Uri url,bool asset,CancellationToken token)
+    public static Uri? NormalizePrefix(string input)
+    {
+        if(string.IsNullOrWhiteSpace(input))return null;
+        string value=input.Trim();
+        if(!Uri.TryCreate(value,UriKind.Absolute,out var uri) || !uri.IsWellFormedOriginalString() ||
+           uri.Scheme!="https" || !uri.IsDefaultPort || uri.UserInfo!="" || uri.Query!="" || uri.Fragment!="")
+            throw new InvalidDataException("更新服务器地址无效。");
+        return new Uri(uri.AbsoluteUri.TrimEnd('/'));
+    }
+
+    public static IReadOnlyList<Uri> BuiltIn { get; }=LoadMirrors();
+
+    private static IReadOnlyList<Uri> LoadMirrors()
+    {
+        var mirrors=new List<Uri>();
+        string? custom=typeof(ReleaseMirrors).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a=>a.Key=="DefaultUpdateMirror")?.Value;
+        try
+        {
+            if(NormalizePrefix(custom??"") is {} prefix)mirrors.Add(prefix);
+        }
+        catch(InvalidDataException) { /* Ignore a malformed optional build setting. */ }
+        mirrors.Add(new Uri("https://gh-proxy.com/"));
+        mirrors.Add(new Uri("https://hk.gh-proxy.org/"));
+        mirrors.Add(new Uri("https://ghproxy.net/"));
+        return mirrors.AsReadOnly();
+    }
+
+    public static IReadOnlyList<Uri> ForAsset(Uri asset,IReadOnlyList<Uri> mirrors)
+    {
+        var urls=new List<Uri>{asset};
+        foreach(var mirror in mirrors)
+        {
+            if(NormalizePrefix(mirror.OriginalString) is not {} prefix)continue;
+            var url=new Uri($"{prefix.AbsoluteUri.TrimEnd('/')}/{asset.AbsoluteUri}");
+            if(!urls.Contains(url))urls.Add(url);
+        }
+        return urls;
+    }
+}
+
+public sealed class ReleaseClient(HttpClient http,IReadOnlyList<Uri>? mirrors)
+{
+    public ReleaseClient(HttpClient http) : this(http,null) { }
+
+    private async Task<HttpResponseMessage> Fetch(Uri url,bool asset,CancellationToken token,
+        string? allowedMirrorHost=null,bool probe=false)
     {
         for(int n=0;n<4;n++)
         {
             using var request=new HttpRequestMessage(HttpMethod.Get,url);
             request.Headers.UserAgent.ParseAdd("Zaomeng-Windows/"+ReleaseUpdate.Current);
             if(!asset)request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            if(probe)request.Headers.Range=new RangeHeaderValue(0,63);
             var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
-            if(response.StatusCode==HttpStatusCode.OK)return response;
+            if(response.StatusCode==HttpStatusCode.OK || probe && response.StatusCode==HttpStatusCode.PartialContent)
+            {
+                if((probe || allowedMirrorHost!=null) &&
+                   string.Equals(response.Content.Headers.ContentType?.MediaType,"text/html",StringComparison.OrdinalIgnoreCase))
+                {
+                    response.Dispose();
+                    throw new InvalidDataException("更新服务器未返回有效的更新包。");
+                }
+                return response;
+            }
             using(response)
             {
                 if(asset && (int)response.StatusCode is 301 or 302 or 303 or 307 or 308 &&
                    response.Headers.Location is {IsAbsoluteUri:true,Scheme:"https",IsDefaultPort:true,UserInfo:""} redirect &&
-                   redirect.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com" or "github-releases.githubusercontent.com")
+                   (redirect.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com" or "github-releases.githubusercontent.com" ||
+                    allowedMirrorHost!=null && (redirect.Host==allowedMirrorHost || redirect.Host=="github.com")))
                 {url=redirect;continue;}
+                string source=allowedMirrorHost==null?"GitHub":"更新服务器";
                 throw new InvalidDataException(response.StatusCode switch {
                     HttpStatusCode.NotFound=>"找不到公开仓库、正式版或对应的更新包。",
-                    HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests=>"GitHub 暂时限制请求，请稍后再试。",
-                    _=>$"GitHub 未返回有效内容（HTTP {(int)response.StatusCode}）。"
+                    HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests=>$"{source} 暂时限制请求，请稍后再试。",
+                    _=>$"{source} 未返回有效内容（HTTP {(int)response.StatusCode}）。"
                 });
             }
         }
         throw new InvalidDataException("更新地址重定向次数过多。");
     }
 
-    private static async Task Copy(HttpContent content,Stream dest,long limit,CancellationToken token)
+    private static async Task Copy(HttpContent content,Stream dest,long limit,CancellationToken token,TimeSpan? idleTimeout=null)
     {
         if(content.Headers.ContentLength>limit)throw new InvalidDataException("更新内容过大。");
+        // ResponseHeadersRead ends HttpClient's timeout before the body is streamed.
+        using var idle=idleTimeout.HasValue?CancellationTokenSource.CreateLinkedTokenSource(token):null;
+        idle?.CancelAfter(idleTimeout.GetValueOrDefault());
+        token=idle?.Token??token;
         using var input=await content.ReadAsStreamAsync(token);
         var buffer=new byte[65536];
         long count=0;
@@ -133,6 +197,7 @@ public sealed class ReleaseClient(HttpClient http)
         {
             if((count+=size)>limit)throw new InvalidDataException("下载大小超出声明值。");
             await dest.WriteAsync(buffer.AsMemory(0,size),token);
+            idle?.CancelAfter(idleTimeout.GetValueOrDefault());
         }
     }
 
@@ -146,11 +211,78 @@ public sealed class ReleaseClient(HttpClient http)
         return ReleaseUpdate.Parse(repo,ReleaseUpdate.Current,data.ToArray());
     }
 
+    private sealed record Candidate(Uri Url,string? MirrorHost);
+
+    private static bool IsSourceFailure(Exception error)=>
+        error is HttpRequestException or HttpIOException or InvalidDataException or OperationCanceledException;
+
+    private async Task<Candidate?> Probe(Candidate candidate,CancellationToken token)
+    {
+        try
+        {
+            using var reply=await Fetch(candidate.Url,true,token,candidate.MirrorHost,probe:true);
+            return candidate;
+        }
+        catch(Exception ex) when(IsSourceFailure(ex)) {return null;}
+    }
+
+    private async Task PrioritizeFastest(List<Candidate> candidates,CancellationToken token)
+    {
+        using var race=CancellationTokenSource.CreateLinkedTokenSource(token);
+        race.CancelAfter(TimeSpan.FromSeconds(4));
+        var pending=candidates.Select(candidate=>Probe(candidate,race.Token)).ToList();
+        try
+        {
+            while(pending.Count>0)
+            {
+                var finished=await Task.WhenAny(pending).WaitAsync(race.Token);
+                pending.Remove(finished);
+                if(await finished is not {} winner)continue;
+                candidates.Remove(winner);
+                candidates.Insert(0,winner);
+                break;
+            }
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested) { /* Keep the original order. */ }
+        finally {race.Cancel();}
+    }
+
     public async Task Download(ReleaseUpdate update,string zip,CancellationToken token)
     {
-        using var reply=await Fetch(update.Asset,true,token);
+        if(mirrors is not {Count:>0})
+        {
+            await DownloadFrom(new(update.Asset,null),update,zip,token);
+            return;
+        }
+
+        token.ThrowIfCancellationRequested();
+        var candidates=ReleaseMirrors.ForAsset(update.Asset,mirrors)
+            .Select(url=>new Candidate(url,url==update.Asset?null:url.Host)).ToList();
+        await PrioritizeFastest(candidates,token);
+        foreach(var candidate in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            File.Delete(zip);
+            try
+            {
+                await DownloadFrom(candidate,update,zip,token);
+                token.ThrowIfCancellationRequested();
+                return;
+            }
+            catch(Exception ex) when(IsSourceFailure(ex))
+            {
+                File.Delete(zip);
+                token.ThrowIfCancellationRequested();
+                if(candidate==candidates[^1])throw;
+            }
+        }
+    }
+
+    private async Task DownloadFrom(Candidate candidate,ReleaseUpdate update,string zip,CancellationToken token)
+    {
+        using var reply=await Fetch(candidate.Url,true,token,candidate.MirrorHost);
         await using var file=new FileStream(zip,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,true);
-        await Copy(reply.Content,file,update.Size,token);
+        await Copy(reply.Content,file,update.Size,token,mirrors is {Count:>0}?http.Timeout:null);
         file.Position=0;
         if(file.Length!=update.Size || Convert.ToHexString(await SHA256.HashDataAsync(file,token))!=update.Sha256)
             throw new InvalidDataException("下载内容与 GitHub 的 SHA-256 摘要不符，已停止更新。");

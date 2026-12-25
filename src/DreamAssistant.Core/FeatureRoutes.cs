@@ -24,7 +24,7 @@ public static class FeatureRoutes
         var location=FeatureOrganization.Locate(feature);
         if (location.CanQueue && DailyExecutionCatalog.Find(FeatureOrganization.CreateAction(feature))!=null)
             return new("routine","日常任务","定位到对应任务，可设置参数后单独启动或加入方案。",location.Group);
-        if (location.Group=="生存推衍") return new("survival","原版入口","打开本地推衍。");
+        if (location.Group=="生存大冒险") return new("survival","原版入口","打开生存大冒险。");
         return id switch
         {
             372553779 => new("routine","九转炼丹","打开计时练习、在线对局和手动沙盘。","九转炼丹"),
@@ -35,7 +35,7 @@ public static class FeatureRoutes
             370002554 => new("inventory","羽毛背包","按品质生成清单，核对完整分解范围。","羽毛背包"),
             369733213 => new("quick","刷灵魂","原版皇宫 #3006。可选守卫太宗悬赏或自选主线，分别核对余额。",Slot:-1),
             369733214 => new("quick","一键通关","选择主线起止关卡。实际执行将改变通关进度。",Slot:0),
-            369393079 or 371302663 or 371302686 => new("quick","快捷副本","按关卡、BOSS 或奖励查找 65 关主线。可切换至扩展副本，分别保存次数和通关选项。",
+            369393079 or 371302663 or 371302686 => new("quick","快捷副本","按关卡、BOSS 或奖励查找 66 关主线。可切换至扩展副本，分别保存次数和通关选项。",
                 Slot:id==369393079 ? 1 : id==371302663 ? 2 : 3),
             369523009 => new("stop","停止刷图","正在执行时请求停止，已提交的本轮操作会先完成结算。"),
             369412258 => new("account","退出存档","退出当前角色并清空旧背包和资源，账号保持登录。"),

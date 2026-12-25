@@ -9,6 +9,8 @@ from collections import Counter
 from datetime import datetime,timezone,timedelta
 from material_trial import MaterialTrial,MAP_RULES,SPECIAL_ENTRANCES,ITEM_NAMES,is_bag_space_rejection
 from point_costs import price_for,observe_charge
+from reward_decoding import decode_rewards
+from resource_projection import wire_uint,history_counts,merge_balances
 
 DATA=json.loads(Path(__file__).with_name('daily-operations.json').read_text(encoding='utf-8'))
 DEFINITIONS={(d['kind'],d['definitionId']):d for d in DATA['definitions']}
@@ -35,20 +37,23 @@ def rejection_reason(reply):
 
 # Fixed additional transport routes; this is also consumed by the worker's
 # outer socket allowlist. It never accepts a wildcard or a caller route.
-ROUTES=frozenset(('scene.copyHandler.getDungeonThemeList','scene.copyHandler.upCopyLevel',
+ROUTES=frozenset(('scene.holidayHandler.yunXiaoSign','scene.playerHandler.rewardGiftByFree',
+ 'scene.holidayHandler.getSurvivalInfo','scene.holidayHandler.beginSurvival','scene.holidayHandler.answerSurvival',
+ 'scene.copyHandler.getDungeonThemeList','scene.copyHandler.upCopyLevel',
  'scene.leagueHandler.playerDevoteLeague','league.leagueHandler.getLeagueInfo1','league.leagueHandler.getUserLeagueInfo','scene.leagueHandler.getLeagueWelfare',
  'scene.itemHandler.enterSecretShop','scene.itemHandler.secretShop','scene.itemHandler.generalShop',
  'scene.socialHandler.getSocialInfo','scene.socialHandler.learnSkill',
  'scene.rankDoubleHandler.getCurRecordRankInfo','rank.rankDoubleHandler.getRivalInfo','scene.rankDoubleHandler.beginBattle','scene.rankDoubleHandler.endBattle','scene.rankDoubleHandler.findCurArenaNum',
+ 'scene.rankHandler.getCurRecordRankInfo','rank.rankHandler.getRivalInfo',
  'scene.rankHandler.beginBattle','scene.rankHandler.endBattle','scene.playerSecondHandler.getNpcChangeInfo',
  'scene.rankPetHandler.getCurRecordRankInfo','rank.rankPetHandler.getRivalInfo','scene.rankPetHandler.beginBattle','scene.rankPetHandler.endBattle',
  'scene.playerSecondHandler.getTreasures','scene.playerSecondHandler.cancelTreasuresCd','scene.playerSecondHandler.updateSailingInfo','scene.playerSecondHandler.getSailingInfo','scene.playerSecondHandler.getSailingReward',
  'scene.roleRankHandler.getAllTop1','scene.roleRankHandler.criticiseTop1Like','scene.playerSecondHandler.addCollectPower','scene.equipSecondHandler.oneKeyDisassembledFeather',
- 'scene.taskHandler.lookupWantedTask','scene.taskHandler.startTask','scene.taskHandler.handoverTask','scene.taskHandler.commitActivityTask',
+ 'scene.taskHandler.lookupWantedTask','scene.taskHandler.lookupShenYuWantedTask','scene.taskHandler.startTask','scene.taskHandler.handoverTask','scene.taskHandler.commitActivityTask',
  'scene.playerFourthHandler.getFishProgressReward','scene.playerFourthHandler.fishing','scene.playerFourthHandler.beginComposeSeed','scene.playerFourthHandler.endComposeSeed',
  'scene.holidayHandler.goGrid','scene.holidayHandler.answerYuanxiao','scene.holidayHandler.cloudLadder','scene.holidayHandler.DragonBoatGame','scene.playerThirdHandler.integralGet','scene.holidayHandler.midAutumnActivity','scene.holidayHandler.getHolidayRedPacketReward',
  'scene.holidayHandler.getEliminateActInfo','scene.holidayHandler.startEliminate','scene.holidayHandler.useBallEliminate',
- 'scene.playerThirdHandler.returnTime'))
+ 'scene.playerThirdHandler.getTimeGiftInfo','scene.playerSecondHandler.getCurDateTime','scene.playerThirdHandler.returnTime'))
 
 class Condition(Exception):
     def __init__(self,outcome='ConditionNotMet',code=0,detail=None):self.outcome=outcome;self.code=code;self.detail=detail
@@ -56,6 +61,52 @@ class Uncertain(Exception):pass
 def integer(v,maximum=9007199254740991):
     if type(v) not in (int,float) or not math.isfinite(v) or v<0 or v>maximum or int(v)!=v:raise Condition('StateUnverified')
     return int(v)
+def wire_integer(value,maximum=4294967295):
+    parsed=wire_uint(value,maximum)
+    if parsed is None:raise Condition('StateUnverified')
+    return parsed
+
+def fresh_game_time(ctx):
+    """StartGameCmd uses curRecord.time (epoch ms) for the game clock."""
+    ctx.reenter_phase()
+    stamp = ctx.record.get('time')
+    if stamp is None or stamp == 0:
+        # StartGameCmd only replaces the login clock when curRecord.time
+        # exists. Never infer server time from an unverified local date.
+        clock = getattr(getattr(ctx, 'session', None), 'login_clock', None)
+        if clock is None:
+            raise Condition('StateUnverified', detail='未读取到服务器时间，未提交操作。')
+        stamp = integer(clock[0]) + (time.monotonic() - clock[1]) * 1000
+    else:
+        stamp = integer(stamp)
+    return verified_clock(stamp)
+
+def verified_clock(stamp):
+    from activity_calendar import CHINA
+    now = datetime.now(CHINA)
+    if abs(now.timestamp() * 1000 - stamp) > 60000:
+        raise Condition('StateUnverified', detail='未核实服务器时间，未提交操作。')
+    server = datetime.fromtimestamp(stamp / 1000, CHINA)
+    if server.date() != now.date() or max(server, now) >= now.replace(hour=23, minute=59, second=50, microsecond=0):
+        raise Condition('StateUnverified', detail='临近跨日或日期不一致，未提交操作。')
+    return server
+
+def read_game_time(ctx):
+    """Status commands never leave a save, including when its clock is stale."""
+    try:
+        return verified_clock(wire_integer(ctx.record.get('time'),9007199254740991))
+    except Condition:
+        pass
+    clock=getattr(ctx.session,'login_clock',None)
+    if clock is not None:
+        try:
+            stamp=wire_integer(clock[0],9007199254740991)
+            return verified_clock(stamp+(time.monotonic()-clock[1])*1000)
+        except Condition:
+            pass
+    reply=ctx.query('scene.playerSecondHandler.getCurDateTime',{})
+    return verified_clock(wire_integer(reply.get('time'),9007199254740991))
+
 def today():return datetime.now(timezone(timedelta(hours=8))).isoweekday()
 def merge(rows):
     totals=Counter()
@@ -83,7 +134,9 @@ class Context:
     def send(self,route,body):
         self.validate()
         reply=self.session.connection.request(route,body)
+        self.validate()
         if not isinstance(reply,dict) or type(reply.get('code')) is not int:raise Uncertain()
+        if reply['code']==200:merge_balances(self.scene,getattr(self.session,'resources',None),reply)
         if reply['code']!=200:
             from daily_conditions import rejected_condition
             self.session.daily_tasks.trace('DailyRejected',route=route,code=reply['code'],reason=rejected_condition(reply)[1])
@@ -99,7 +152,9 @@ class Context:
         self.validate()
         if timeout is None:reply=getattr(self.session.connection,'notice',self.session.connection.request)(route,body)
         else:reply=self.session.connection.request(route,body,timeout=timeout)
+        self.validate()
         if not isinstance(reply,dict) or type(reply.get('code')) is not int:raise Uncertain()
+        if reply['code']==200:merge_balances(self.scene,getattr(self.session,'resources',None),reply)
         return reply
     def current_points(self):return integer((self.resources or {}).get('values',{}).get('points'))
 
@@ -128,10 +183,9 @@ class Job:
         if not self.settings.get('allowPointCurrency') or integer(self.settings.get('pointBudget',0))<self.points+amount:raise Condition('PermissionRequired')
         if self.ctx.current_points()<amount:raise Condition('InsufficientResources')
     def read_rewards(self,reply,projection='reward'):
-        from daily_tasks import rewards
-        rows=rewards(reply,projection)
-        if rows is None:self.unknown_rewards+=1
-        else:self.reward_parts.append(rows)
+        rows, partial = decode_rewards(reply, projection)
+        if partial:self.unknown_rewards+=1
+        if rows is not None:self.reward_parts.append(rows)
     def act(self,route,body,projection=None,points=0,costs=None,*,verify_souls=False):
         self.point_permission(points)
         for resource,n in (costs or {}).items():self.permission(resource,n)
@@ -149,7 +203,7 @@ class Job:
             actual,status,after=observe_charge(reply,before,points)
             if actual is not None:self.points+=actual;self.step_points+=actual
             if status!='free':self.point_status=status
-            if after is not None:self.ctx.resources['values']['points']=after
+            if after is not None and reply['code']==200:self.ctx.resources['values']['points']=after
         if reply['code']!=200:
             from daily_conditions import rejected_condition
             outcome,detail=rejected_condition(reply);self.details.append(detail)
@@ -198,9 +252,10 @@ class Job:
             rule=RULES[mid];quota_id=rule.get('quotaId',mid);quote=0
             quota=next((q for q in resources.get('quotas',[]) if q['id']==quota_id),None)
             if rule.get('quotaLimit',0)>0 and quota is None:
-                history=self.ctx.record.get('copyHistory')
-                if not isinstance(history,list) or any(not isinstance(r,dict) or type(r.get('id')) is not int or type(r.get('num')) is not int for r in history):raise Condition('StateUnverified')
-                pool=rule.get('quotaPool',f'quota:{quota_id}');ids=[int(i) for i in pool.removeprefix('quota:').split(',')];used=sum(r['num'] for r in history if r['id'] in ids)
+                history=history_counts(self.ctx.record.get('copyHistory'))
+                if history is None:raise Condition('StateUnverified')
+                pool=rule.get('quotaPool',f'quota:{quota_id}')
+                used=sum(history.get(int(i),0) for i in pool.removeprefix('quota:').split(','))
                 quota={'id':quota_id,'name':rule['name'],'family':'daily','used':used,'remaining':max(0,rule['quotaLimit']-used),'limit':rule['quotaLimit'],'poolId':pool,'period':rule.get('quotaPeriod','daily'),'usageRecorded':True}
                 resources.setdefault('quotas',[]).append(quota)
             if rule.get('settlementProfile')=='three-stars' and quota and quota.get('limit')==1 and quota.get('poolId')==rule['quotaPool'] and quota.get('period')=='daily' and type(quota.get('used')) is int and quota['used']>=1 and quota.get('remaining')==0:
@@ -231,7 +286,10 @@ class Job:
                 return reply
             # Native worker waits1s after the record entry before createCopy.
             time.sleep(1)
-            entered=trial.begin(request,send_phase,resources,notice_send=getattr(self.ctx,'notice',send_phase))
+            session = getattr(self.ctx, 'session', None)
+            entered=trial.begin(request,send_phase,resources,notice_send=getattr(self.ctx,'notice',send_phase),
+                                record=self.ctx.record, activity_windows=getattr(session,'activity_windows',None),
+                                login_clock=getattr(session,'login_clock',None))
             actual=entered.get('pointsSpent');status=entered.get('pointStatus','free')
             if actual is not None:self.step_points+=actual;self.points+=actual
             if status!='free':self.point_status=status
@@ -245,8 +303,8 @@ class Job:
                 self.details.append(rule['name']+'：结算未确认'+(f'（服务器代码 {failed[-1][1]}）' if failed else ''))
                 raise Uncertain()
             self.confirmed_parts+=1
-            if settled['drops'] is None:self.unknown_rewards+=1
-            else:self.reward_parts.append(settled['drops'])
+            if settled['drops'] is None or settled.get('partialDropDetails'):self.unknown_rewards+=1
+            if settled['drops'] is not None:self.reward_parts.append(settled['drops'])
             if self.point_status in ('unknown','mismatch'):raise Uncertain()
         self.ctx.refresh()
     def prepare(self):
@@ -306,7 +364,8 @@ class Job:
         except Uncertain:rows=None;self.unknown_rewards+=1
         if status!='confirmed' and rows:outcome='Partial'
         return dict(questReceipt=self.quest_receipt if status=='confirmed' and rows is not None else None,runId=run_id,workflow='prepared:'+self.execution_id,step=index,status=status,code=code,rewards=rows,outcome=outcome,
-            pointsSpent=self.step_points,pointStatus=self.point_status,unknownRewardParts=self.unknown_rewards,costs=[dict(resource=k,amount=n) for k,n in self.observed_costs.items()],detail='；'.join(self.details[:8]) or None,
+            pointsSpent=self.step_points,pointStatus=self.point_status,unknownRewardParts=self.unknown_rewards,partialDropDetails=bool(rows and self.unknown_rewards),
+            costs=[dict(resource=k,amount=n) for k,n in self.observed_costs.items()],detail='；'.join(self.details[:8]) or None,
             gains=[dict(resource=k,amount=n) for k,n in self.gains.items() if n>0])
 
 def validate_request(request):
@@ -341,4 +400,14 @@ def validate_request(request):
     for key,low,high in [('settlementDelayMs',1,60000),('betweenRoundsMs',0,60000),('reserveStamina',0,2147483647)]:
         if type(settings.get(key)) is not int or not low<=settings[key]<=high:raise ValueError('daily timing or reserve')
     if settings.get('onInsufficient','skip') not in ('skip','stop'):raise ValueError('daily shortage policy')
+    if definition['operation'] in ('yunxiao-sign', 'christmas-gift') and (
+        options['count'] != 1 or options['day'] or options['allowItems'] or options['itemLimit']
+        or settings.get('allowActivityItems') or settings['allowPointCurrency'] or settings['pointBudget']
+        or settings.get('repeatCount', 1) != 1 or settings.get('repeatMode', 'fixed') != 'fixed'):
+        raise ValueError('event requires a single free claim')
+    if definition['operation']=='survival' and (
+        options['count']!=1 or options['day']!=0 or options['answerMode']!='optimal'
+        or settings['allowPointCurrency'] or settings['pointBudget'] or settings.get('repeatCount',1)!=1
+        or settings.get('repeatMode','fixed')!='fixed'):
+        raise ValueError('survival requires one free run today')
     return definition,values,options,settings,execution

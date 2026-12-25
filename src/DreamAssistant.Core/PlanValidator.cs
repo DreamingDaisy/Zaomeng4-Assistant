@@ -32,7 +32,7 @@ public sealed class PlanValidator(Catalog catalog)
             }
             if (task.Kind == "action")
             {
-                var button = catalog.Buttons.SingleOrDefault(b => b.Id == task.DefinitionId);
+                var button = catalog.FindButton(task.DefinitionId);
                 if (button is null || (!DailyExecutionCatalog.IsLocalSurvival(task) && !FeatureOrganization.Locate(button).CanQueue)) Error(path, "这个任务无法添加到方案。");
                 if (task.Dungeon is not null || task.Values is null || task.Values.Count != 0) Error(path, "单项任务包含无法识别的地图或设置。");
                 if (task.Settings is not null && (task.Settings.RepeatMode != "fixed" || task.Settings.RepeatCount != 1 || !DailyExecutionCatalog.IsLocalSurvival(task) && !DailyExecutionCatalog.IsPrepared(task) && (task.Settings.AllowPointCurrency || task.Settings.PointBudget != 0))) Error(path, "单项任务仅保留原入口一次；次数和消耗请在日常设置中配置。");

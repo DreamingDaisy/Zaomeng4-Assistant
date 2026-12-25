@@ -20,5 +20,6 @@
   {"previousMap": 62, "mapId": 1047, "name": "血河池二阶段", "bossNotices": 0},
   {"previousMap": 63, "mapId": 1048, "name": "天禄金山_BOSS", "bossNotices": 0},
   {"previousMap": 64, "mapId": 1049, "name": "伏藏龙-BOSS", "bossNotices": 0},
-  {"previousMap": 65, "mapId": 1051, "name": "金蟾宝宫-BOSS", "bossNotices": 0}
+  {"previousMap": 65, "mapId": 1051, "name": "金蟾宝宫-BOSS", "bossNotices": 0},
+  {"previousMap": 66, "mapId": 1053, "name": "魔音幽谷-BOSS", "bossNotices": 0}
 ]

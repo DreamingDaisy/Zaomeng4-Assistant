@@ -144,8 +144,9 @@ public partial class MainWindow
     {
         var map=DungeonExecutionCatalog.Maps.FirstOrDefault(m=>m.ControlId==stage.Id);
         if(DungeonExecutionCatalog.IsSpiral(map)) return "次数副本，不消耗体力。本组共用每日 5 次，转轮王另有每日 1 次限制。通关领奖，请预留背包格子。";
-        if(stage.Id is >=369431643 and <=369431658)return "此处刷取所选地图，四组共用每日 3 次。「日常任务」可按本期主题选择难度。";
+        if(stage.Id is >=369431643 and <=369431658)return "此处刷取所选地图，四组共用每日 3 次。「当期活动」可按本期主题选择难度。";
         if(map?.ExecutionCategory=="activity") return stage.Id switch {
+            372263364=>"极乐试炼每周可获得 5 次免费奖励。",
             372070188=>"魔渊诛邪从当前进度继续，最多完成前八关。第九关请自行挑战。",
             371149055=>"蟠桃盛会按本期活动刷取所选难度，四种事件关卡共用每日 1 次。",
             371149108=>"仙境危机与桃园关卡共用每日 1 次。可以勾选使用 1 个蟠桃篮领取额外奖励。",
@@ -153,7 +154,8 @@ public partial class MainWindow
             _=>map.QuotaLimit > 0 ? $"本组活动共用每日 {map.QuotaLimit} 次。" : "请设置固定次数，或选择持续刷取。"
         };
         if(map?.ExecutionCategory=="ancient") return "太古秘境的 10 个祭坛共用每日 2 次。材料、装备和制作书会记入运行记录。";
-        if(map?.ExecutionCategory=="guardian") return "守卫须弥山："+(map.QuotaLimit>0?"此方向每日可挑战 1 次。":"城西可按固定次数刷取。")+(map.ContinuationMaps is null?"完成所选关卡后结算。":"完成所选关卡和三才祖巫计 1 轮。")+"请预留背包空间。";
+        if(map?.MapId == 2126) return "守卫须弥山·城西：须满 80 级且通关不周山，预留 3 格背包；单刷仅结算城西主关卡，每周 1 次城西羽毛宝箱奖励经两仪祖巫结算。";
+        if(map?.ExecutionCategory=="guardian") return "守卫须弥山：此方向每日可挑战 1 次。"+(map.ContinuationMaps is null?"完成所选关卡后结算。":"完成所选关卡和三才祖巫计 1 轮。")+"请预留背包空间。";
         if(map?.ExecutionCategory=="forest") return "神兽森林："+(map.ContinuationMaps is null?"挑战所选关卡。":"刷取顺序："+map.RouteLabel+"。完成两段计 1 轮。");
         if(map?.ExecutionCategory is "mount" or "pet" or "pet-training")
         {
@@ -166,8 +168,8 @@ public partial class MainWindow
             if(map.ContinuationMaps is null) return "材料专刷会完成材料关卡，随后结算。";
             return "第二心法武器："+map.Name+"。刷取顺序："+map.RouteLabel+"。完成两段计 1 轮，奖励合并记录。请先在游戏中解锁所选关卡。";
         }
-        if(map is { ExecutionCategory:"standard", MapId:>=1 and <=65, RouteLabel:{} route })
-            return $"主线路线：{route}。两段均结算后计 1 轮，掉落合并记录。";
+        if(map is { ExecutionCategory:"standard", MapId:>=1 and <=66, RouteLabel: not null })
+            return "两段均结算后计 1 轮，掉落合并记录。";
         if(map?.QuotaPeriod=="weekly") return "镜域关卡共用每周 10 次。";
         if(map?.MapId is >=9001 and <=9018) return "神域每轮消耗 120 体力。"+(map.ContinuationMaps is null?"":"完成所选关卡和后续关卡计 1 轮。");
         if(map?.QuotaLimit>0) return $"本组关卡共用每日 {map.QuotaLimit} 次。"+(map.OwnQuotaLimit>0?$"目标关卡另有每日 {map.OwnQuotaLimit} 次限制。":"");
@@ -178,6 +180,54 @@ public partial class MainWindow
         _ => "查看资源详情可了解当前存档的刷取条件。"
         };
     }
+    private const string SettlementReminder = "安全提醒：结算间隔低于 1,000 ms 可能触发异常通关风险，建议保持 1,000 ms 及以上。";
+
+    private StackPanel SettlementWarning(TextBox input, Func<ExecutableDungeon?[]> selection, params ComboBox[] pickers)
+    {
+        var panel = new StackPanel();
+        var warning = Text(SettlementReminder, 12, true, "ErrorBrush");
+        warning.Margin = new(0, 5, 0, 4);
+        int safeMs = 1000;
+        string reference = "";
+        var apply = Button("", () => input.Text = safeMs.ToString());
+        apply.Style = Resource<Style>("AccentTintButton");
+        apply.HorizontalAlignment = HorizontalAlignment.Left;
+        apply.FontSize = 12;
+        apply.Padding = new(9, 3, 9, 3);
+        panel.Children.Add(warning);
+        panel.Children.Add(apply);
+        void Update()
+        {
+            panel.Visibility = int.TryParse(input.Text, out int ms) && ms < safeMs
+                ? Visibility.Visible : Visibility.Collapsed;
+            warning.Text = ms < 1000 ? SettlementReminder : reference;
+        }
+        void UpdateSelection()
+        {
+            var maps = selection();
+            safeMs = maps.Select(MapEligibilityCatalog.RecommendedSettlementMs).DefaultIfEmpty(1000).Max();
+            bool flagged = maps.Any(MapEligibilityCatalog.HasCheatScore);
+            reference = $"安全提醒：本关卡官方最低参考耗时为 {safeMs:N0} ms" +
+                (flagged ? "（含异常速度检测）" : "") + $"，建议调至 {safeMs:N0} ms 及以上。";
+            apply.Content = $"设为 {safeMs:N0} ms";
+            Update();
+        }
+        foreach (var picker in pickers) picker.SelectionChanged += (_, _) => UpdateSelection();
+        input.TextChanged += (_, _) => Update();
+        UpdateSelection();
+        return panel;
+    }
+
+    private StackPanel SettlementEditor(TaskInstance task, ExecutableDungeon? map, Action changed, bool trackDirty = true)
+    {
+        var editor = NumberEditor(task.Settings.SettlementDelayMs, task.InstanceId + ".settlement",
+            value => { task.Settings.SettlementDelayMs = value; changed(); }, trackDirty: trackDirty);
+        var input = editor.Children.OfType<TextBox>().Single();
+        System.Windows.Automation.AutomationProperties.SetName(input, "结算间隔 ms");
+        editor.Children.Add(SettlementWarning(input, () => [map]));
+        return editor;
+    }
+
     private void RenderFarming()
     {
         var root = PageLayout("副本刷取", "选择目标关卡与刷取策略，常用配置可一键加入方案");
@@ -213,7 +263,6 @@ public partial class MainWindow
             validator.RequireValid(new RoutinePlan { Tasks = [task] });
             AddToCurrentPlan(task);
         });
-        add.Style = Resource<Style>("PrimaryButton");
         add.Margin = new(0, 16, 0, 10);
         summary.Children.Add(add);
         var start = Button("开始刷取", async () => await StartMaterialTrialAsync(Draft()));
@@ -238,14 +287,17 @@ public partial class MainWindow
         if (!readOnlyUseBuild)
         {
             var west = Button("城西购买次数", () => { });
-            west.Margin = new Thickness(0,0,0,8);
+            west.Margin = new(0);
             west.Click += async (_,_) =>
             {
                 west.IsEnabled = false;
                 try { await ShowWestRewardAsync(); }
                 finally { west.IsEnabled = true; }
             };
-            summary.Children.Add(west);
+            var westRow = new WrapPanel { Margin = new(0, 0, 0, 8) };
+            westRow.Children.Add(west);
+            westRow.Children.Add(PageBadge(r => r.Resolve(2126, out _)));
+            summary.Children.Add(westRow);
         }
         var options = QuickStage.SlotOptions(catalog);
         for (int i = 1; i <= 3; i++)
@@ -253,8 +305,20 @@ public partial class MainWindow
             int slot = i;
             var saved = state.ActiveProfile.QuickSlots?.GetValueOrDefault(slot);
             var stage = options.FirstOrDefault(o => o.Map.ControlId == saved?.StageId && o.VariantId==saved.VariantId);
-            var entry = Button(stage == null ? $"位置 {slot} · 设置副本" : $"{slot} · {stage.Map.Name} × {saved!.Count}",
-                () => ShowQuickDungeon(slot));
+            var entry = Button($"位置 {slot} · 设置副本", () => ShowQuickDungeon(slot));
+            if (stage != null)
+            {
+                var contents = new StackPanel { MaxWidth = 180 };
+                var name = Text($"位置 {slot} · {stage.Map.Name} × {saved!.Count}", 12, true);
+                name.TextAlignment = TextAlignment.Center;
+                contents.Children.Add(name);
+                var badge = PageBadge(r => r.Resolve(stage.Map, out _));
+                badge.HorizontalAlignment = HorizontalAlignment.Center;
+                badge.Margin = new(0, 3, 0, 0);
+                contents.Children.Add(badge);
+                entry.Content = contents;
+                entry.Padding = new(6, 5, 6, 5);
+            }
             entry.Margin = new(0, 0, 0, 5);
             entry.ToolTip = stage?.Label ?? "选择副本、次数和通关方式";
             summary.Children.Add(entry);
@@ -268,11 +332,62 @@ public partial class MainWindow
         Add(body, card, 2);
         Add(root, body, 0, 1);
     }
+    private static List<StageDefinition> PickerStages(MapRegion region, StageDefinition? selected = null) =>
+        region.Name == "活动副本"
+            ? region.Stages.Where(s => s == selected || CurrentEventsCatalog.IsActiveDungeon(s.Id)).ToList()
+            : region.Stages;
+
     private static void ResetActivitySelection(TaskInstance task)
     {
         task.Dungeon!.VariantId="default";task.Settings.AllowActivityItems=false;task.Settings.AllowPointCurrency=false;
         if(task.Dungeon.StageId==372070188) task.Settings.DoNotClear=false;
     }
+    private void AddDungeonDrops(StackPanel panel, TaskInstance task)
+    {
+        if (DungeonDropCatalog.Find(DungeonExecutionCatalog.Find(task)) is not { } drops) return;
+
+        var body = new StackPanel();
+        var header = new DockPanel();
+        var title = Text("主要掉落", 12, true, "MutedBrush");
+        title.Margin = new(0, 0, 12, 0);
+        header.Children.Add(title);
+        if (drops.BossName.Length > 0)
+        {
+            var boss = Text("Boss：" + drops.BossName, 11.5, false, "DimBrush");
+            boss.TextAlignment = TextAlignment.Right;
+            header.Children.Add(boss);
+        }
+        body.Children.Add(header);
+
+        var items = new WrapPanel();
+        foreach (var name in drops.Items)
+        {
+            var pill = new Border
+            {
+                Child = Text(name, 12, false, "TextBrush"), CornerRadius = new(10),
+                BorderThickness = new(1), Padding = new(8, 3, 8, 3), Margin = new(0, 5, 6, 0)
+            };
+            pill.SetResourceReference(Border.BackgroundProperty, "CardBrush");
+            pill.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
+            items.Children.Add(pill);
+        }
+        body.Children.Add(items);
+        if (drops.Note.Length > 0)
+        {
+            var note = Text(drops.Note, 11.5, false, "MutedBrush");
+            note.Margin = new(0, 6, 0, 0);
+            body.Children.Add(note);
+        }
+        var card = new Border
+        {
+            Child = body, CornerRadius = new(8), BorderThickness = new(1),
+            Padding = new(12, 10, 12, 10), Margin = new(0, 2, 0, 10)
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "ElevatedBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
+        panel.Children.Add(card);
+    }
+
     private void BuildDungeonFields(StackPanel panel, TaskInstance task, TextBlock target)
     {
         var selection = task.Dungeon!;
@@ -288,9 +403,9 @@ public partial class MainWindow
             combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is not T next || ReferenceEquals(next, current)) return; if (!EditsValid()) { combo.SelectedItem = current; return; } changed(next); Rebuild(); };
             choices.Add(Field(label, combo));
         }
-        Choice("功能", catalog.Families, family, next => { selection.FamilyId = next.Id; selection.RegionId = next.Regions[0].Id; selection.StageId = next.Regions[0].Stages[0].Id; ResetActivitySelection(task); });
-        Choice("大图 / 分组", family.Regions, region, next => { selection.RegionId = next.Id; selection.StageId = next.Stages[0].Id; ResetActivitySelection(task); });
-        Choice("小图 / 关卡", region.Stages, stage, next => { selection.StageId = next.Id; ResetActivitySelection(task); });
+        Choice("功能", catalog.Families, family, next => { selection.FamilyId = next.Id; selection.RegionId = next.Regions[0].Id; selection.StageId = PickerStages(next.Regions[0])[0].Id; ResetActivitySelection(task); });
+        Choice("大图 / 分组", family.Regions, region, next => { selection.RegionId = next.Id; selection.StageId = PickerStages(next)[0].Id; ResetActivitySelection(task); });
+        Choice("小图 / 关卡", PickerStages(region, stage), stage, next => { selection.StageId = next.Id; ResetActivitySelection(task); });
         var variants=ActivityExecutionCatalog.Choices(stage.Id);
         if(variants.Count>1) Choice(stage.Id==371119356?"任务选择":"难度",variants,variants.Single(v=>v.Id==selection.VariantId),next=>selection.VariantId=next.Id);
         var destinations = FormGrid(choices);
@@ -300,6 +415,7 @@ public partial class MainWindow
             choices[2].Margin = new(0, 0, 0, 8);
         }
         panel.Children.Add(destinations);
+        AddDungeonDrops(panel, task);
         if(stage.Id==371149108)
         {
             var basket=new CheckBox { Content="尝试使用 1 个蟠桃篮领取额外奖励",IsChecked=task.Settings.AllowActivityItems,Margin=new Thickness(0,0,0,15) };
@@ -307,6 +423,11 @@ public partial class MainWindow
         }
         var rule = Text(ConstraintText(stage), 12, false, "AccentBrush");
         rule.LineHeight = 20;
+        var status = new WrapPanel();
+        void RefreshStage() => UpdateStageStatus(status, DungeonExecutionCatalog.Find(task));
+        RefreshStage();
+        refreshPageActions += RefreshStage;
+        panel.Children.Add(status);
         panel.Children.Add(rule);
         if (stage.OriginalPath.Contains("单刷材料"))
         {
@@ -345,7 +466,7 @@ public partial class MainWindow
         panel.Children.Add(switches);
         var pointHint=Text(DungeonPointCosts.Hint(DungeonExecutionCatalog.Find(task)),11,false,"MutedBrush");pointHint.Margin=new Thickness(0,0,0,15);panel.Children.Add(pointHint);
         var timing = Columns(new GridLength(1, GridUnitType.Star), new GridLength(10), new GridLength(1, GridUnitType.Star));
-        var settlement = new StackPanel(); settlement.Children.Add(Text("结算间隔 ms", 11, false, "MutedBrush")); settlement.Children.Add(NumberEditor(settings.SettlementDelayMs, task.InstanceId + ".settlement", value => { settings.SettlementDelayMs = value; Edited(); }));
+        var settlement = new StackPanel(); settlement.Children.Add(Text("结算间隔 ms", 11, false, "MutedBrush")); settlement.Children.Add(SettlementEditor(task, DungeonExecutionCatalog.Find(task), Edited));
         var between = new StackPanel(); between.Children.Add(Text("轮间等待 ms", 11, false, "MutedBrush")); between.Children.Add(NumberEditor(settings.BetweenRoundsMs, task.InstanceId + ".between", value => { settings.BetweenRoundsMs = value; Edited(); }, 0));
         Add(timing, settlement, 0); Add(timing, between, 2); panel.Children.Add(timing);
         var resources = new StackPanel();
@@ -360,9 +481,6 @@ public partial class MainWindow
         var insufficient = new ComboBox { ItemsSource = new[] { "跳过当前任务，继续下一项", "停止整份方案" }, SelectedIndex = settings.OnInsufficient == "skip" ? 0 : 1, Margin = new Thickness(0, 0, 0, 16) };
         insufficient.SelectionChanged += (_, _) => { settings.OnInsufficient = insufficient.SelectedIndex == 0 ? "skip" : "stop"; Edited(); }; resources.Children.Add(insufficient);
         var policy = new Expander { Header = "资源与预算", Content = resources, IsExpanded = settings.AllowPointCurrency, Margin = new Thickness(0, 2, 0, 15) }; policy.SetResourceReference(Control.ForegroundProperty, "TextBrush"); panel.Children.Add(policy);
-        var evidence = new Expander { Header = "原版关卡位置", Margin = new Thickness(0, 6, 0, 0), FontSize = 11 };
-        evidence.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
-        evidence.Content = Text(string.Join(" › ", stage.OriginalPath) + "\n" + stage.OriginalName , 11, false, "MutedBrush"); panel.Children.Add(evidence);
     }
     private void OpenAccount(object sender, RoutedEventArgs e)
     { if (!EditsValid()) return; page = "account"; RenderPage(); }

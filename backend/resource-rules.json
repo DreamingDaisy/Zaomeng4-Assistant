@@ -54,6 +54,33 @@
       "displayQuota": true
     },
     {
+      "id": 2002,
+      "name": "冰川地牢",
+      "family": "副本",
+      "limit": 1,
+      "period": "daily",
+      "sharedIds": [],
+      "displayQuota": true
+    },
+    {
+      "id": 2014,
+      "name": "绿蔓木牢",
+      "family": "副本",
+      "limit": 1,
+      "period": "daily",
+      "sharedIds": [],
+      "displayQuota": true
+    },
+    {
+      "id": 2022,
+      "name": "熔岩火牢",
+      "family": "副本",
+      "limit": 1,
+      "period": "daily",
+      "sharedIds": [],
+      "displayQuota": true
+    },
+    {
       "id": 2003,
       "name": "福星",
       "family": "副本",

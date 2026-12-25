@@ -20,15 +20,20 @@ public sealed class AppDialog : Window
         WindowStartupLocation = Owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true;
         Background = System.Windows.Media.Brushes.Transparent;
-        FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI");
+        FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI, Segoe UI Emoji");
         SetResourceReference(ForegroundProperty, "TextBrush");
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
-        var shell = new Border
+        var frame = new Grid { Margin = new Thickness(16) };
+        var shadow = new Border
         {
-            CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), Margin = new Thickness(16),
-            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 15, ShadowDepth = 3, Opacity = 0.22 }
+            CornerRadius = new(12),
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.28 }
         };
+        shadow.SetResourceReference(Border.BackgroundProperty, "CardBrush");
+        frame.Children.Add(shadow);
+        var shell = new Border { CornerRadius = new(12), BorderThickness = new(1) };
+        frame.Children.Add(shell);
         shell.SetResourceReference(Border.BackgroundProperty, "CardBrush");
         shell.SetResourceReference(Border.BorderBrushProperty, "TopHighlightBrush");
         var layout = new DockPanel();
@@ -68,7 +73,7 @@ public sealed class AppDialog : Window
         footer.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
         DockPanel.SetDock(footer, Dock.Bottom); layout.Children.Add(footer);
         var scroll = new ScrollViewer { Content = Body, MaxHeight = Math.Max(160, SystemParameters.WorkArea.Height - 230), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(20, 2, 20, 20) };
-        layout.Children.Add(scroll); shell.Child = layout; Content = shell;
+        layout.Children.Add(scroll); shell.Child = layout; Content = frame;
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Finish(DialogChoice.Cancel); } };
     }
 

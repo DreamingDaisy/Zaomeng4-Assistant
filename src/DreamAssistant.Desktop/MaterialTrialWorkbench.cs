@@ -25,6 +25,7 @@ public partial class MainWindow
     private void BuildMaterialMonitorControls(StackPanel parent)
     {
         materialStopButton = Button("停止运行", RequestExecutionStop);
+        materialStopButton.Visibility = Visibility.Collapsed;
         materialStopButton.Margin = new Thickness(0);
         materialStopButton.Padding = new Thickness(8, 5, 8, 5);
         materialStopButton.FontSize = 12;
@@ -41,11 +42,14 @@ public partial class MainWindow
         if (materialTrialNeedsReconnect) return "请在账号页同步存档资源，再安排下一次运行。";
         return null;
     }
+    private Action? refreshPageActions;
     private void RefreshMaterialIndicators()
     {
         RefreshMonitorDrawer();
         RefreshInventoryAccess();
         refreshCaptureActions?.Invoke();
+        refreshPageActions?.Invoke();
+        TrySchedulePageSync();
         if (materialStartButton is not null)
         {
             var blocker = readOnlyUseBuild ? "本版本提供背包查看和本地工具。" : DungeonExecutionCatalog.Blocker(Draft());
@@ -61,7 +65,7 @@ public partial class MainWindow
         if (materialStopButton is not null)
         {
             materialStopButton.Visibility = materialTrialActive ? Visibility.Visible : Visibility.Collapsed;
-            materialStopButton.IsEnabled = !materialStopRequested;
+            materialStopButton.IsEnabled = materialTrialActive && !materialStopRequested;
             materialStopButton.Content = materialStopRequested ? "正在停止 · 等待当前轮" : "停止运行";
         }
         if (executionRun is null || materialLastContext != AccountState.ResourceContext) return;
@@ -77,11 +81,24 @@ public partial class MainWindow
         return StartDungeonPlanAsync(new RoutinePlan { Name="副本刷取",Tasks=[task] });
     }
     private async void StartPlanClicked(object sender,RoutedEventArgs e) => await StartDungeonPlanAsync(Plan);
+    private string? EligibilityBlocker(RoutinePlan plan)
+    {
+        var resolver = Badges;
+        foreach (var task in plan.Tasks.Where(t => t.Enabled))
+        {
+            if (resolver.Resolve(task)?.Blocker is not { } reason) continue;
+            string name = DungeonExecutionCatalog.Find(task)?.Name ?? TaskLabel(task);
+            return $"{name} · {reason}";
+        }
+        return null;
+    }
+
     private async Task<QuickCompletion?> StartDungeonPlanAsync(RoutinePlan plan,QuickOrigin? source=null)
     {
         if (captureDirectory is not null || !EditsValid()) return null;
         validator.RequireValid(plan);
         if (CurrentPlanBlocker(plan) is { } blocker) { AppDialog.ShowMessage(this,"暂时无法启动",blocker);return null; }
+        if (EligibilityBlocker(plan) is { } reason) { Notice(reason); return null; }
         var context=AccountState.ResourceContext!;var account=AccountState.Account!;
         materialLastContext=context;materialTrialActive=true;materialStopRequested=false;materialTrialNeedsReconnect=true;
         RefreshMonitorDrawer();
@@ -115,17 +132,32 @@ public partial class MainWindow
             var result=await planRunner.RunAsync(plan);
             if(result.Tasks.Count>1 || result.Reason!=null || source?.Slot is 0 or -1)
                 LogLocal($"{result.Name} · {ExecutionPresentation.Progress(result)} · 确认 {result.Confirmed} / 尝试 {result.Attempts} · {QuickCompletion.Duration(result)}。"+(result.Reason??""),result.Status is "uncertain" or "rejected" or "partial");
-            var final=AccountState.ResourceContext==context ? await ReadGameResourcesAsync(true,quiet:true) : null;
-            if(AccountState.ResourceContext==context && final?.Save==context.Save && result.EndedAt is {} end &&
-                final.ObservedAt.ToUnixTimeMilliseconds()>=end.ToUnixTimeMilliseconds())materialTrialNeedsReconnect=false;
+            GameResourceReadback? final = null;
+            if (!accountUiClosed && AccountState.ResourceContext == context && result.EndedAt is {} end &&
+                result.Status != "uncertain" && !result.Tasks.Any(task => task.Status == "uncertain"))
+            {
+                // Preflight observations can be recent but still predate the last settlement.
+                bool observedAfterRun = shownResourceContext == context && resourceReadback?.Save == context.Save &&
+                    resourceReadback.ObservedAt.ToUnixTimeMilliseconds() >= end.ToUnixTimeMilliseconds();
+                final = !observedAfterRun || IsResourceSnapshotStale(TimeSpan.FromSeconds(15))
+                    ? await ReadGameResourcesAsync(true, quiet: true) : resourceReadback;
+                if (AccountState.ResourceContext == context && final?.Save == context.Save &&
+                    final.ObservedAt.ToUnixTimeMilliseconds() >= end.ToUnixTimeMilliseconds()) materialTrialNeedsReconnect = false;
+            }
             return new(result,final);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         { LogLocal("执行已停止，运行记录未能完整保存；请核对本次结果。",true); return null; }
         finally
         {
-            materialTrialActive=false;planRunner=null;RefreshMonitor();
-            if (IsInventoryReadbackPage || page is ("farming" or "account" or "history" or "daily" or "routine")) RenderPage();
+            InvalidateLiveStatus();
+            materialTrialActive=false;planRunner=null;
+            if (!accountUiClosed)
+            {
+                RefreshMonitor();
+                if (page == "events") SchedulePageSync();
+                if (IsInventoryReadbackPage || page is ("farming" or "account" or "history" or "daily" or "routine")) RenderPage();
+            }
         }
     }
     private sealed class LiveDailyBackend(OfficialGameAccountAdapter adapter,GameAccountIdentity account,GameSaveKey save,Func<bool> current,Func<DailyWorkflow,int,Guid,CancellationToken,Task<DailyStepReply>> forum):IDailyStepBackend
@@ -186,7 +218,7 @@ public partial class MainWindow
             return reply;
         }
     }
-    private void AddHistoryHeader(StackPanel body, string title, string status, DateTimeOffset started, string metrics)
+    private void AddHistoryHeader(StackPanel body, string title, string status, DateTimeOffset started, string metrics, string? elapsed = null)
     {
         var (fill, ink) = status switch
         {
@@ -208,8 +240,17 @@ public partial class MainWindow
         time.VerticalAlignment = VerticalAlignment.Center;
         Add(header, time, 1);
         body.Children.Add(header);
-        var strip = Tile(MonoText(metrics, 12, false, "TextBrush"));
-        strip.Margin = new(0, 10, 0, 8);
+        var strip = new WrapPanel { Margin = new(0, 8, 0, 10) };
+        strip.Children.Add(MonoText(metrics, 12, false, "TextBrush"));
+        if (elapsed != null)
+        {
+            var duration = new StackPanel { Orientation = Orientation.Horizontal };
+            var dot = new System.Windows.Shapes.Ellipse { Width = 3, Height = 3, Margin = new(12, 0, 12, 0) };
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "DimBrush");
+            duration.Children.Add(dot);
+            duration.Children.Add(MonoText(elapsed));
+            strip.Children.Add(duration);
+        }
         body.Children.Add(strip);
     }
 
@@ -267,13 +308,8 @@ public partial class MainWindow
             var unit = run.Tasks.Any(t => t.Kind == "daily") ? "次操作" : "轮";
             AddHistoryHeader(stack, run.Name, status, run.StartedAt, skipped
                 ? $"已检查 {run.Tasks.Count} 项，未开始操作"
-                : $"共 {run.Tasks.Count} 项 · 尝试 {run.Attempts} {unit} · 确认成功 {run.Confirmed} {unit}");
-            if (run.EndedAt != null)
-            {
-                var duration = MonoText(QuickCompletion.Duration(run), 12);
-                duration.Margin = new(0, 0, 0, 6);
-                stack.Children.Add(duration);
-            }
+                : $"共 {run.Tasks.Count} 项 · 尝试 {run.Attempts} {unit} · 确认成功 {run.Confirmed} {unit}",
+                run.EndedAt == null ? null : QuickCompletion.Duration(run));
             if(run.PointsSpent>0 || run.UnknownPointCharges>0)stack.Children.Add(MonoText($"已确认点券支出：{run.PointsSpent:N0}"+(run.UnknownPointCharges>0?$"；另有 {run.UnknownPointCharges} 次扣费未确认":""),12,false,run.UnknownPointCharges>0?"WarningBrush":"TextBrush"));
             foreach (var task in run.Tasks.Where(t=>run.Tasks.Count>1 || t.Name!=run.Name || t.Status!="completed" || t.Confirmed<t.Planned))
                 stack.Children.Add(MonoText(ExecutionPresentation.TaskLine(task),12));

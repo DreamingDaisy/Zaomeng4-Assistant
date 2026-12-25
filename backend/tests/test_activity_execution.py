@@ -5,7 +5,9 @@ import material_trial as m
 import resource_projection as p
 
 def resources(history=None,progress=0):
-    return p.project_resources({'curRecord':{'copyHistory':history or [],'zhuXie':{'cur':progress}}},1,int(time.time()*1000))
+    record=dict(_id='fixture',copyHistory=history or [],zhuXie=dict(cur=progress),
+                everyWeekSetting={'fixture_DungeonTreasure_2173':0})
+    return p.project_resources({'curRecord':record},1,int(time.time()*1000))
 def request(control,mid,nonclear=True,**extra):
     return dict(command='material-begin',id=1,runId=str(uuid.uuid4()),entranceId=control,mapId=mid,doNotClear=nonclear,allowPointCurrency=False,**extra)
 def peer(calls,reject=None,progress=1,pair='2140;2141'):
@@ -25,7 +27,7 @@ class ActivityTests(unittest.TestCase):
     def test_all_25_source_bindings_all_alternatives_and_both_modes(self):
         entries=[e for e in m.SPECIAL_ENTRANCES.values() if e['kind']=='activity']
         self.assertEqual(len(entries),25)
-        self.assertEqual(len(m.SUPPORTED_MAPS-{0}),317)
+        self.assertEqual(len(m.SUPPORTED_MAPS-{0}),319)
         expected={369433508:[2090],370598923:[2089],371119356:[2033,2057],369540338:[2083,2084],371179537:[2035],371299709:[1014],369433509:[2121]}
         for c,ids in expected.items():self.assertEqual(m.SPECIAL_ENTRANCES[c]['phases'],ids)
         for e in entries:
@@ -38,14 +40,15 @@ class ActivityTests(unittest.TestCase):
                     result=trial.settle(req['runId'],send);self.assertEqual(result['status'],'confirmed',mid)
                     rule=m.MAP_RULES[mid]
                     routes=[m.CREATE]+[m.BOSS]*rule['bossNotices']+[m.FINISH,m.SETTLE]
-                    if rule.get('activityReward'):routes+=[{'dump':'scene.copyHandler.getDumpActRewards','treasure':'scene.copyHandler.getDungeonTreasure','gu-cang':'scene.copyHandler.getGuCangRewards','xian-jin':'scene.copyHandler.getXianJinDungeonRewards'}[rule['activityReward']]]
+                    claim = rule.get('activityReward') and not (mid == 2173 and nonclear)
+                    if claim:routes+=[{'dump':'scene.copyHandler.getDumpActRewards','treasure':'scene.copyHandler.getDungeonTreasure','gu-cang':'scene.copyHandler.getGuCangRewards','xian-jin':'scene.copyHandler.getXianJinDungeonRewards'}[rule['activityReward']]]
                     self.assertEqual([r for r,b in calls],routes)
                     body=next(b for r,b in calls if r==m.SETTLE)
                     self.assertEqual(body['completed'],0 if nonclear else 16777217)
                     self.assertEqual(body['pickItems'],['recipe','a','b'])
                     if rule.get('scoreRange'):self.assertTrue(rule['scoreRange'][0]<=body['score']<=rule['scoreRange'][1])
                     drops={d['itemId']:d['quantity'] for d in result['drops']}
-                    self.assertEqual(drops,{143100005:1,102000015:2,181000001:1,**({103000015:3} if rule.get('activityReward') else {})})
+                    self.assertEqual(drops,{143100005:1,102000015:2,181000001:1,**({103000015:3} if claim else {})})
                     self.assertEqual(trial.settle(req['runId'],lambda *_:self.fail('replayed')),result)
 
     def test_all_activity_pairs_are_bound_not_independent_phase_chains(self):
@@ -103,6 +106,8 @@ class ActivityTests(unittest.TestCase):
         from types import SimpleNamespace
         calls=[];session=b.OfficialGameSession();session.account={'uid':'synthetic'};session.selected=1
         session.connection=SimpleNamespace(connected=True,request=peer(calls),close=lambda:None)
+        session.identities={1:'fixture'}
+        session.daily_scene={'curRecord':{'_id':'fixture'},'user':{}}
         session.resources=resources()
         resolved=session.command({'command':'activity-resolve','entranceId':371149055,'variant':'normal'})
         self.assertEqual(resolved['mapId'],2140);self.assertEqual(resolved['session']['selectedRid'],1)
@@ -125,7 +130,7 @@ class ActivityTests(unittest.TestCase):
 
     def test_mandatory_reward_failure_is_uncertain_without_published_drops_or_replay(self):
         for c,mid in [(371149108,2139),(371333512,2152),(371932642,2161),(372263364,2173)]:
-            calls=[];trial=m.MaterialTrial();normal=peer(calls);req=request(c,mid)
+            calls=[];trial=m.MaterialTrial();normal=peer(calls);req=request(c,mid,nonclear=mid!=2173)
             trial.begin(req,normal,resources())
             def fail(route,body):return {'code':500} if route.startswith('scene.copyHandler.get') else normal(route,body)
             result=trial.settle(req['runId'],fail)

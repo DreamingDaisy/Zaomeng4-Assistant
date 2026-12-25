@@ -39,7 +39,7 @@ public partial class MainWindow
             case "stop": if (materialTrialActive) RequestExecutionStop(); break;
             case "farming-help": ShowFarmingHelp(); break;
             case "treasure-help": ShowTreasureHelp(); break;
-            case "survival": routineGroup="生存推衍"; Go("routine"); break;
+            case "survival": routineGroup="生存大冒险"; Go("routine"); break;
             default: Notice(route.Description); break;
         }
     }

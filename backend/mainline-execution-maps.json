@@ -388,5 +388,11 @@
     "mapId": 65,
     "name": "金蟾宝宫",
     "bossNotices": 0
+  },
+  {
+    "controlId": 372600066,
+    "mapId": 66,
+    "name": "魔音幽谷",
+    "bossNotices": 0
   }
 ]
