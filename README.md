@@ -18,33 +18,33 @@
 
 ## 界面预览
 
-内置 **玄墨流金（深色）** 与 **宣纸朱砂（浅色）** 两套精雕桌面主题，支持顶栏一键切换。
+内置 **玄墨流金（深色，默认）** 与 **宣纸朱砂（浅色）** 两套磨砂玻璃质感主题，支持顶栏一键切换与 `Ctrl+K` 全局快速跳转。
 
-### 物资管理 · 装备整理与分段容量预览（玄墨深色）
-![物资管理与装备整理（玄墨深色）](docs/images/hero-inventory-dark.png)
+### 当期活动专区 · 懒人一键直达（玄墨深色）
+![当期活动专区（玄墨深色）](docs/images/hero-current-events-dark.png)
 
-### 宣纸朱砂浅色模式对照
-![物资管理与装备整理（宣纸浅色）](docs/images/inventory-light.png)
+### 宣纸朱砂浅色对照 · 实时剩余次数与活动进度
+![当期活动实时状态（宣纸浅色）](docs/images/current-events-live-light.png)
 
 <table>
   <tr>
     <td width="50%">
-      <strong>执行方案 · 一键导入日常方案与批量勾选</strong><br/>
-      <img src="docs/images/planner-dark.png" alt="执行方案" />
+      <strong>副本刷取 · 全副本主要掉落预览与自动续打 Boss 房</strong><br/>
+      <img src="docs/images/farming-drops-dark.png" alt="副本刷取与主要掉落预览" />
     </td>
     <td width="50%">
-      <strong>商城兑换与限购预算器</strong><br/>
-      <img src="docs/images/shop-budget-dark.png" alt="商城兑换" />
+      <strong>生存大冒险 · 今日免费一键自动最高分答题</strong><br/>
+      <img src="docs/images/survival-auto-dark.png" alt="生存大冒险一键自动答题" />
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>九转炼丹 · 器物棋盘与练习</strong><br/>
-      <img src="docs/images/alchemy-dark.png" alt="九转炼丹" />
+      <strong>快捷交互 · Ctrl+K 命令面板与实时悬赏/日常</strong><br/>
+      <img src="docs/images/command-palette-dark.png" alt="Ctrl+K 快速跳转命令面板" />
     </td>
     <td width="50%">
-      <strong>宠物坐骑 · 多维资质筛选</strong><br/>
-      <img src="docs/images/companions-dark.png" alt="宠物坐骑" />
+      <strong>物资管理 · 装备整理、属性对比与分段容量预览</strong><br/>
+      <img src="docs/images/hero-inventory-dark.png" alt="物资管理与装备整理" />
     </td>
   </tr>
 </table>
@@ -55,13 +55,13 @@
 
 | 模块 | 主要能力 |
 | --- | --- |
-| **执行方案与一键日常** | 支持生存大冒险一键最优答题，可续答今日免费局；可导入 9 项非战斗日常或 35 项完整活动模板，支持自定义编排顺序、方案导入/导出、按当前筛选一键全选/取消全选；自动核对部分限时活动及周末双倍官方档期（按北京时间计算）。 |
-| **副本刷取与悬赏** | 支持 3 个独立快捷副本位置、主线 66 关与罗汉堂 27 关入口检索、普通与神域悬赏按地点/奖励/编号查询、逐轮掉落统计与点券预算上限保护。 |
-| **背包整理与属性对比** | 道具、装备、羽毛完整回读；支持名称/编号/品质/部位筛选、分段式容量条实时预览腾出格数、多属性横向对比表、前后背包净增减对账。 |
-| **打造合成与商城预算** | 内置 310 件装备与 20 种法宝（224 套公式）配方，自动核对背包材料与灵魂缺口；支持法宝五行组合与成长率目标判定；商城 96 档商品支持份数预算与周限购核对。 |
+| **当期活动与懒人日常** | 独立「当期活动」专区集中收纳当期开放活动并自动隐藏过期项，支持实时进度/余次读取与一键加入方案；内置「生存大冒险」今日免费一键最优答题（严禁自动扣点券重开）与 9 项非战斗轻日常模板。 |
+| **副本刷取与掉落预览** | 完整覆盖主线 66 关（同步最新「魔音幽谷」并自动续打 Boss 房）、噩梦 35 关、弥天神域、螺旋地狱、罗汉堂及各类常驻副本；选中任意副本即可查看官方主要掉落物与 Boss，并全界面展示实时剩余次数与前置解锁状态。 |
+| **防封与安全校验** | 按官方配置核对 488 关前置通关、等级与背包空位门槛，拦截新存档越权进本与旧方案残留的过期活动发包；结合官方参考耗时提供速度风控提醒与一键设为安全耗时；严格限制单会话串行执行与点券预算上限。 |
+| **悬赏与时光之舟** | 支持普通悬赏自动刷新倒计时与双倍奖励识别、神域悬赏查询、时光之舟（周五～周日 4 次）实时次数状态机与逐项重置状态显示。 |
+| **背包整理与打造预算** | 道具、装备、羽毛完整回读；支持名称/编号/品质/部位筛选、分段容量条预览腾出格数、多属性对比表；内置 310 件装备与 20 种法宝配方预算及商城限购核对。 |
 | **宠物坐骑工具** | 支持生命/攻击/防御资质及宠物潜力/根骨/灵力多维筛选、出战管理、捕捉条件按档案保存与同存档背包变化核对。 |
-| **九转炼丹助手** | 提供离线棋盘推演沙盘、30 格计时练习局、自动落子建议与步步落子记录，支持设定目标分数自动结算。 |
-| **多档案与安全更新** | 本地多档案配置相互隔离，支持自动备份恢复、隐私信息一键隐藏、独立运行输出窗以及基于 GitHub Releases SHA-256 校验的一键安全更新。 |
+| **无感多源更新与多档案** | 本地多档案配置隔离、自动备份恢复与隐私一键隐藏；基于 GitHub 官方 64 位 SHA-256 校验，下载时后台自动在官方直连与国内加速节点间静默竞速并容灾回退。 |
 
 ---
 
@@ -147,7 +147,7 @@
 
 ## 开发者构建与离线测试
 
-欢迎开发者审查源码、提交 Issue 或共同完善。本项目采用 **C# / WPF（.NET 10）** 桌面外壳 + **Python 3.12/3.13** 后端 worker 架构，包含 **1,183 项**离线自动化校验（Core 391 + Backend 321 + 宠物 12 + WPF 界面 459）。
+欢迎开发者审查源码、提交 Issue 或共同完善。本项目采用 **C# / WPF（.NET 10）** 桌面外壳 + **Python 3.12/3.13** 后端 worker 架构，包含 **2,158 项**离线自动化校验（Core 429 + Backend 395 + 宠物 12 + WPF 浅/深双套界面 1,322）。
 
 ### 本地构建环境
 - Windows 10/11 + [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（`global.json` 指定 `10.0.101`）
@@ -156,7 +156,7 @@
 ### 常用构建与验证命令（PowerShell）
 
 ```powershell
-# 1. 运行 Python 后端单元测试（321 项）
+# 1. 运行 Python 后端单元测试（395 项）
 Push-Location backend
 py -3.13 -B -m unittest discover -s tests
 Pop-Location
@@ -164,7 +164,7 @@ Pop-Location
 # 2. 构建 Release 桌面端
 dotnet build src/DreamAssistant.Desktop/DreamAssistant.Desktop.csproj -c Release
 
-# 3. 运行 .NET 核心逻辑离线校验（391 项）
+# 3. 运行 .NET 核心逻辑离线校验（429 项）
 $env:DREAM_ASSISTANT_TEST_PYTHON = (py -3.13 -c "import sys; print(sys.executable)").Trim()
 dotnet run --project checks/DreamAssistant.Checks.csproj -c Release -- ./check-data/core-verify
 ```
@@ -173,11 +173,11 @@ dotnet run --project checks/DreamAssistant.Checks.csproj -c Release -- ./check-d
 
 ```text
 ├── src/
-│   ├── DreamAssistant.Core/      # 核心模型、方案校验、配方/商城/炼丹/更新引擎
+│   ├── DreamAssistant.Core/      # 核心模型、方案校验、掉落/解锁目录、配方/商城/更新引擎
 │   └── DreamAssistant.Desktop/   # WPF 桌面端界面、玄墨/宣纸双主题与各工作台
-├── backend/                      # 协议编解码、游戏会话、物资投影与单元测试
-├── checks/                       # Core 层 391 项离线回归测试套件
-├── tools/                        # 离线目录核对与运行时打包辅助脚本
+├── backend/                      # 协议编解码、游戏会话、防封校验、物资投影与单元测试
+├── checks/                       # Core 层 429 项离线回归测试套件
+├── tools/                        # 官方配置同步、目录核对与运行时打包辅助脚本
 └── docs/                         # README 截图与版本发布说明
 ```
 
