@@ -230,8 +230,8 @@ class SameConnectorReadbackTests(unittest.TestCase):
         actions=InventoryActions()
         row={"id":1000100,"entityId":"a;小马","status":0,"lock":0}
         record={"_id":"mock","horseList":{"horses":[row],"itemCount":3}}
-        def get(user={}):
-            bag=actions.snapshot(1,record,user)["mounts"]
+        def get(user=None):
+            bag=actions.snapshot(1,record,{"isPassword":0} if user is None else user)["mounts"]
             return next(iter(bag.get("actions",{}).values()),{})
         self.assertNotIn("release",get({"isPassword":2}))
         for field,value in (("lock",1),("status",2),("equipments",{"items":[1]}),("petCrystal",[1])):

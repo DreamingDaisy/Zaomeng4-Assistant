@@ -45,19 +45,63 @@ public sealed record ShopOffer(uint Id, uint ItemId, string Name, string Shop, i
             ? (int)Math.Max(0, (long)limit - purchases.GetValueOrDefault(ItemId))
             : null;
 
+    // Weekly records are indexed by item. Ordinary caps use the exact offer,
+    // including when two different prices lead to the same item.
+    public int? RemainingForOffer(GameInventoryReadback? inventory) =>
+        PurchaseLimit is int limit && inventory?.ShopPurchases is { } purchases
+            ? (int)Math.Max(0, (long)limit - purchases.GetValueOrDefault(Id))
+            : null;
+
+    public string? StageBlocker(GameInventoryReadback bag)
+    {
+        if (VisibleAfter.Count == 0 && HiddenAfter.Count == 0) return null;
+        // V59.6 uses only these two conditions across the supported 96 rows.
+        uint id = VisibleAfter switch { ["玄武门"] => 1, ["孤魂岭-BOSS"] => 1025, _ => 0 };
+        if (id==0 || HiddenAfter.Count!=0) return "当前通关条件未核实，仅可预览。";
+        var name = id == 1 ? "玄武门" : "孤魂岭 Boss 房";
+        if (bag.ShopStageAccess == null || !bag.ShopStageAccess.TryGetValue(id,out var passed))
+            return $"{name}通关记录未读取，请刷新背包。";
+        return passed ? null : $"需要通关{name}后才能兑换。";
+    }
+
+    public bool ConfirmedLimits(GameInventoryReadback before, GameInventoryReadback after)
+    {
+        // Compare raw counters. Displayed remaining counts clamp at zero and
+        // cannot distinguish a single purchase from an unexpected extra debit.
+        static bool Advanced(int? limit, uint key, IReadOnlyDictionary<uint,uint>? prior,
+                             IReadOnlyDictionary<uint,uint>? current)
+        {
+            if (limit == null) return true;
+            if (prior == null || current == null || !current.TryGetValue(key, out uint next)) return false;
+            uint used = prior.GetValueOrDefault(key);
+            return used < limit.Value && next == used + 1;
+        }
+        return before.Save == after.Save &&
+            Advanced(PurchaseLimit, Id, before.ShopPurchases, after.ShopPurchases) &&
+            Advanced(WeeklyLimit, ItemId, before.WeeklyShopPurchases, after.WeeklyShopPurchases);
+    }
+
     public string? ExchangeBlocker(GameInventoryReadback? bag, int bundles, DateTimeOffset now)
     {
         if (bundles is < 1 or > ShopPreviewCatalog.MaxBudgetBundles) return "份数无效。";
         if (WindowAt(now) is ShopWindowStatus.Closed or ShopWindowStatus.Scheduled or ShopWindowStatus.Expired)
             return "商品不在配置的可兑换时段。";
         if (bag?.Items == null) return "请进入存档并刷新背包。";
-        if (bag.SaleProtected) return "当前存档受保护，请在游戏内处理。";
-        if (PurchaseLimit is int limit && bundles > limit) return "超过商品限购上限。";
+        if (bag.ProtectionHint is { } protection) return protection;
+        if (bag.UnverifiedShopIds?.Contains(Id)==true)
+            return "本次官方配置缺失或与本地商品不一致，仅可预览。请重新登录核对。";
+        if (PurchaseLimit is int limit)
+        {
+            if (bundles > limit) return "超过商品限购上限。";
+            if (RemainingForOffer(bag) is not int left) return "本档已购记录未读取，请刷新背包。";
+            if (bundles > left) return $"本档剩余 {left:N0} 份，无法按此数量兑换。";
+        }
         if (WeeklyLimit != null)
         {
             if (RemainingThisWeek(bag) is not int remaining) return "本周已购记录未读取。";
             if (bundles > remaining) return "超过本周剩余份数。";
         }
+        if (StageBlocker(bag) is { } condition) return condition;
         var shop = ShopPreviewCatalog.Categories.Single(s => s.Id == Shop);
         if (shop.Balance(bag) is not long balance) return "货币余额未读取。";
         if (balance < (decimal)Price * bundles) return $"{shop.Currency}余额不足。";
@@ -90,6 +134,19 @@ public static class ShopPreviewCatalog
     public static DateOnly SourceDate => Embedded.Value.SourceDate;
     public static string SourceHash => Embedded.Value.ShopSha256;
     public static IReadOnlyList<ShopOffer> Offers => Embedded.Value.Offers;
+
+    public static IReadOnlyList<ShopOffer> ActiveOffers(DateTimeOffset now) =>
+        Offers.Where(o => o.WindowAt(now) is ShopWindowStatus.WithinWindow or ShopWindowStatus.Unspecified)
+            .ToList().AsReadOnly();
+
+    public static IReadOnlyList<ShopOffer> ActiveOffers(string shopId, DateTimeOffset now) =>
+        ActiveOffers(now).Where(o => o.Shop == shopId).ToList().AsReadOnly();
+
+    public static IReadOnlyList<ShopCategory> ActiveCategories(DateTimeOffset now)
+    {
+        var active = ActiveOffers(now).Select(o => o.Shop).ToHashSet();
+        return Categories.Where(c => active.Contains(c.Id)).ToList().AsReadOnly();
+    }
 
     private static CatalogData Load()
     {

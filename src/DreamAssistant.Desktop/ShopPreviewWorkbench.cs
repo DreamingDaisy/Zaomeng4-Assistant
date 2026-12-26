@@ -13,7 +13,6 @@ public partial class MainWindow
     private string shopCategoryId = "souls";
     private string shopSearch = "";
     private uint? selectedShopOffer;
-    private bool shopHideClosedConfig;
     private uint shopItemFilter;
     private int shopAvailability;
     private sealed record ShopProduct(uint Id,string Label)
@@ -36,7 +35,7 @@ public partial class MainWindow
         var totals=AppDialog.Label("");
         var balance=shop.Balance(inventory);
         var limits=AppDialog.Label((balance is long amount ? $"余额 {amount:N0} {shop.Currency}" : "余额未读取")+
-            (offer.PurchaseLimit is int cap ? $" · 限购 {cap:N0} 份" : "")+
+            (offer.PurchaseLimit is int cap ? $" · 限购 {cap:N0} 份 · 本档剩余 {offer.RemainingForOffer(inventory)?.ToString("N0")??"未读取"} 份" : "")+
             (offer.WeeklyLimit!=null ? $" · 本周剩余 {offer.RemainingThisWeek(inventory)?.ToString("N0")??"未读取"} 份" : ""));
         var note=AppDialog.Label("");
         dialog.Body.Children.Add(totals);
@@ -81,7 +80,7 @@ public partial class MainWindow
         var dialog = new AppDialog(this, $"确认兑换 · {shop.Name}");
         dialog.Body.Children.Add(AppDialog.Label($"{offer.Name} · 商品 #{offer.Id} · 物品 #{offer.ItemId}\n" +
             $"{count:N0} 份，共 {budget.Items:N0} 件。每份 {offer.Price:N0} {shop.Currency}，预计扣除 {budget.Cost:N0} {shop.Currency}。\n" +
-            "依据本地价目表逐份兑换，服务端实际扣款可能不同。每份完成后核对余额与到账，异常时停止。已兑换的份数无法撤销。"));
+            $"本地配置 {ShopPreviewCatalog.SourceDate:yyyy-MM-dd}。服务端实际扣款可能不同，每份完成后核对余额与到账，异常时停止。已兑换的份数无法撤销。"));
         dialog.AddAction("取消", DialogChoice.Cancel, isDefault: true);
         dialog.AddAction("确认兑换", DialogChoice.Primary, primary: true);
         dialog.ShowDialog();
@@ -108,10 +107,10 @@ public partial class MainWindow
                 if (accountUiClosed || AccountState.ResourceContext != context) return;
                 inventoryReadback = reply.Inventory;
                 if (reply.Status != "completed" || reply.Inventory is not { } next || next.Save != context.Save ||
-                    shop.Balance(next) != shop.Balance(view) - offer.Price)
+                    shop.Balance(next) != shop.Balance(view) - offer.Price || !offer.ConfirmedLimits(view, next))
                 {
                     reason = reply.Status switch {
-                        "stale" => "背包、余额或限购已变化，请刷新",
+                        "stale" => reply.Inventory?.ProtectionHint ?? "背包、余额或限购已变化，请刷新",
                         "rejected" => "游戏拒绝兑换，请核对实际在售条件",
                         "not-sent" => "未提交，请重新进档",
                         _ => "本份结果未确认，请刷新核对，避免重复兑换"
@@ -158,9 +157,12 @@ public partial class MainWindow
 
     private UIElement BuildShopPreviewBrowser(GameInventoryReadback? inventory, DateTimeOffset now)
     {
+        var activeCategories = ShopPreviewCatalog.ActiveCategories(now);
+        if (activeCategories.All(c => c.Id != shopCategoryId))
+            shopCategoryId = activeCategories.FirstOrDefault()?.Id ?? "souls";
         var category = new ComboBox
         {
-            ItemsSource = ShopPreviewCatalog.Categories,
+            ItemsSource = activeCategories,
             DisplayMemberPath = nameof(ShopCategory.Name),
             SelectedValuePath = nameof(ShopCategory.Id),
             SelectedValue = shopCategoryId
@@ -169,13 +171,6 @@ public partial class MainWindow
         var search = new TextBox { Text = shopSearch, Tag = "搜索商品、编号、类型或说明", MaxLength = 96 };
         UiProps.SetIconData(search, UiProps.Search);
         AutomationProperties.SetName(search, "搜索商品");
-        var hideClosed = new CheckBox
-        {
-            Content = "隐藏未上架、过期和关闭项",
-            ToolTip = "按商品资料中的上架时间筛选。",
-            IsChecked = shopHideClosedConfig,
-            Margin = new Thickness(0, 8, 0, 0)
-        };
         var product=new ComboBox {IsTextSearchEnabled=true,MaxDropDownHeight=360,Margin=new(0,0,0,8)};
         AutomationProperties.SetName(product,"兑换物品");
         var statusFilter=new ComboBox {ItemsSource=new[]{"全部兑换条件","本次可提交 1 份","有每周限购","本周已购满","同物品多档商品"},
@@ -186,7 +181,7 @@ public partial class MainWindow
         {
             if (category.SelectedItem is not ShopCategory shop) return;
             updatingProducts=true;
-            var choices=ShopPreviewCatalog.Offers.Where(o=>o.Shop==shop.Id).GroupBy(o=>o.ItemId)
+            var choices=ShopPreviewCatalog.ActiveOffers(shop.Id,now).GroupBy(o=>o.ItemId)
                 .Select(g=>new ShopProduct(g.Key,$"{g.First().Name} · {g.Key}"+(g.Count()>1 ? $" · {g.Count()} 档" : "")))
                 .Prepend(new(0,"全部物品")).ToArray();
             product.ItemsSource=choices;
@@ -214,7 +209,6 @@ public partial class MainWindow
         filters.Children.Add(product);
         filters.Children.Add(statusFilter);
         filters.Children.Add(search);
-        filters.Children.Add(hideClosed);
         filters.Children.Add(badge);
         DockPanel.SetDock(filters, Dock.Top);
         browse.Children.Add(filters);
@@ -231,7 +225,7 @@ public partial class MainWindow
         browseIcons.Padding=new(8,4,8,4);
         pictureBar.Children.Add(showIcons);
         pictureBar.Children.Add(browseIcons);
-        var updated=MonoText($"商品资料更新于 {ShopPreviewCatalog.SourceDate:yyyy-MM-dd} · 右键查看商品说明");
+        var updated=MonoText($"本地配置 {ShopPreviewCatalog.SourceDate:yyyy-MM-dd} · 仅列配置期内商品 · 右键查看说明");
         updated.VerticalAlignment=VerticalAlignment.Center;
         pictureBar.Children.Add(updated);
         toolbar.Children.Add(pictureBar);
@@ -295,7 +289,6 @@ public partial class MainWindow
             if(list.SelectedItem is not ShopOffer offer)return;
             statusFilter.SelectedIndex=0;
             search.Text="";
-            hideClosed.IsChecked=false;
             product.SelectedItem=product.Items.Cast<ShopProduct>().Single(p=>p.Id==offer.ItemId);
             list.SelectedItem=offer;
             list.ScrollIntoView(offer);
@@ -343,7 +336,7 @@ public partial class MainWindow
             var description=Text($"{offer.Category} · {offer.Description}",13,false,"MutedBrush");
             description.Margin=new(0,0,0,10);
             details.Children.Add(description);
-            var alternatives=ShopPreviewCatalog.Offers.Where(o=>o.Shop==shop.Id && o.ItemId==offer.ItemId).ToArray();
+            var alternatives=ShopPreviewCatalog.ActiveOffers(shop.Id,now).Where(o=>o.ItemId==offer.ItemId).ToArray();
             if (alternatives.Length>1)
             {
                 var comparison=Text($"此物品共 {alternatives.Length} 档 · 当前每件约 {(decimal)offer.Price/offer.Quantity:N2} {shop.Currency}。各档分别计算，兑换前请核对商品编号。",12,false,"MutedBrush");
@@ -355,7 +348,11 @@ public partial class MainWindow
 
             var sections = new List<Border>();
             var labels = new List<string>();
-            if (offer.PurchaseLimit is int purchase) labels.Add($"限购 {purchase:N0} 份");
+            if (offer.PurchaseLimit is int purchase)
+            {
+                labels.Add($"限购 {purchase:N0} 份");
+                labels.Add(offer.RemainingForOffer(inventory) is int left ? $"本档剩余 {left:N0} 份" : "本档剩余未读取");
+            }
             if (offer.WeeklyLimit is int weekly)
             {
                 labels.Add($"每周限购 {weekly:N0} 份");
@@ -455,7 +452,9 @@ public partial class MainWindow
                 var budget = offer.Preview(count, balance);
                 var blocker = offer.ExchangeBlocker(inventory, count, now);
                 exchange.IsEnabled = blocker == null && CanActInventory && ReferenceEquals(CurrentInventoryView, inventory);
-                availability.Text = blocker ?? "逐份核对扣款和到账，实际在售条件以游戏为准。";
+                availability.Text = blocker ?? (exchange.IsEnabled
+                    ? "本次条件已核对，可提交。每份按实际扣款和到账确认。"
+                    : "仅可预览，请先刷新当前存档的背包和兑换条件。");
                 summary.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
                 summary.Text = $"预算 {budget.Items:N0} 件 · 合计 {budget.Cost:N0} {shop.Currency}";
                 if (budget.Shortfall is decimal shortage)
@@ -465,7 +464,12 @@ public partial class MainWindow
                         $" · 按余额最多负担 {budget.AffordableBundles:N0} 份";
                     funds.Visibility = Visibility.Visible;
                 }
-                if (weeklyRemaining is int remaining && count > remaining &&
+                if (offer.RemainingForOffer(inventory) is int left && count > left)
+                {
+                    limit.Text = $"预算份数超过本档剩余 {left:N0} 份。";
+                    warning.Visibility = Visibility.Visible;
+                }
+                else if (weeklyRemaining is int remaining && count > remaining &&
                     (budget.ConfiguredLimit is not int configured || remaining < configured))
                 {
                     limit.Text = $"预算份数超过本周剩余 {remaining:N0} 份。";
@@ -506,10 +510,10 @@ public partial class MainWindow
             if (category.SelectedItem is not ShopCategory shop) return;
             shopCategoryId = shop.Id;
             shopSearch = search.Text;
-            shopHideClosedConfig = hideClosed.IsChecked == true;
             shopItemFilter=(product.SelectedItem as ShopProduct)?.Id??0;
             shopAvailability=statusFilter.SelectedIndex;
-            var offers=ShopPreviewCatalog.Offers.Where(o=>o.Shop==shop.Id).ToLookup(o=>o.ItemId);
+            var activeOffers = ShopPreviewCatalog.ActiveOffers(shop.Id, now);
+            var offers=activeOffers.ToLookup(o=>o.ItemId);
             bool Include(ShopOffer offer)=>shopAvailability switch {
                 1=>inventory!=null && !inventoryRefreshNeeded && offer.ExchangeBlocker(inventory,1,now)==null,
                 2=>offer.WeeklyLimit!=null,
@@ -517,9 +521,8 @@ public partial class MainWindow
                 4=>offers[offer.ItemId].Count()>1,
                 _=>true
             };
-            var matches = ShopPreviewCatalog.Offers.Where(offer => offer.Shop == shop.Id &&
-                (shopItemFilter==0 || offer.ItemId==shopItemFilter) && Include(offer) && offer.Matches(shopSearch.Trim()) &&
-                (!shopHideClosedConfig || offer.WindowAt(now) is ShopWindowStatus.WithinWindow or ShopWindowStatus.Unspecified)).ToArray();
+            var matches = activeOffers.Where(offer =>
+                (shopItemFilter==0 || offer.ItemId==shopItemFilter) && Include(offer) && offer.Matches(shopSearch.Trim())).ToArray();
             if (shopAvailability==4 || shopItemFilter!=0)
                 matches=matches.OrderBy(o=>o.ItemId).ThenBy(o=>(decimal)o.Price/o.Quantity).ThenBy(o=>o.Id).ToArray();
             var selected = matches.FirstOrDefault(offer => offer.Id == selectedShopOffer) ?? matches.FirstOrDefault();
@@ -541,8 +544,6 @@ public partial class MainWindow
         product.SelectionChanged+=(_,_)=>{if(!updatingProducts) Populate();};
         statusFilter.SelectionChanged+=(_,_)=>Populate();
         search.TextChanged += (_, _) => Populate();
-        hideClosed.Checked += (_, _) => Populate();
-        hideClosed.Unchecked += (_, _) => Populate();
         Populate();
         return panel;
     }

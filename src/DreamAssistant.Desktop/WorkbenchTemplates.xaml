@@ -66,8 +66,8 @@
         <TextBlock Grid.Column="1" Style="{StaticResource RowName}" Text="{Binding Item.Name}" ToolTip="{Binding Label}"/>
         <TextBlock Grid.Column="2" Style="{StaticResource RowMeta}" Margin="6,0,0,0" FontFamily="{DynamicResource MonoFont}" Text="{Binding LevelLabel}"/>
       </Grid>
-      <Border Grid.Column="2" Style="{StaticResource TagPill}" Background="{Binding RarityBgBrush}">
-        <TextBlock FontSize="12" Foreground="{Binding RarityFgBrush}" Text="{Binding Quality}"/>
+      <Border Grid.Column="2" Style="{StaticResource TagPill}" Background="{Binding RarityBgBrush}" ToolTip="{Binding Quality}">
+        <TextBlock FontSize="12" Foreground="{Binding RarityFgBrush}" Text="{Binding QualityBadge}"/>
       </Border>
       <TextBlock Grid.Column="3" x:Name="Part" Style="{StaticResource RowMeta}" Text="{Binding PartLabel}"/>
       <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Right">

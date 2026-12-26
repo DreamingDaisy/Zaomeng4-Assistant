@@ -16,6 +16,12 @@ public partial class MainWindow
     private sealed record PastReleaseNotice(string Version, string Date, string Title, string Body);
 
     private const string LocalNews = """
+        🎲 重新导入日常方案，就能勾选投骰子和守卫须弥山啦！
+        🎁 打开「当期活动」，查云霄签到奖励、凶兽地图和限时礼包。
+        ✨ 修复了签到、背包整理和日常任务中的一些 Bug。
+        """;
+
+    private const string ChristmasNews = """
         祝各位造梦玩家圣诞快乐！🎄 愿大家省下刷日常的时间，玩得开心、欧气满满。
 
         本次 v0.77.0 更新：
@@ -45,6 +51,11 @@ public partial class MainWindow
 
     private static readonly PastReleaseNotice[] PreviousNotices =
     [
+        new(
+            "0.77.0",
+            "2026-12-25",
+            "当期活动与魔音幽谷",
+            ChristmasNews),
         new(
             "0.76.4",
             "2026-12-22",
@@ -78,7 +89,7 @@ public partial class MainWindow
         var block = AppDialog.Label("");
         AutomationProperties.SetName(block, text);
         int start = 0;
-        foreach (Match match in Regex.Matches(text, @"(🎄|✨|🎁|🎉|🔥)\uFE0F?"))
+        foreach (Match match in Regex.Matches(text, @"(🎄|✨|🎁|🎉|🔥|🎲)\uFE0F?"))
         {
             if (start < match.Index) block.Inlines.Add(new Run(text[start..match.Index]));
             var icon = AnnouncementIcon(match.Groups[1].Value);
@@ -110,6 +121,13 @@ public partial class MainWindow
         const string gold = "#FFB514", red = "#F04346";
         switch (symbol)
         {
+            case "🎲":
+                Shape("#C12D41", "M6 3 H18 Q22 3 22 7 V19 Q22 23 18 23 H6 Q2 23 2 19 V7 Q2 3 6 3 Z");
+                Shape("#F45657", "M6 1 H18 Q22 1 22 5 V17 Q22 21 18 21 H6 Q2 21 2 17 V5 Q2 1 6 1 Z");
+                Shape("#FF8680", "M4 6 Q4 3 7 3 H17 Q19 3 20 5 H7 Q5 5 4 6 Z");
+                foreach (var (x,y) in new[] {(7,6),(17,6),(12,11),(7,16),(17,16)})
+                    Dot(Brushes.White,x,y);
+                break;
             case "🎄":
                 Shape("#AA5A2B", "M10 17 H14 V24 H10 Z");
                 Shape("#08734C", "M12 6 L23 20 Q12 23 1 20 Z");
@@ -209,7 +227,7 @@ public partial class MainWindow
         var timeline = new StackPanel();
         var timelineScroll = Scroll(timeline);
         var announcement = BuildRichAnnouncementText(text);
-        announcement.LineHeight = 22;
+        announcement.LineHeight = 27;
         var currentCard = Callout(announcement, "HeroSurfaceBrush", "TintBorderBrush");
         currentCard.CornerRadius = new(10);
         currentCard.Padding = new(16, 14, 16, 14);
@@ -218,17 +236,6 @@ public partial class MainWindow
         var pastEntries = PreviousNotices.Where(p => !string.Equals(p.Version, noticeVersion, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (pastEntries.Length > 0)
         {
-            var dividerRow = Columns(GridLength.Auto, new GridLength(1, GridUnitType.Star));
-            dividerRow.Margin = new(0, 18, 0, 10);
-            var historyLabel = Text("近期历史版本", 12, true, "MutedBrush");
-            historyLabel.Margin = new(0, 0, 10, 0);
-            historyLabel.VerticalAlignment = VerticalAlignment.Center;
-            Add(dividerRow, historyLabel, 0);
-            var rule = new Border { Height = 1, VerticalAlignment = VerticalAlignment.Center };
-            rule.SetResourceReference(Border.BackgroundProperty, "LineBrush");
-            Add(dividerRow, rule, 1);
-            timeline.Children.Add(dividerRow);
-
             Border PastCard(PastReleaseNotice past)
             {
                 var pastStack = new StackPanel();
@@ -262,30 +269,22 @@ public partial class MainWindow
                 return pastCard;
             }
 
-            foreach (var past in pastEntries.Take(2)) timeline.Children.Add(PastCard(past));
-            var tip = HelpText("默认展示最近 3 个版本；点击下方可展开更早历史，随时可在「设置 → 软件更新 → 版本公告」重看。");
-            tip.Margin = new(0, 2, 0, 8);
-            timeline.Children.Add(tip);
-            var older = pastEntries.Skip(2).ToArray();
-            if (older.Length > 0)
+            var history = new StackPanel();
+            foreach (var past in pastEntries) history.Children.Add(PastCard(past));
+            var expander = new Expander
             {
-                var history = new StackPanel();
-                foreach (var past in older) history.Children.Add(PastCard(past));
-                var expander = new Expander
-                {
-                    Header = $"查看更早历史版本（{older.Length} 个）", IsExpanded = false,
-                    Content = history, Padding = new(0, 8, 0, 0), FontSize = 12
-                };
-                expander.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
-                expander.Expanded += (_, _) => expander.Dispatcher.InvokeAsync(() =>
-                {
-                    if (expander.IsExpanded)
-                        timelineScroll.ScrollToVerticalOffset(expander.TranslatePoint(new Point(), timeline).Y);
-                }, System.Windows.Threading.DispatcherPriority.Loaded);
-                var frame = new Border { Child = expander, BorderThickness = new(0, 1, 0, 0), Padding = new(0, 5, 0, 0) };
-                frame.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-                timeline.Children.Add(frame);
-            }
+                Header = $"查看历史公告（{pastEntries.Length} 个版本）",
+                IsExpanded = false, Content = history, Padding = new(0, 8, 0, 0),
+                Margin = new(0, 12, 0, 0), FontSize = 12.5
+            };
+            expander.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
+            expander.Expanded += (_, _) => expander.Dispatcher.InvokeAsync(() =>
+            {
+                if (expander.IsExpanded)
+                    timelineScroll.ScrollToVerticalOffset(expander.TranslatePoint(new Point(), timeline).Y);
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+            expander.Collapsed += (_, _) => timelineScroll.ScrollToTop();
+            timeline.Children.Add(expander);
         }
 
         timelineScroll.MaxHeight = Math.Max(240, Math.Min(790, SystemParameters.WorkArea.Height - 320));

@@ -47,12 +47,77 @@ public sealed record GameInventoryBag(int? Capacity, int Used, IReadOnlyList<Gam
     public int? Remaining => Capacity - Used;
 }
 
+public sealed record FeatherDisassembly(string ActionKey, IReadOnlyList<uint> Qualities,
+    IReadOnlyList<GameInventoryItem> Rows)
+{
+    public bool Matches(GameInventoryReadback before) =>
+        EquipmentOrganization.PreviewFeatherDisassembly(before, Qualities) is { } preview &&
+        ActionKey==preview.ActionKey && Rows.Count==preview.Rows.Count &&
+        Rows.Zip(preview.Rows).All(pair=>ReferenceEquals(pair.First,pair.Second));
+
+    public bool Confirmed(GameInventoryReadback before,GameInventoryActionResult result)
+    {
+        if (!Matches(before) || result.Status!="completed" ||
+            result.Inventory is not {Feathers: { } bag} after || after.Save!=before.Save ||
+            after.FeatherBlocked || after.ObservedAt<=before.ObservedAt || bag.Rows.Count!=bag.Used ||
+            bag.Capacity!=before.Feathers!.Capacity) return false;
+        var expected=before.Feathers.Rows.Where(r=>!Qualities.Contains(r.QualityCode!.Value)).ToArray();
+        // New action keys are expected after a reread. Compare the retained items themselves.
+        return bag.Used==expected.Length && expected.Zip(bag.Rows).All(p=>
+            p.First.ItemId==p.Second.ItemId && p.First.Quantity==p.Second.Quantity &&
+            p.First.QualityCode==p.Second.QualityCode && p.First.Locked==p.Second.Locked &&
+            p.First.Attributes.Count==p.Second.Attributes.Count &&
+            p.First.Attributes.All(k=>p.Second.Attributes.TryGetValue(k.Key,out var v) && v==k.Value));
+    }
+}
+
 public sealed record GameInventoryReadback(GameSaveKey Save, DateTimeOffset ObservedAt,
     GameInventoryBag? Items, GameInventoryBag? Equipment, bool SaleProtected = false, long? Souls = null,
     GameCompanionBag? Pets = null, GameCompanionBag? Mounts = null, GameInventoryBag? Feathers = null,
     IReadOnlyDictionary<uint, uint>? WeeklyShopPurchases = null,
     IReadOnlyDictionary<uint, string>? ShopKeys = null,
-    IReadOnlyDictionary<string, CraftTicket>? CraftKeys = null, WestReward? WestReward = null,string? AlchemyEntry=null);
+    IReadOnlyDictionary<string, CraftTicket>? CraftKeys = null, WestReward? WestReward = null,string? AlchemyEntry=null,
+    IReadOnlyDictionary<string, string>? FeatherKeys = null, IReadOnlySet<uint>? UnverifiedShopIds = null,
+    bool PasswordRequired = false, string? FeatherProtection = null, string? DisposalProtection = null,
+    IReadOnlyDictionary<uint, uint>? ShopPurchases = null, IReadOnlyDictionary<uint, bool>? ShopStageAccess = null)
+{
+    // Current workers bind all inventory actions to the same verified account.
+    // Older workers can report narrower exceptions for disposal or feathers.
+    // Those legacy fields must never grant purchases or crafting.
+    private bool Blocked(string? decision) => PasswordRequired || (decision switch
+    {
+        null => SaleProtected,
+        "clear" or "default" => false,
+        _ => true
+    });
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool DisposalBlocked => Blocked(DisposalProtection);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool FeatherBlocked => Blocked(DisposalProtection ?? FeatherProtection);
+
+    private string? ActionHint(string? decision, string action) =>
+        !Blocked(decision) ? null :
+        PasswordRequired || decision == "protected"
+        ? "游戏要求二级密码验证，请在官方游戏内核对。"
+        : decision == null && ProtectionHint != null ? ProtectionHint
+        : $"当前账号或存档状态异常，已暂停{action}。请保留提示和时间，勿重复提交。";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FeatherProtectionHint => ActionHint(DisposalProtection ?? FeatherProtection, "分解");
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SaleHint => ActionHint(DisposalProtection, "出售");
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ReleaseHint => ActionHint(DisposalProtection, "放生");
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ProtectionHint => PasswordRequired
+        ? "游戏返回了二级密码保护状态，请在官方游戏内核对。"
+        : SaleProtected ? "暂未核实账号与存档的保护状态，已暂停操作。请重新核对存档。" : null;
+}
 
 public sealed record WestReward(int Price, long? Remaining, long? Used, long? Points, int? Level,
     bool? Passed, int? Empty, bool Protected, bool Valid, string? Key = null)
@@ -173,12 +238,34 @@ public sealed partial class OfficialGameAccountAdapter
 
     private GameInventoryReadback ParseInventory(GameSaveKey save, JsonElement inventory, JsonElement session)
     {
-        bool protectedSale = false;
+        bool protectedSale = true;
+        bool passwordRequired = false;
         if (inventory.TryGetProperty("saleProtected", out var flag))
         {
             if (flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw InvalidResponse();
             protectedSale = flag.GetBoolean();
         }
+        if (inventory.TryGetProperty("saleProtection", out var protection))
+        {
+            if (protection.ValueKind != JsonValueKind.String ||
+                protection.GetString() is not ("clear" or "default" or "protected" or "unknown") ||
+                protectedSale != (protection.GetString() is not ("clear" or "default"))) throw InvalidResponse();
+            passwordRequired = protection.GetString() == "protected";
+        }
+        string? ReadDecision(string name)
+        {
+            if (!inventory.TryGetProperty(name, out var field)) return null;
+            if (field.ValueKind != JsonValueKind.String ||
+                field.GetString() is not ("clear" or "default" or "protected" or "unknown") ||
+                protection.ValueKind != JsonValueKind.String || flag.ValueKind == JsonValueKind.Undefined ||
+                (passwordRequired && field.GetString() != "protected") ||
+                (!protectedSale && field.GetString() != "clear")) throw InvalidResponse();
+            return field.GetString();
+        }
+        var featherProtection = ReadDecision("featherProtection");
+        var disposalProtection = ReadDecision("disposalProtection");
+        if (featherProtection != null && disposalProtection != null &&
+            featherProtection != disposalProtection) throw InvalidResponse();
         long? souls = null;
         if (session.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Object &&
             resources.TryGetProperty("rid", out var rid) && rid.ValueKind == JsonValueKind.Number &&
@@ -191,12 +278,43 @@ public sealed partial class OfficialGameAccountAdapter
             ParseInventoryBag(inventory, "equipment"), protectedSale, souls,
             ParseCompanionBag(inventory, "pets"), ParseCompanionBag(inventory, "mounts"),
             inventory.TryGetProperty("feathers", out _) ? ParseInventoryBag(inventory, "feathers") : null,
-            ParseWeeklyShopPurchases(inventory), ParseShopKeys(inventory),
+            ParseShopCounts(inventory, "weeklyShopPurchases"), ParseShopKeys(inventory),
             inventory.TryGetProperty("craftKeys", out var crafts)
                 ? crafts.Deserialize<Dictionary<string, CraftTicket>>(JsonFormat.Options) : null,
             inventory.TryGetProperty("westReward", out var west) ? west.Deserialize<WestReward>(JsonFormat.Options) : null,
             inventory.TryGetProperty("alchemyEntry",out var entry) && entry.ValueKind==JsonValueKind.String &&
-                entry.GetString() is "free" or "used" or "resume" ? entry.GetString() : "unknown");
+                entry.GetString() is "free" or "used" or "resume" ? entry.GetString() : "unknown",
+            ParseFeatherKeys(inventory), ParseUnverifiedShopIds(inventory), passwordRequired, featherProtection, disposalProtection,
+            ParseShopCounts(inventory, "shopPurchases"), ParseShopStageAccess(inventory));
+    }
+
+    private IReadOnlyDictionary<string,string>? ParseFeatherKeys(JsonElement inventory)
+    {
+        if (!inventory.TryGetProperty("featherKeys", out var data)) return null;
+        if (data.ValueKind != JsonValueKind.Object) throw InvalidResponse();
+        var keys = new Dictionary<string,string>();
+        var unique = new HashSet<Guid>();
+        foreach (var row in data.EnumerateObject())
+        {
+            var parts = row.Name.Split(',');
+            if (parts.Length is < 1 or > 4 || parts.Any(q => q is not ("1" or "2" or "3" or "4")) ||
+                !parts.SequenceEqual(parts.Distinct().Order()) || row.Value.ValueKind != JsonValueKind.String ||
+                !Guid.TryParseExact(row.Value.GetString(), "N", out var id) || id == Guid.Empty || !unique.Add(id) ||
+                !keys.TryAdd(row.Name, row.Value.GetString()!)) throw InvalidResponse();
+        }
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<string,string>(keys);
+    }
+
+    private IReadOnlySet<uint>? ParseUnverifiedShopIds(JsonElement inventory)
+    {
+        if (!inventory.TryGetProperty("shopUnverified",out var values)) return null;
+        if (values.ValueKind!=JsonValueKind.Array || values.GetArrayLength()>ShopPreviewCatalog.Offers.Count)
+            throw InvalidResponse();
+        var ids=new HashSet<uint>();
+        foreach (var value in values.EnumerateArray())
+            if (value.ValueKind!=JsonValueKind.Number || !value.TryGetUInt32(out var id) ||
+                !ShopPreviewCatalog.Offers.Any(o=>o.Id==id) || !ids.Add(id)) throw InvalidResponse();
+        return ids;
     }
 
     private static IReadOnlyDictionary<uint, string>? ParseShopKeys(JsonElement inventory)
@@ -216,17 +334,32 @@ public sealed partial class OfficialGameAccountAdapter
         return keys;
     }
 
-    private static IReadOnlyDictionary<uint, uint>? ParseWeeklyShopPurchases(JsonElement inventory)
+    private static IReadOnlyDictionary<uint,bool>? ParseShopStageAccess(JsonElement inventory)
     {
-        if (!inventory.TryGetProperty("weeklyShopPurchases", out var data) || data.ValueKind != JsonValueKind.Object)
+        if (!inventory.TryGetProperty("shopStageAccess",out var data) || data.ValueKind!=JsonValueKind.Object)
+            return null;
+        var stages = new Dictionary<uint,bool>();
+        foreach (var row in data.EnumerateObject())
+        {
+            if (row.Name is not ("1" or "1025") || row.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                !stages.TryAdd(uint.Parse(row.Name, CultureInfo.InvariantCulture),row.Value.GetBoolean()))
+                return null;
+        }
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<uint,bool>(stages);
+    }
+
+    private static IReadOnlyDictionary<uint, uint>? ParseShopCounts(JsonElement inventory, string field)
+    {
+        if (!inventory.TryGetProperty(field, out var data) || data.ValueKind != JsonValueKind.Object)
             return null;
 
         var purchases = new Dictionary<uint, uint>();
         foreach (var row in data.EnumerateObject())
         {
-            if (purchases.Count >= 2048 || !uint.TryParse(row.Name, NumberStyles.None, CultureInfo.InvariantCulture, out uint itemId) ||
-                itemId == 0 || row.Value.ValueKind != JsonValueKind.Number || !row.Value.TryGetUInt32(out uint quantity) ||
-                !purchases.TryAdd(itemId, quantity))
+            if (purchases.Count >= 2048 || !uint.TryParse(row.Name, NumberStyles.None, CultureInfo.InvariantCulture, out uint key) ||
+                key == 0 || row.Name != key.ToString(CultureInfo.InvariantCulture) ||
+                row.Value.ValueKind != JsonValueKind.Number || !row.Value.TryGetUInt32(out uint quantity) ||
+                !purchases.TryAdd(key, quantity))
                 return null;
         }
         return new System.Collections.ObjectModel.ReadOnlyDictionary<uint, uint>(purchases);

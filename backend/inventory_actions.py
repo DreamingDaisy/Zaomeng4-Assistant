@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from collections import Counter
+from itertools import combinations
 from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
@@ -17,21 +18,31 @@ USE_ITEM = "scene.playerHandler.useItem1"
 SELL_EQUIPMENT = "scene.playerHandler.sellItem"
 DIRECT_USE = frozenset(CATALOG["directUse"])
 FEATHER_GROUP = (1, 2, 3)
+# V59.6 Common.featherResolveQuality and SellItemMoreCmd.getQualitys.
+FEATHER_ALLOWED = (1, 2, 3, 4)
+FEATHER_SELECTIONS = tuple(group for size in range(1, 5) for group in combinations(FEATHER_ALLOWED, size))
 DISASSEMBLE_FEATHERS = "scene.equipSecondHandler.oneKeyDisassembledFeather"
 
 
 @dataclass(frozen=True)
 class FeatherGroup:
     original: dict
+    qualities: tuple = FEATHER_GROUP
+
+    def __post_init__(self):
+        if self.qualities not in FEATHER_SELECTIONS or any(type(q) is not int for q in self.qualities):
+            raise ValueError("invalid feather qualities")
 
     def request(self):
-        return DISASSEMBLE_FEATHERS, {"qualitys": list(FEATHER_GROUP)}
+        return DISASSEMBLE_FEATHERS, {"qualitys": list(self.qualities)}
 
 
-def feather_candidates(bag):
-    if bag is None or any(not r["qualityCode"] for r in bag["rows"]):
+def feather_candidates(bag, qualities=FEATHER_GROUP):
+    if (qualities not in FEATHER_SELECTIONS or any(type(q) is not int for q in qualities)
+            or bag is None or bag.get("capacity") is None or bag.get("used")!=len(bag["rows"])
+            or any(r["qualityCode"] not in (1,2,3,4,6,7) for r in bag["rows"])):
         return None
-    rows = [r for r in bag["rows"] if r["qualityCode"] in FEATHER_GROUP]
+    rows = [r for r in bag["rows"] if r["qualityCode"] in qualities]
     return rows if all(r["locked"] is False for r in rows) else None
 
 
@@ -66,15 +77,71 @@ def item_roles(record):
     return role(record.get("p1")), role(record.get("p2"))
 
 
+# This sentinel can only be recorded after accepting an authenticated account
+# and its record list. A bare dict, a missing session and a partial scene
+# must never be mistaken for an authenticated default.
+AUTH_OMITTED = object()
+
+
+def protection_flag(user):
+    """Keep the wire type. Only a verified account may use the client conversion rules."""
+    if not isinstance(user, dict):
+        return -1
+    if "isPassword" not in user:
+        return None
+    value = user["isPassword"]
+    if type(value) is int and value in (0, 1, 2, 3):
+        return value
+    if type(value) is str and value in ("0", "1", "2", "3"):
+        return value
+    return -1
+
+
+def account_protection(login, scene=None):
+    """V59.6 PlayerInfoVO defaults to 1 when the verified account omits
+    the optional field. Never infer this from a scene or a bare dictionary.
+    Explicit protection takes precedence in every supported workflow.
+
+    A real account must be loaded. 3 is only accepted when observed from
+    the game. Never write a default or a verified state into a server reply.
+    """
+    observations = (login, scene)
+    if any(v in (2, "2") for v in observations):
+        return "protected"
+    if login is None:
+        return "unknown"
+    for value in observations:
+        if value is None or value is AUTH_OMITTED:
+            continue
+        if not (type(value) is int and value in (0, 1, 3) or
+                type(value) is str and value in ("0", "1", "3")):
+            return "unknown"
+    return "default" if login is AUTH_OMITTED and scene is None else "clear"
+
+
+def protection_status(user):
+    flag = protection_flag(user)
+    if flag == 2:
+        return "protected"
+    return "clear" if flag in (0, 1) else "unknown"
+
+
 def sale_protected(user):
-    # Official BackpackMediator 30472 invokes the second-password flow for
-    # isPassword == 2. This tool leaves protected sales to the official client.
-    return not isinstance(user, dict) or uint(user.get("isPassword", 0)) not in (0, 1)
+    # Standalone projections without a verified login remain conservative.
+    return protection_status(user) != "clear"
 
 
 def entity_key(row):
     value = row.get("entityId") if isinstance(row, dict) else None
     return value if isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() else None
+
+
+def use_unlocked(record, item_id):
+    # The server accepts only the item ID for use. An ambiguous lock on any
+    # matching stack must therefore block every use of that ID.
+    rows=bag_rows(record.get('itemsBag'))
+    matching=[r for r in rows or () if isinstance(r,dict) and uint(r.get('id'))==item_id]
+    return bool(matching) and all(r.get('lock',0) is False or uint(r.get('lock',0))==0 for r in matching)
 
 
 def matching_quantity(record, item_id):
@@ -84,8 +151,9 @@ def matching_quantity(record, item_id):
     return sum(row["quantity"] for row in bag["rows"] if row["itemId"] == item_id)
 
 
-def can_sell(row, user):
-    return (not sale_protected(user) and row.get("lock", 0) in (0, "0", False)
+def saleable_equipment(row):
+    lock = row.get("lock", 0)
+    return ((lock is False or uint(lock)==0)
             and str(uint(row.get("id"))) in CATALOG["equipment"])
 
 
@@ -128,7 +196,7 @@ class CompanionTarget:
         verb = "freeHorse" if self.mount else "freePet"
         return "scene.animalHandler." + verb, {"entityId": self.entity}
 
-    def available(self, record, user):
+    def available(self, record, *, disposal_allowed):
         rows = companion_rows(record, self.mount)
         matches = [r for r in rows if companion_id(r) == self.entity]
         if len(matches) != 1 or matches[0] != self.original or self.roles != item_roles(record):
@@ -137,7 +205,7 @@ class CompanionTarget:
             return False
         if self.player:
             return bool(self.roles[self.player-1]) and uint(matches[0].get("status", 0)) == 0
-        return not sale_protected(user) and releasable(matches[0])
+        return disposal_allowed and releasable(matches[0])
 
     def confirmed(self, record):
         group = record.get("horseList" if self.mount else "petList")
@@ -154,7 +222,7 @@ class CompanionTarget:
                 [companion_id(r) for r in rows if uint(r.get("status")) == self.player] == [self.entity])
 
 
-def issue_companions(record, view, targets):
+def issue_companions(record, view, targets, *, disposal_allowed):
     roles = item_roles(record)
     for mount, name in ((False, "pets"), (True, "mounts")):
         bag = view.get(name)
@@ -173,7 +241,7 @@ def issue_companions(record, view, targets):
                 for player, field in enumerate(("release", "first", "second")):
                     if player and not roles[player-1]:
                         continue
-                    if not player and (view["saleProtected"] or not releasable(raw)):
+                    if not player and (not disposal_allowed or not releasable(raw)):
                         continue
                     key = uuid4().hex
                     targets[key] = CompanionTarget(mount, entity, player, deepcopy(raw), roles, identities)
@@ -208,9 +276,9 @@ class PropSale:
     def request(self):
         return SELL_EQUIPMENT, {"bagType": 1, "itemId": self.item_id}
 
-    def available(self, record, user):
+    def available(self, record, *, disposal_allowed):
         rows = bag_rows(record.get("itemsBag"))
-        if sale_protected(user) or not rows or soul_balance(record) != self.souls:
+        if not disposal_allowed or not rows or soul_balance(record) != self.souls:
             return False
         if matching_quantity(record, self.item_id) != self.quantity:
             return False
@@ -225,7 +293,7 @@ class PropSale:
 
 def issue_prop_sales(record, view, targets):
     souls = soul_balance(record)
-    if view["saleProtected"] or souls is None:
+    if souls is None:
         return
     rows = view["items"]["rows"]
     counts = Counter(r["itemId"] for r in rows)
@@ -245,7 +313,7 @@ class InventoryActions:
         self.scope = None
         self.instances = {}
 
-    def snapshot(self, rid, record, user):
+    def snapshot(self, rid, record, user, verified_shop=None, *, account_status=None):
         self.targets.clear()
         scope = (rid, record.get("_id"))
         previous = self.instances if self.scope == scope else {}
@@ -253,25 +321,34 @@ class InventoryActions:
         self.instances = {}
         view = project_inventory(record)
         view["alchemyEntry"] = alchemy.entry_status(record)
-        view["saleProtected"] = sale_protected(user)
-        issue_companions(record, view, self.targets)
+        view["saleProtection"] = inventory_access(user, account_status)
+        allowed = view["saleProtection"] in ("clear", "default")
+        view["saleProtected"] = not allowed
+        issue_companions(record, view, self.targets, disposal_allowed=allowed)
         view["westReward"] = west_reward.issue(record, user if isinstance(user,dict) else {}, view["saleProtected"], self.targets)
-        if not view["saleProtected"]:
-            issue_exchanges(record, view, self.targets)
-        feathers = feather_candidates(view["feathers"])
-        if feathers and not view["saleProtected"]:
-            key = uuid4().hex
-            self.targets[key] = FeatherGroup(deepcopy(record["featherBag"]))
-            for row in feathers:
-                row["actionKey"] = key
+        if allowed:
+            issue_exchanges(record, view, self.targets, verified_shop)
+        if view["feathers"] and allowed:
+            original = deepcopy(record["featherBag"])
+            for group in FEATHER_SELECTIONS:
+                feathers = feather_candidates(view["feathers"], group)
+                if not feathers:
+                    continue
+                key = uuid4().hex
+                self.targets[key] = FeatherGroup(original, group)
+                view.setdefault("featherKeys", {})[",".join(map(str, group))] = key
+                if group == FEATHER_GROUP:
+                    for row in feathers:
+                        row["actionKey"] = key
         if view["items"] is not None:
-            issue_prop_sales(record, view, self.targets)
+            if allowed:
+                issue_prop_sales(record, view, self.targets)
             roles = item_roles(record)
             quantities = Counter()
             for row in view["items"]["rows"]:
                 quantities[row["itemId"]] += row["quantity"]
             for row in view["items"]["rows"]:
-                if row["itemId"] in DIRECT_USE:
+                if row["itemId"] in DIRECT_USE and use_unlocked(record,row["itemId"]):
                     key = uuid4().hex
                     row["actionKey"] = key
                     self.targets[key] = InventoryTarget(False, row["itemId"], quantities[row["itemId"]], roles=roles)
@@ -282,12 +359,12 @@ class InventoryActions:
                         row.update(secondRole=roles[1], secondActionKey=second)
                         self.targets[second] = InventoryTarget(False, row["itemId"], quantities[row["itemId"]],
                                                                player=2, roles=roles)
-        if view["equipment"] is not None:
+        if view["equipment"] is not None and allowed:
             rows = bag_rows(record["equipsBag"])
             keys = Counter(entity_key(row) for row in rows)
             for row, raw in zip(view["equipment"]["rows"], rows, strict=True):
                 entity = entity_key(raw)
-                if entity and keys[entity] == 1 and can_sell(raw, user):
+                if entity and keys[entity] == 1 and saleable_equipment(raw):
                     key = uuid4().hex
                     row["actionKey"] = key
                     target = InventoryTarget(True, row["itemId"], 1, entity, deepcopy(raw))
@@ -297,7 +374,7 @@ class InventoryActions:
                     old, token = previous.get(entity, (None, None))
                     row["instanceToken"] = token if old == target else uuid4().hex
                     self.instances[entity] = (target, row["instanceToken"])
-        if not view["saleProtected"]:
+        if allowed:
             issue_crafts(record, view, self.targets)
         return view
 
@@ -308,24 +385,38 @@ class InventoryActions:
         return target
 
 
-def still_available(target, record, user):
+def inventory_access(user, status):
+    # Only a verified session may supply this decision. The worker command
+    # never accepts a protection field from the UI.
+    if protection_flag(user) in (2, "2"):
+        return "protected"
+    if status is None:
+        return protection_status(user)
+    return status if status in ("clear", "default", "protected") else "unknown"
+
+
+def still_available(target, record, user, *, account_status=None):
+    # This decision is recomputed after rereading the same save, even if
+    # the action key was issued while the account had no restriction.
+    allowed = inventory_access(user, account_status) in ("clear", "default")
     if isinstance(target, (CompanionTarget, PropSale)):
-        return target.available(record, user)
+        return target.available(record, disposal_allowed=allowed)
     if isinstance(target, west_reward.Purchase):
-        return target.available(record, user, sale_protected(user))
+        return target.available(record, user, not allowed)
     if isinstance(target, (Exchange, Craft, Dismantle)):
-        return not sale_protected(user) and target.available(record)
+        return allowed and target.available(record)
     if isinstance(target, FeatherGroup):
-        return (not sale_protected(user) and record.get("featherBag") == target.original
-                and bool(feather_candidates(project_feather_bag(record.get("featherBag")))))
+        return (allowed
+                and record.get("featherBag") == target.original
+                and bool(feather_candidates(project_feather_bag(record.get("featherBag")), target.qualities)))
     if not target.equipment:
-        return (item_roles(record) == target.roles and
+        return (use_unlocked(record,target.item_id) and item_roles(record) == target.roles and
                 matching_quantity(record, target.item_id) == target.quantity)
     rows = bag_rows(record.get("equipsBag"))
-    if rows is None or sale_protected(user):
+    if rows is None or not allowed:
         return False
     matches = [row for row in rows if entity_key(row) == target.entity]
-    return len(matches) == 1 and matches[0] == target.original and can_sell(matches[0], user)
+    return len(matches) == 1 and matches[0] == target.original and saleable_equipment(matches[0])
 
 
 def change_observed(target, record):
@@ -335,10 +426,11 @@ def change_observed(target, record):
         return target.confirmed(record)
     if isinstance(target, FeatherGroup):
         bag = project_feather_bag(record.get("featherBag"))
-        if feather_candidates(bag) != []:
+        if feather_candidates(bag, target.qualities) != []:
             return False
         original = project_feather_bag(target.original)
-        return [r for r in original["rows"] if r["qualityCode"] not in FEATHER_GROUP] == bag["rows"]
+        return (original is not None and original["capacity"] == bag["capacity"] and
+                [r for r in original["rows"] if r["qualityCode"] not in target.qualities] == bag["rows"])
     if not target.equipment:
         return matching_quantity(record, target.item_id) == target.quantity - 1
     bag = record.get("equipsBag")

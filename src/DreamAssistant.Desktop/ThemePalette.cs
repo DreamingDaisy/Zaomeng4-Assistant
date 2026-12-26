@@ -103,7 +103,8 @@ public static class ThemePalette
         Tier("#61A6F5", "#8DC2FA", "#182433"),
         Tier("#B488F2", "#CEA9FA", "#241C33"),
         Tier("#E89B4B", "#F4BA7D", "#2E2216"),
-        Tier("#E36B74", "#F4989F", "#2E191C")
+        Tier("#E36B74", "#F4989F", "#2E191C"),
+        Tier("#E5BC4A", "#F6D77B", "#2C2514")
     ];
     private static readonly (Brush, Brush, Brush)[] LightTiers =
     [
@@ -112,19 +113,21 @@ public static class ThemePalette
         Tier("#2870CC", "#1E59A6", "#E4EFFC"),
         Tier("#7D44C7", "#6831B3", "#EFE7FA"),
         Tier("#C46D1A", "#A3560D", "#FAEDE0"),
-        Tier("#B93A47", "#9E2734", "#FAE5E7")
+        Tier("#B93A47", "#9E2734", "#FAE5E7"),
+        Tier("#B08312", "#8A6508", "#F9F1D8")
     ];
 
     public static (Brush Dot, Brush Foreground, Brush Background) RarityColors(string theme, string rarityKey)
     {
         int index = rarityKey switch
         {
-            "优秀（绿）" or "优秀" or "绿" or "绿色" => 1,
-            "精良（蓝）" or "精良" or "蓝" or "蓝色" => 2,
-            "史诗（紫）" or "史诗" or "紫" or "紫色" => 3,
-            "传说（橙）" or "传说" or "橙" or "橙色" => 4,
+            "优秀（绿）" or "优秀" or "绿" or "绿色" or "雪鸟之羽（优秀·绿）" => 1,
+            "精良（蓝）" or "精良" or "蓝" or "蓝色" or "蓝凫之羽（精良·蓝）" => 2,
+            "史诗（紫）" or "史诗" or "紫" or "紫色" or "紫燕之羽（史诗·紫）" => 3,
+            "传说（橙）" or "传说" or "橙" or "橙色" or "赤乌之羽（上古·橙）" => 4,
+            "金鹏之羽（传说·金）" or "金" or "金色" => 6,
             "冥夜" or "邪灵" or "高阶" or "红紫" or "神器" or "上古" or "灵器" or "魂器" or
-                "深渊" or "血咒" or "幽冥" or "欲劫" or "妄魇" => 5,
+                "深渊" or "血咒" or "幽冥" or "欲劫" or "妄魇" or "彤鹤之羽（神器·红）" or "红" or "红色" => 5,
             _ => 0 // 普通 / 白
         };
         return (theme == "light" ? LightTiers : DarkTiers)[index];

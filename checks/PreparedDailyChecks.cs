@@ -8,6 +8,32 @@ static class PreparedDailyChecks
     {
         void Test(string name,Func<Task> run)=>check(name,()=>run().GetAwaiter().GetResult());
         TaskInstance Task()=>FeatureOrganization.CreateAction(catalog.Button("BTN-370062325"));
+        Test("daily_midnight_closure_preserves_receipts_and_skips_next_mutation",async()=>
+        {
+            var instant=new DateTimeOffset(2027,1,6,23,59,59,TimeSpan.FromHours(8));
+            var maze=catalog.Task("RCP-009").Create();maze.Enabled=true;
+            var plain=catalog.Task("RCP-004").Create();plain.Enabled=true;
+            var plan=new RoutinePlan {Tasks=[maze,plain]};
+            Require(DailyExecutionCatalog.PlanBlocker(plan,instant)==null &&
+                    DailyExecutionCatalog.PlanBlocker(plan,instant.AddSeconds(1))!=null);
+            var backend=new Backend();
+            backend.CheckPending=_=>instant=instant.AddSeconds(1);
+            var result=await new DungeonPlanRunner(backend,_=>{},_=>{},(_,_)=>System.Threading.Tasks.Task.CompletedTask,backend,
+                ()=>new RoutineMoment(instant)).RunAsync(plan);
+            Require(result.Status=="partial" && backend.Sends==4 && result.Tasks[0] is {Attempts:1,Confirmed:1,Status:"partial"} &&
+                result.Tasks[0].EndReason!.Contains("开放时段") && result.Tasks[1].Status=="completed");
+        });
+        Test("unverified_shop_receipt_never_credits_or_repeats_a_purchase",async()=>
+        {
+            var backend=new Backend { QuoteOnly=true };
+            var shop=catalog.Task("RCP-005").Create();shop.Enabled=true;
+            var shortcut=FeatureOrganization.CreateAction(catalog.Button("BTN-370062315"));
+            var result=await new DungeonPlanRunner(backend,_=>{},_=>{},(_,_)=>System.Threading.Tasks.Task.CompletedTask,backend)
+                .RunAsync(new(){Tasks=[shop,shortcut]});
+            Require(result.Status=="partial" && result.UnknownDailyParts==1 && result.UnknownDropRounds==0 &&
+                result.Drops.Count==0 && backend.Sends==1 && result.Tasks[1].Attempts==0 &&
+                result.Tasks[0].Status=="partial" && result.Tasks[0].EndReason!.Contains("到账待核"));
+        });
         check("quick_daily_75_fields_save_reopen_and_isolate_custom_plan",()=>
         {
             var workspace=WorkspaceState.Create(catalog);
@@ -125,12 +151,14 @@ static class PreparedDailyChecks
                 foreach(var tier in choices)
                 {
                     rohan.Values["mode"]=tier.Index;
+                    Require(tier.IsSelectable == (DailyExecutionCatalog.TierNote(rohan,tier.Index)==null));
+                    if(!tier.IsSelectable) Require(DailyExecutionCatalog.PlanBlocker(new(){ Tasks=[rohan] })!=null);
                     var label=target.Text+(tier.Index==0 ? "" : (tier.Index+1)+"阶");
                     var map=DungeonExecutionCatalog.Maps.SingleOrDefault(m=>m.Name==label);
                     if (map!=null)
                     {
                         Require(DailyExecutionCatalog.TierNote(rohan,tier.Index)==null &&
-                            DailyExecutionCatalog.RouteHint(rohan)!.EndsWith(label));exact++;
+                            DailyExecutionCatalog.RouteHint(rohan)!.EndsWith(label) && DailyExecutionCatalog.RouteHint(rohan)!.Contains("可携带法宝"));exact++;
                     }
                     else if (DailyExecutionCatalog.HasRoute(rohan))
                     {
@@ -263,11 +291,13 @@ static class PreparedDailyChecks
     }
     sealed class Backend:IDailyStepBackend,IDungeonRoundBackend
     {
-        public int Sends;public bool Partial,Already,MissingTeam;public Action<int>? CheckPending;
+        public int Sends;public bool QuoteOnly,Partial,Already,MissingTeam;public Action<int>? CheckPending;
         public Task<DailyWorkflow> PrepareAsync(TaskInstance task,Guid invocation,CancellationToken token)=>System.Threading.Tasks.Task.FromResult(new DailyWorkflow("prepared:"+invocation.ToString("D"),"synthetic daily",[new(task.Kind,task.DefinitionId)],Enumerable.Range(0,3).Select(n=>new DailyStep("synthetic step "+n,"",JsonSerializer.SerializeToElement(new{}),"runtime",0)).ToArray()));
         public Task<DailyStepReply> ExecuteAsync(DailyWorkflow flow,int step,Guid invocation,Guid id,CancellationToken token)
         {
             CheckPending?.Invoke(step);Sends++;
+            if(QuoteOnly)return System.Threading.Tasks.Task.FromResult(new DailyStepReply(id,flow.Key,step,"confirmed",200,null,
+                UnknownRewardParts:1,Costs:[new("souls",1000)],Detail:"摊位报价，到账待核"));
             return System.Threading.Tasks.Task.FromResult(MissingTeam?new DailyStepReply(id,flow.Key,step,"rejected",0,null,"PetTeamRequired"):Already?new DailyStepReply(id,flow.Key,step,"rejected",0,null,"AlreadyCompleted"):
                 Partial && step==1?new DailyStepReply(id,flow.Key,step,"uncertain",null,[new(1,"synthetic",3)],"Partial",15,"unknown"):
                 new DailyStepReply(id,flow.Key,step,"confirmed",200,[new(1,"synthetic",2)],PointsSpent:Partial?10:0,PointStatus:Partial?"confirmed":"free"));

@@ -47,7 +47,7 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
     public string? Blocker(GameInventoryReadback bag)
     {
         if (Attempts is < 1 or > CraftingRecipeCatalog.MaxPlannedAttempts) return "请检查计划次数。";
-        if (bag.SaleProtected) return "当前存档受保护，请在游戏内处理。";
+        if (bag.ProtectionHint is { } protection) return protection;
         if (bag.Items == null || bag.Equipment?.Remaining == null || bag.Souls == null) return "请刷新完整背包与灵魂余额。";
         if (!Treasure && bag.Equipment.Remaining < 1) return "装备背包已满。";
         if (!Treasure && Minimums.Count>0)
@@ -97,7 +97,7 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
             var result = await submit(ticket.Key);
             if (result.Status != "completed" || result.Inventory is not { Equipment: not null } next ||
                 next.Save != initial.Save || next.Souls != view.Souls - Formula.SoulCost)
-                return End(result.Status switch { "rejected" => "游戏拒绝制作", "stale" => "背包已变化",
+                return End(result.Status switch { "rejected" => "游戏拒绝制作", "stale" => result.Inventory?.ProtectionHint ?? "背包已变化",
                     "not-sent" => "未提交制作", _ => "制作结果未确认，请刷新背包" }, true);
             var products = next.Equipment.Rows.Where(i => i.Crafted).ToArray();
             if (products.Length != 1 || products[0].ItemId != Recipe.ResultItemId)
@@ -114,6 +114,8 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
             if (match == null || (Treasure ? !evaluation.Complete : Minimums.Keys.Any(k => !product.Attributes.ContainsKey(k))))
                 return End("属性缺失，已保留新产物并停止");
             if (!removeMisses || stopped()) continue;
+            if (next.DisposalBlocked || next.ProtectionHint!=null)
+                return End("账号保护状态已变化，已保留新产物并停止");
             var key = Treasure ? product.DismantleKey : product.ActionKey;
             if (product.Locked != false || product.InstanceToken == null || key == null ||
                 initial.Equipment!.Rows.Any(i => i.InstanceToken == product.InstanceToken))

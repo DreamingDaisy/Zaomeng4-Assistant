@@ -25,6 +25,54 @@ WorkspaceStore Store(string suffix) => new(Path.Combine(root, suffix + "-" + Gui
 RoutinePlan Fresh() => RoutinePlan.Create(catalog);
 WorkspaceState FixtureState() { var state = WorkspaceState.Create(catalog); state.ActivePlan.Tasks = Fresh().Tasks; return state; }
 
+Check("confirmed_west_main_and_weekly_treasure_are_separate",()=>{
+    var now=DateTimeOffset.UtcNow;
+    var tracker=new TaskRewardTracker();
+    var task=new DungeonTaskProgress(Guid.NewGuid(),"守卫须弥山",4,0,0,"waiting",Kind:"daily",DailySteps:[]);
+    var run=new DungeonExecutionRecord(Guid.NewGuid(),"守卫须弥山",now,null,"running","准备中",0,0,
+        [task],[],0,ExecutionFlowVersion:4);
+    Assert(tracker.Observe(run)==null,"start");
+    var step=new DailyStepRecord(Guid.NewGuid(),"守卫须弥山·城西 · 第1次","confirmed",200,[]);
+    var after=task with {Status="completed",Confirmed=4,Attempts=4,DailySteps=[step]};
+    var summary=tracker.Observe(run with {Tasks=[after],Drops=[new(691000001,"雪鸟之羽",16),new(692000001,"蓝凫之羽",9)]});
+    Assert(summary!.Text.Contains("每周宝箱需另行核对") && summary.Text.Contains("雪鸟之羽 × 16") &&
+        !summary.Text.Contains("缺少明细") &&
+        !ExecutionPresentation.WestSettled(after with {DailySteps=[step with {Status="rejected"}]}) &&
+        !ExecutionPresentation.WestSettled(after with {DailySteps=[step with {Name="守卫须弥山·城北"}]}),"west confirmation");
+});
+Check("historic_guardian_warnings_do_not_claim_missing_items",()=>{
+    var now=DateTimeOffset.UtcNow;
+    var gain=new MaterialDrop(691000001,"雪鸟之羽",10);
+    var old=new DungeonExecutionRecord(Guid.NewGuid(),"守卫须弥山",now,now,"completed","完成",0,1,
+        [new(Guid.NewGuid(),"守卫须弥山",1,1,1,"completed",Kind:"daily",DailySteps:[
+            new(Guid.NewGuid(),"守卫须弥山·城南 · 第1次","confirmed",200,[gain],UnknownRewardParts:1)])],
+        [gain],0,ExecutionFlowVersion:3,UnknownDailyParts:1);
+    Assert(DropHistory.Warning(old,[])!.Contains("已计入的羽毛") &&
+        !DropHistory.Warning(old with {ExecutionFlowVersion=4},[])!.Contains("旧版守卫") &&
+        DropHistory.Warning(old with {ExecutionFlowVersion=4,UnknownDailyParts=0},[])==null,"versioned warning");
+});
+Check("inventory_distinguishes_unknown_protection_and_explicit_lock",()=>
+{
+    var view=new GameInventoryReadback(new("local","a","1","3"), DateTimeOffset.UtcNow,null,null);
+    Assert(view.ProtectionHint==null &&
+        (view with {SaleProtected=true}).ProtectionHint!.Contains("暂未核实") &&
+        (view with {SaleProtected=true,PasswordRequired=true}).ProtectionHint!.Contains("游戏返回"),"lock reason");
+});
+Check("verified_account_default_for_disposal_only_and_legacy_feather_scope",()=>
+{
+    var old=new GameInventoryReadback(new("local","a","1","3"),DateTimeOffset.UtcNow,null,null,
+        SaleProtected:true,FeatherProtection:"default");
+    Assert(!old.FeatherBlocked && old.DisposalBlocked && old.SaleHint!=null &&
+        old.ReleaseHint!=null,"a legacy feather-only worker cannot grant sales or release");
+    var view=old with {FeatherProtection=null,DisposalProtection="default"};
+    Assert(!view.FeatherBlocked && !view.DisposalBlocked && view.ProtectionHint!=null &&
+        view.SaleHint==null && view.ReleaseHint==null,"scoped to disposal");
+    Assert((view with {PasswordRequired=true}).DisposalBlocked &&
+        (view with {DisposalProtection="protected"}).SaleHint!.Contains("二级密码") &&
+        (view with {DisposalProtection="protected"}).ReleaseHint!.Contains("二级密码") &&
+        (view with {DisposalProtection="unknown"}).ReleaseHint!.Contains("暂停放生") &&
+        (view with {DisposalProtection="unexpected"}).DisposalBlocked,"explicit or invalid state");
+});
 Check("prop_sale_only_one_stack_and_verified_soul_delta",()=>
 {
     var row=new GameInventoryItem(110000003,"蜈蚣皮","材料",12,"",null,new Dictionary<string,double>(),
@@ -36,6 +84,9 @@ Check("prop_sale_only_one_stack_and_verified_soul_delta",()=>
         !(row with {ActionKey=row.SaleKey}).ValidPropSale("items"),"sale validation");
     Assert(!new PropSale(row,before with {Items=new(12,2,[row,row])}).Available &&
         !new PropSale(row with {},before).Available && !new PropSale(row,before with {SaleProtected=true}).Available,"unique current stack");
+    var scoped=before with {SaleProtected=true,DisposalProtection="default"};
+    Assert(new PropSale(row,scoped).Available && !new PropSale(row,scoped with {PasswordRequired=true}).Available &&
+        !new PropSale(row,scoped with {DisposalProtection="unknown"}).Available,"verified disposal status");
     var after=before with {ObservedAt=now.AddSeconds(1),Souls=723,Items=new(12,0,[])};
     Assert(sale.Confirmed(new("completed",after)) && !sale.Confirmed(new("accepted",after)),"confirmed only");
     foreach(var bad in new[]{after with {Save=after.Save with {SaveId="2"}},after with {Souls=122},
@@ -50,11 +101,12 @@ Check("item_batch_binds_player_rechecks_stock_and_stops_on_uncertainty",()=>
     var initial=Unit(2);
     var view=new GameInventoryReadback(new("mock","user","server","1"),DateTimeOffset.UtcNow,
         new(10,2,[initial,Unit(1)]),null);
-    foreach(string mode in new[]{"first","second","stock","changed","role","stale","accepted","stop","excess","replay"})
+    foreach(string mode in new[]{"first","second","stock","changed","role","stale","accepted","stop","excess","replay","old-time","locked"})
     {
         int calls=0,verified=0;
         var role=mode=="first"?1:2;
-        var batch=new ItemUseBatch(view,initial,role,mode=="excess"?4:3);
+        var source=mode=="locked" ? view with {Items=new(10,2,[initial,Unit(1) with {Locked=true}])} : view;
+        var batch=new ItemUseBatch(source,initial,role,mode=="excess"?4:3);
         var next=initial;
         var reason=batch.ExecuteAsync(key=>{
             Assert(key==(role==1?next.ActionKey:next.SecondActionKey),"wrong player or previous key");
@@ -62,11 +114,12 @@ Check("item_batch_binds_player_rechecks_stock_and_stops_on_uncertainty",()=>
             next=Unit(mode=="stock"?3:(uint)(3-calls));
             if(mode=="role")next=next with {SecondRole="沙僧"};
             if(mode=="replay")next=next with {SecondActionKey=key};
-            var snapshot=view with {Items=new(10,calls==3?0:1,calls==3?[]:[next])};
+            var snapshot=view with {ObservedAt=mode=="old-time" ? view.ObservedAt : view.ObservedAt.AddSeconds(calls),
+                Items=new(10,calls==3?0:1,calls==3?[]:[next])};
             if(mode=="changed")snapshot=snapshot with {Save=view.Save with {SaveId="2"}};
             return Task.FromResult(new GameInventoryActionResult(mode is "accepted" or "stale"?mode:"completed",snapshot));
         },()=>mode=="stop" && calls==1,(count,_)=>verified=count).GetAwaiter().GetResult();
-        Assert(calls==(mode is "first" or "second"?3:mode=="excess"?0:1) &&
+        Assert(calls==(mode is "first" or "second"?3:mode is "excess" or "locked"?0:1) &&
             verified==(mode is "first" or "second"?3:mode is "role" or "replay" or "stop"?1:0),mode+reason);
     }
     Assert(ItemUseBatch.Gains(view.Items!,new(10,2,[Unit(1),Unit(2) with {ItemId=88,Name="奖品"}])).Single()=="奖品 × 2","gains");
@@ -117,7 +170,14 @@ Check("palace_3006_wanted_quota_and_selected_identity",()=>
     var open=new WantedRow(10018,"守卫太宗","守卫太宗",true,"open");
     var taken=open with {Id=10021,Status="accepted"};
     var other=open with {Id=10017,Name="护送公主"};
-    var group=new WantedGroup("normal",5,3,[open,taken,other,open with {Id=10026,Status="ready"}]);
+    var group=new WantedGroup("normal",5,3,[open,taken,other]);
+    var pending=group with { Rows=[open,taken,other,open with {Id=10026,Status="ready"}] };
+    var day=new DateOnly(2026,12,26);
+    Assert(PalaceSouls.Plan(pending,[taken,open])==null && PalaceSouls.Plan(group,[open,taken])==null &&
+        PalaceSouls.Plan(group,[open])==null && PalaceSouls.Plan(pending,[taken])!=null &&
+        PalaceSouls.Expired(group,day,day.AddDays(1),1) && PalaceSouls.Expired(group with {RemainTimeMs=300},day,day,300) &&
+        !PalaceSouls.Expired(group,day,day,300),"pending order, expiry");
+    Assert(PalaceSouls.Plan(group with {Used=4,DoubleRewardIds=[open.Id]},[taken,open])==null,"double reward cost");
     var palace=PalaceSouls.Plan(group,[taken,open])!;
     validator.RequireValid(palace);
     Assert(DailyExecutionCatalog.PlanBlocker(palace)==null &&
@@ -151,8 +211,11 @@ Check("capture_release_filters_identity_and_rechecks_after_each",()=>
         Assert(CaptureRelease.Prepare(origin,bad,rule,false,3)==null,"invalid baseline or count");
     var protectedView=Read(oldPet,a);
     Assert(CaptureRelease.Prepare(origin,protectedView with {Pets=protectedView.Pets! with {Actions=null}},rule,false,1)==null,"no release authorization");
+    Assert(CaptureRelease.Prepare(origin with {SaleProtected=true},current,rule,false,3)==null &&
+        CaptureRelease.Prepare(origin,current with {Pets=current.Pets! with {Capacity=14}},rule,false,3)==null &&
+        CaptureRelease.Prepare(origin,current,rule with {Attempts=2},false,3)==null,"protection, capacity or budget changed");
     var next=Read(b,good,oldPet);
-    foreach(string mode in new[]{"ok","stop","changed","uncertain","wrong","missing"})
+    foreach(string mode in new[]{"ok","stop","changed","uncertain","wrong","missing","stale","protected","other-save","reused-key"})
     {
         int calls=0,confirmed=0;
         var response=plan.ExecuteAsync(plan.Candidates,key=>{
@@ -161,17 +224,62 @@ Check("capture_release_filters_identity_and_rechecks_after_each",()=>
             Assert(key==expected.Release,"stale or wrong release action");
             var after=calls==2?Read(good,oldPet):mode switch {
                 "changed"=>Read(b with {Level=2},good,oldPet),"wrong"=>Read(a,good,oldPet),
-                "missing"=>next with {Pets=next.Pets! with {Actions=null}},_=>next};
+                "missing"=>next with {Pets=next.Pets! with {Actions=null}},
+                "protected"=>next with { SaleProtected=true },
+                "other-save"=>next with { Save=next.Save with { SaveId="2" } },
+                "reused-key"=>next with { Pets=next.Pets! with { Actions=new Dictionary<string,CompanionActions>{{"b",new(0,Release:key)}} } },
+                _=>next};
+            if(mode!="stale")after=after with {ObservedAt=current.ObservedAt.AddSeconds(calls)};
             return Task.FromResult(new GameInventoryActionResult(mode=="uncertain"?"accepted":"completed",after));
         },()=>mode=="stop" && confirmed==1,n=>confirmed=n).GetAwaiter().GetResult();
         Assert(calls==(mode=="ok"?2:1) && response.Count==confirmed &&
-            confirmed==(mode=="ok"?2:mode is "stop" or "missing"?1:0),mode);
+            confirmed==(mode=="ok"?2:mode is "stop" or "missing" or "reused-key"?1:0),mode);
     }
     var ride=new GameCompanion(1000400,"熊山君","熊山君",1,500,320,390,ComparisonTag:"m");
     var mountBefore=origin with {Pets=null,Mounts=new(8,0,[],"scope")};
     var mountAfter=mountBefore with {ObservedAt=current.ObservedAt,Mounts=new(8,1,[ride],"scope",
         new Dictionary<string,CompanionActions>{{"m",new(0,Release:Guid.NewGuid().ToString("N"))}})};
     Assert(CaptureRelease.Prepare(mountBefore,mountAfter,rule with {Target="熊山君",Health=601},true,1)?.Candidates.Count==1,"mount");
+    Assert(CaptureRelease.Prepare(mountBefore,mountAfter with {
+        Mounts=mountAfter.Mounts! with {Rows=[ride with {SpeciesId=1000500}]} },
+        rule with {Target="熊山君",Health=601},true,1)==null,"wrong mount id");
+    Assert(CaptureReport.Snapshot(origin with {SaleProtected=true},false).SaleProtected,"snapshot protection");
+    foreach(bool mount in new[]{false,true})
+    {
+        var prior=CaptureReport.Snapshot((mount?mountBefore:origin) with
+            {SaleProtected=true,DisposalProtection="default"},mount);
+        var report=(mount?mountAfter:current) with {SaleProtected=true,DisposalProtection="default"};
+        var condition=mount?rule with {Target="熊山君",Health=601}:rule;
+        var total=mount?1:3;
+        var scoped=CaptureRelease.Prepare(prior,report,condition,mount,total);
+        Assert(prior.SaleProtected && !prior.DisposalBlocked && (prior.Mounts??prior.Pets)!.Actions==null &&
+            scoped?.Candidates.Count==(mount?1:2),"snapshot retains scoped decision, never action keys");
+        Assert(CaptureRelease.Prepare(prior with {PasswordRequired=true},report,condition,mount,total)==null &&
+            CaptureRelease.Prepare(prior,report with {DisposalProtection="unknown"},condition,mount,total)==null,
+            "each side of release must be verified");
+        int sent=0;
+        var stopped=scoped!.ExecuteAsync(scoped.Candidates,key=>{
+            sent++;
+            var after=(mount?mountBefore:next) with {ObservedAt=report.ObservedAt.AddSeconds(1),
+                DisposalProtection="protected", SaleProtected=true};
+            return Task.FromResult(new GameInventoryActionResult("completed",after));
+        },()=>false,_=>{}).GetAwaiter().GetResult();
+        Assert(sent==1 && stopped.Latest==null && stopped.Count==0,"new protection stops remaining releases");
+    }
+});
+Check("capture_auto_release_requires_finite_capacity_and_explicit_filters",()=>
+{
+    foreach(var target in CaptureSpecies.All)
+    {
+        var rule=new CompanionCaptureSettings(2,1,null,null,Target:target.Name);
+        foreach(var (filter,slots) in new (CompanionCaptureSettings,int?)[]{
+            (rule,null),(rule,0),(rule with {Health=null},1),(rule with {Target="不匹配"},1)})
+        {
+            var watcher=new CaptureWatcher(target,filter,3){AutoRelease=true,AvailableSlots=slots};
+            watcher.Begin(0);
+            Assert(watcher.Ended && !watcher.Running && watcher.Sent==0 && watcher.Released==0,"must not start");
+        }
+    }
 });
 Check("capture_result_conflicts_and_paid_item_miss_stop",()=>
 {
@@ -243,14 +351,14 @@ Check("save_entry_time_persistent_and_scoped",()=>
 });
 Check("equipment_icons_cover_catalog_and_craft_products",()=>
 {
-    Assert(ItemIconCatalog.GearCount==801 && ItemIconCatalog.Gear(200001002)==6864 &&
+    Assert(ItemIconCatalog.GearCount==934 && ItemIconCatalog.Gear(230008005)==16000 && ItemIconCatalog.Gear(200001002)==6864 &&
         ItemIconCatalog.Gear(419000001)==28 && ItemIconCatalog.Gear(110000003)==null,"gear resource IDs");
     Assert(CraftingRecipeCatalog.Recipes.Where(r=>r.ResultItemId.HasValue).All(r=>ItemIconCatalog.Gear(r.ResultItemId!.Value)!=null),
         "missing craft product");
 });
 Check("inventory_resource_numbers_are_explicit_and_consistent",()=>
 {
-    Assert(ItemIconCatalog.Count==2689 && ItemIconCatalog.Find(110000003)==518 &&
+    Assert(ItemIconCatalog.Count==2751 && ItemIconCatalog.Find(199000637)==6793 && ItemIconCatalog.Find(110000003)==518 &&
         ItemIconCatalog.Find(119310001)==420 && ItemIconCatalog.Find(105700004)==4970,"reference resources");
     Assert(ItemIconCatalog.Find(0)==null && ItemIconCatalog.Find(196300056)==2415 && ItemIconCatalog.Find(105200006)==6898 &&
         ItemIconCatalog.Find(171300115)==6899 && ItemIconCatalog.Find(171300116)==6912,"complete item resources");
@@ -368,7 +476,10 @@ Check("quest_rewards_require_matching_task_group_and_reward",()=>
 {
     DailyQuest Quest(int id,int reward,string group="side")=>new(id,"测试",group,false,false,"","",RewardId:reward);
     var first=Quest(20001,40001,"daily");
-    Assert(QuestReward.Count==176 && QuestReward.For(first) is { Souls:1231,Experience:9880,Items:[{Name:"冰晶",Count:2}] },"first");
+    Assert(QuestReward.Count==177 && QuestReward.For(first) is { Souls:1231,Experience:9880,Items:[{Name:"冰晶",Count:2}] },"first");
+    Assert(QuestReward.For(Quest(110071,73072)) is { DungeonId:66, TaskName:"魔音幽谷",
+        Souls:23190000, Experience:1447500, Items:[{Id:199000637,Name:"防具宝箱",Count:1}] } &&
+        QuestReward.For(Quest(110071,73071))==null,"map 66 quest");
     Assert(QuestReward.For(Quest(110003,73003)) is {Items:[{Name:"2级强化石",Count:2},{Name:"摩愿手环",Count:null}]},"equipment");
     Assert(QuestReward.For(Quest(100020,70020)) is {Items.Length:0,Souls:1580000,Experience:420000},"no item");
     Assert(QuestReward.For(first with {RewardId=40002})==null && QuestReward.For(first with {Group="side"})==null &&
@@ -417,6 +528,13 @@ Check("quick_mainline_partial_range_scoped_to_save_and_profile",()=>
         i<2?"completed":i==2?"uncertain":"waiting")).ToArray();
     var run=new DungeonExecutionRecord(Guid.NewGuid(),"通关",DateTimeOffset.Now,null,"uncertain","停止",2,1,steps,[],0,QuickSource:source);
     Assert(QuickCompletion.Unconfirmed(source,options,[run])==(9,10),"resume first unconfirmed through last");
+    Assert(QuickCompletion.Unconfirmed(source,options,[run],true)==(10,10),"exclude attempted");
+    var soul=source with {Slot=-1};
+    var prior=run with { QuickSource=soul };
+    Assert(QuickCompletion.InterruptedSouls(soul,[prior])?.Contains("已尝试但未确认成功 1 次")==true &&
+        QuickCompletion.InterruptedSouls(soul with {SaveScope="other"},[prior])==null &&
+        QuickCompletion.InterruptedSouls(soul,[prior,prior with {Status="completed",StartedAt=prior.StartedAt.AddSeconds(1)}])==null,
+        "soul continuation stays manual and save-bound");
     Assert(QuickCompletion.Unconfirmed(source with {SaveScope="b"},options,[run])==null &&
         QuickCompletion.Unconfirmed(source with {ProfileId=Guid.NewGuid()},options,[run])==null &&
         QuickCompletion.Unconfirmed(source,options,[run,run with {Status="completed",StartedAt=run.StartedAt.AddMinutes(1)}])==null,"foreign or superseded");
@@ -429,7 +547,7 @@ Check("quick_mainline_partial_range_scoped_to_save_and_profile",()=>
 Check("quick_mainline_boss_and_rewards_are_root_specific",()=>
 {
     var options=QuickStage.SlotOptions(catalog);
-    var roots=options.Where(s=>s.Details!=null).OrderBy(s=>s.Map.MapId).ToArray();
+    var roots=options.Where(s=>s.IsMainline).OrderBy(s=>s.Map.MapId).ToArray();
     Assert(roots.Select(s=>s.Map.MapId).SequenceEqual(Enumerable.Range(1,66)),"66 mainline entries");
     Assert(roots[0].Details is {Boss:"寅将军",Reward:"究天防具"} && roots[1].Details?.Boss=="特处士","first stages");
     Assert(roots[59].Matches("幽冥鬼子") && roots[64].Matches("贪妄饰品制作书") &&
@@ -439,6 +557,26 @@ Check("quick_mainline_boss_and_rewards_are_root_specific",()=>
     var other=roots[0] with {Map=roots[0].Map with {ControlId=999}};
     Assert(other.Details==null && !other.Matches("寅将军") && !other.Description.Contains("究天防具"),"no collision");
     Assert(QuickStage.Preview(roots).Contains("副本奖励 究天防具"),"range preview");
+});
+Check("all_quick_previews_follow_full_entrance_and_variant",()=>
+{
+    var stages=QuickStage.SlotOptions(catalog);
+    Assert(stages.Length==266 && stages.Count(s=>!s.IsMainline)==200,"quick stage count");
+    foreach(var stage in stages)
+    {
+        var target = DungeonExecutionCatalog.Find(stage.TaskFor(1,true));
+        var drops = DungeonDropCatalog.Find(target);
+        Assert(drops!=null && drops.Items.Count>0 && stage.Details?.Boss==drops.BossName &&
+            stage.Matches(drops.BossName) && drops.Items.All(i=>stage.Matches(i) && stage.Description.Contains(i)) &&
+            stage.Description.Contains(drops.Note), stage.Label);
+    }
+    var material=stages.Single(s=>s.Map.ControlId==372446793);
+    var book=stages.Single(s=>s.Map.ControlId==372446803);
+    Assert(material.Matches("摩多材料") && !material.Matches("伽岚第二心法武器制作书") &&
+        book.Matches("伽岚第二心法武器制作书") && book.Matches("幽冥鬼子") &&
+        !book.Matches("摩多材料"),"branch preview collision");
+    Assert(stages.Any(s=>s.Label.Contains("噩梦") && s.Details!=null) &&
+        stages.Any(s=>s.Label.Contains("主题") && s.Details!=null),"extra families");
 });
 Check("quick_slot_variants_and_legacy_defaults",()=>
 {
@@ -1034,7 +1172,7 @@ Check("release_requires_current_unambiguous_result_and_clean_receipt",()=>
 Check("capture_auto_release_two_frames_confirmation_resume_and_stop",()=>
 {
     foreach(bool mount in new[]{false,true})
-    foreach(string mode in new[]{"normal","direct","last","wrong","unknown","manual","changed","timeout","inventory","clickFailed","unverified","noButton","moved","protected"})
+    foreach(string mode in new[]{"normal","direct","last","wrong","unknown","manual","changed","timeout","inventory","clickFailed","unverified","noButton","moved","protected","partial-prompt","blank-prompt","old-offer","receipt-before-prompt"})
     {
         var target=CaptureSpecies.Find(mount?"熊山君":"咕咕兔",mount)!;
         var rule=new CompanionCaptureSettings(mode=="last"?1:3,500,null,null,Target:target.Name);
@@ -1074,7 +1212,22 @@ Check("capture_auto_release_two_frames_confirmation_resume_and_stop",()=>
         if(mode!="direct")
         {
             string prompt="确定放生"+(mode=="wrong"?"小白":name)+"？\n确定\n取消";
-            See(1000,prompt,confirm);See(1250,prompt,confirm);See(1500,prompt,confirm);
+            if(mode=="receipt-before-prompt")
+            {
+                See(1000,"放生成功");See(1250,prompt,confirm);See(1500,prompt,confirm);
+                Assert(run.Ended && run.Released==0 && clicks==1 && !run.AllowReviewRelease,"confirmation after partial receipt");
+                continue;
+            }
+            See(1000,prompt,confirm);
+            if(mode is "partial-prompt" or "blank-prompt" or "old-offer")
+            {
+                if(mode=="blank-prompt")See(1120,"");
+                if(mode=="old-offer")See(1120,offer,button);
+                See(1250,"放生成功");See(1500,"放生成功");
+                Assert(run.Ended && run.Released==0 && clicks==1 && !run.AllowReviewRelease,"interrupted confirmation");
+                continue;
+            }
+            See(1250,prompt,confirm);See(1500,prompt,confirm);
             if(mode=="wrong"){Assert(run.Ended && clicks==1 && run.Released==0,"wrong");continue;}
             Assert(clicks==2,"one confirmation");
         }
@@ -1643,6 +1796,13 @@ Check("drop_preview_matches_official_items_and_selected_rooms", () =>
     Assert(Map(2023).BossName == "转轮王" && Map(2023).Items.SequenceEqual(["转轮王材料礼包", "转轮王通关礼包"]), "转轮地狱");
     Assert(Map(6021).Items.Contains("宝珠舍利") && Map(2112).Items.Contains("魔猿皮"), "宝珠地藏 / 桃花林");
     Assert(Map(2173).Items.SequenceEqual(["花印", "曼陀罗华香囊"]), "极乐试炼");
+    Assert(Map(2034).BossName=="五行祖巫" && Map(2034).Items.SequenceEqual(["雪鸟之羽","蓝凫之羽"]) &&
+        Map(2054).BossName=="四象祖巫" && Map(2054).Items.SequenceEqual(["雪鸟之羽","蓝凫之羽","紫燕之羽碎片"]) &&
+        Map(2067).BossName=="三才祖巫" && Map(2067).Items.SequenceEqual(["蓝凫之羽","紫燕之羽碎片","金鹏羽丝"]),"守卫三门");
+    var gates=QuickStage.Options(catalog).Where(q=>q.Map.ExecutionCategory=="guardian").ToArray();
+    Assert(gates.Length==4 && gates.Single(q=>q.Matches("金鹏羽丝")).Map.MapId==2067 &&
+        gates.Single(q=>q.Matches("金鹏之羽碎片")).Map.MapId==2126 &&
+        gates.Count(q=>q.Matches("紫燕之羽碎片"))==2 && Map(2126).Note.Contains("只结算城西主关"),"gate searches");
     Assert(Map(2126).Items.SequenceEqual(["彤鹤羽绒", "金鹏之羽碎片", "城西羽毛宝箱"]) && Map(2126).Note.Contains("两仪祖巫"), "城西");
     Assert(Route(372446799).Items.Contains("无冥第二心法武器制作书") && !Map(48).Items.Contains("无冥第二心法武器制作书") &&
         !Route(372446793).Items.Any(s => s.Contains("制作书")), "special selectors");
@@ -1928,52 +2088,537 @@ Check("material_drops_survive_restart_and_old_records_remain_unknown", () =>
     Reject(() => journal.Write(r with { Drops = [], PartialDropDetails = true }));
     Assert(journal.Read().Count == 4,"invalid projection damaged existing history");
 });
+Check("journal_bounded_by_whole_records_and_cannot_poison_next_read",()=>{
+    var directory=Path.Combine(root,"bounds");
+    var journal=new MaterialRunJournal(directory);
+    var now=DateTimeOffset.UtcNow;
+    var phase=new MaterialRunRecord(Guid.NewGuid(),now,now,"completed","ended",true,true,new string('重',1450000),1,[],DropProjectionVersion:2);
+    journal.Write(phase);
+    var second=phase with {RunId=Guid.NewGuid()};
+    journal.Write(second);
+    Assert(journal.Read().Single().RunId==second.RunId,"discard only complete old phase");
+    Reject(()=>journal.Write(phase with {RunId=Guid.Empty}));
+    Reject(()=>journal.Write(phase with {Reason=new string('超',3000000)}));
+    Assert(journal.Read().Single().RunId==second.RunId && Directory.GetFiles(directory,"*.tmp").Length==0,"old file preserved");
+    var batches=new DungeonExecutionJournal(directory);
+    var drops=Enumerable.Range(1,513).Select(i=>new MaterialDrop((uint)i,"测试",1)).ToArray();
+    var run=new DungeonExecutionRecord(Guid.NewGuid(),"批次",now,now,"completed","ended",0,5,
+        [new(Guid.NewGuid(),"测试",5,5,5,"completed")],drops,0,ExecutionFlowVersion:3);
+    batches.Write(run);
+    Reject(()=>batches.Write(run with {UnknownDropRounds=1,UnknownDropPhases=0}));
+    Reject(()=>batches.Write(run with {Tasks=[]}));
+    Assert(batches.Read().Single().Drops.Count==513,"aggregate can exceed 512 without poisoning history");
+});
+Check("journal_oversized_batch_preserves_aggregate_and_newest_step_details",()=>{
+    var directory=Path.Combine(root,"large-history");
+    var journal=new DungeonExecutionJournal(directory);
+    var now=DateTimeOffset.UtcNow;
+    var drop=Enumerable.Range(1,128).Select(i=>new MaterialDrop((uint)i,new string('测',96),1)).ToArray();
+    var steps=Enumerable.Range(1,900).Select(i=>new DailyStepRecord(Guid.NewGuid(),"步骤"+i,"confirmed",200,drop)).ToArray();
+    var row=new DungeonExecutionRecord(Guid.NewGuid(),"批次",now,now,"completed","ended",0,900,
+        [new(Guid.NewGuid(),"试验",900,900,900,"completed",Kind:"daily",DailySteps:steps)],
+        drop.Select(d=>d with {Quantity=900}).ToArray(),0,ExecutionFlowVersion:3);
+    journal.Write(row);
+    var retained=journal.Read().Single();
+    var detail=retained.Tasks[0].DailySteps!;
+    Assert(retained.Confirmed==900 && retained.Drops.Count==128 && retained.Drops.All(d=>d.Quantity==900) &&
+        detail[0].HistorySummarized && detail[^1].Rewards?.Count==128 && detail[0].RunId==steps[0].RunId &&
+        ExecutionPresentation.StepLine(detail[0]).Contains("精简") && DropHistory.Warning(retained,[])!.Contains("精简") &&
+        !steps[0].HistorySummarized && new FileInfo(Path.Combine(directory,"execution-runs.json")).Length<=32*1024*1024,
+        "whole batch not misleading or partially cut");
+});
 DungeonPlanRunnerChecks.Run(catalog, Check);
 ActivityExecutionChecks.Run(catalog,Check);
+var rotationDate = new DateTimeOffset(2026,12,26,12,0,0,TimeSpan.FromHours(8));
+Check("visible_routines_preserve_historical_recipes_and_local_time_boundaries", () =>
+{
+    var full=QuickDailyPlan.Create(catalog);
+    var visible=VisibleRoutineCatalog.VisibleTasks(full,rotationDate);
+    var sailing=full.Tasks.Single(t=>t.DefinitionId=="RCP-010");
+    sailing.Enabled=true;
+    var run=QuickDailyPlan.ForExecution(full,rotationDate);
+    Assert(sailing.Enabled && !run.Tasks.Single(t=>t.DefinitionId=="RCP-010").Enabled &&
+        QuickDailyPlan.HasOriginalOrder(catalog,run),"hidden saved selection");
+    Assert(full.Tasks.Count==35 && visible.Count==34 && visible.All(t=>t.DefinitionId!="RCP-010") &&
+        visible.Any(t=>t.DefinitionId=="RCP-009") && QuickDailyPlan.HasOriginalOrder(catalog,full),"template");
+    var ids=VisibleRoutineCatalog.VisibleButtons(catalog,rotationDate).Select(b=>b.Id).ToHashSet();
+    Assert(new[]{"BTN-372052385","BTN-371303364","BTN-371240294","BTN-370062325","BTN-370062318","BTN-370062313"}.All(ids.Contains)
+        && !ids.Contains("BTN-370062319") && !ids.Contains("BTN-369941439"),"routine actions");
+    var last=new DateTimeOffset(2026,12,23,15,59,59,TimeSpan.Zero);
+    Assert(CurrentEventsCatalog.ItemsAt(last).Any(x=>x.Id=="moyuan") &&
+        !CurrentEventsCatalog.ItemsAt(last.AddSeconds(1)).Any(x=>x.Id=="moyuan"),"challenge cutoff");
+    Assert(!VisibleRoutineCatalog.IsVisible("RCP-009",rotationDate.AddDays(12)) &&
+        CurrentEventsCatalog.ItemsAt(rotationDate.AddMonths(1)).Select(x=>x.Id).SequenceEqual(["jile","theme","weekend"]),"expiry");
+});
+Check("plan_filters_seasonal_tasks_at_beijing_midnight_without_mutating_saved_tasks", () =>
+{
+    var draft=DailyExecutionCatalog.CreateCurrentTemplate(catalog);
+    var sailing=draft.Tasks.Single(t=>t.DefinitionId=="RCP-010");
+    sailing.Enabled=true;
+    var view=VisibleRoutineCatalog.InSeason(draft,rotationDate);
+    Assert(view.Tasks.Count==34 && !view.Tasks.Contains(sailing) && draft.Tasks.Count==35 && sailing.Enabled,"expired template item preserved only in saved draft");
+    var available=CurrentEventsCatalog.ItemsAt(rotationDate);
+    foreach(var spec in available) draft.Tasks.Add(CurrentEventsCatalog.CreateTask(catalog,spec));
+    var regular=QuickStage.Mainline(catalog).Last().TaskFor(1,true);
+    draft.Tasks.Add(regular);
+    var giftEnd=new DateTimeOffset(2026,12,31,15,59,59,TimeSpan.Zero);
+    var raceEnd=giftEnd.AddDays(1);
+    var mazeEnd=giftEnd.AddDays(6);
+    var signEnd=giftEnd.AddDays(20);
+    foreach(var (id,end) in new[]{("EVENT-1468",giftEnd),("EVENT-1465",signEnd),("RCP-009",mazeEnd)})
+    {
+        var original=draft.Tasks.Single(t=>t.DefinitionId==id);
+        Assert(VisibleRoutineCatalog.InSeason(draft,end).Tasks.Contains(original) &&
+            !VisibleRoutineCatalog.InSeason(draft,end.AddSeconds(1)).Tasks.Contains(original),id);
+    }
+    var race=draft.Tasks.Single(t=>t.Dungeon?.StageId==371299709);
+    Assert(VisibleRoutineCatalog.IsInSeason(race,raceEnd) && !VisibleRoutineCatalog.IsInSeason(race,raceEnd.AddSeconds(1)),"seasonal dungeon");
+    Assert(VisibleRoutineCatalog.InSeason(draft,signEnd.AddSeconds(1)).Tasks.Last()==regular &&
+        VisibleRoutineCatalog.InSeason(DailyExecutionCatalog.CreateNonCombatTemplate(catalog),mazeEnd.AddSeconds(1)).Tasks.Count==8,"ordinary map and small template");
+    Assert(CurrentEventsCatalog.ItemsAt(giftEnd).Count==7 && CurrentEventsCatalog.ItemsAt(giftEnd.AddSeconds(1)).Count==6 &&
+        CurrentEventsCatalog.ItemsAt(raceEnd.AddSeconds(1)).Count==5 && CurrentEventsCatalog.ItemsAt(signEnd.AddSeconds(1)).Count==3,"cross-year rotation");
+});
+Check("imported_daily_uses_one_roll_after_claim_and_free_guardian_before_liveness",()=>
+{
+    var daily=VisibleRoutineCatalog.Template(catalog,false,rotationDate);
+    Assert(daily.Tasks.Select(t=>t.DefinitionId).SequenceEqual(new[]{"RCP-011","RCP-013","BTN-370062323","RCP-004","RCP-005","RCP-008","BTN-371303363","RCP-009","RCP-012","RCP-019","RCP-006"}),"import order");
+    Assert(daily.Tasks.All(t=>!t.Enabled && !t.Settings.AllowPointCurrency && !t.Daily.DisassembleFeathers),"dormant");
+    var guard=daily.Tasks.Single(DailyExecutionCatalog.IsAllGuardian);
+    var roll=daily.Tasks.Single(t=>t.Daily.AllowItems);
+    Assert(!guard.Settings.DoNotClear && guard.Values["count"]==1 && roll.DefinitionId=="BTN-371303363" &&
+        roll.Daily.ItemLimit==1 && roll.Daily.Count==1 && roll.Daily.ReceiveAlchemyMaterials==null,"bounded");
+    foreach(var task in daily.Tasks)task.Enabled=true;
+    validator.RequireValid(daily);
+    Assert(PlanSafety.Preview(daily,t=>t.DefinitionId)!.Contains("投掷消耗 1 枚骰子"),"confirmation");
+    var store=Store("dailyTemplateExport");
+    var path=Path.Combine(root,"exportedDaily.json");
+    store.ExportPlan(daily,path);
+    var imported=store.ImportPlan(path,out _);
+    var external=imported.Tasks.Single(t=>t.DefinitionId==roll.DefinitionId);
+    Assert(!external.Enabled && !external.Daily.AllowItems && external.Daily.ItemLimit==0,"external import resets");
+});
+Check("shop_fixed_goal_and_cap_survive_copy_without_infecting_other_actions",()=>
+{
+    var shop=catalog.Task("RCP-005").Create();
+    Assert(shop.Daily.FillShopActivity() && shop.Daily.ShopSummary().Contains("最省灵魂"),"default");
+    shop.Daily.Count=2;
+    Assert(!shop.Daily.FillShopActivity(),"legacy custom count");
+    shop.Daily.Count=3;shop.Daily.SecretShopFixed=true;shop.Daily.SecretHighStall=true;shop.Daily.SecretPriceLimit=50000;
+    var copy=JsonSerializer.Deserialize<TaskInstance>(JsonSerializer.Serialize(shop.Copy(),JsonFormat.Options),JsonFormat.Options)!;
+    Assert(!copy.Daily.FillShopActivity() && copy.Daily.SecretPriceLimit==50000 && copy.Daily.SecretHighStall==true &&
+        copy.Daily.ShopSummary().Contains("高摊") && DailyExecutionCatalog.Blocker(copy)==null,"roundtrip");
+    var other=catalog.Task("RCP-004").Create();
+    other.Daily.SecretPriceLimit=20;
+    Assert(DailyExecutionCatalog.Blocker(other)!=null,"out of scope");
+});
+Check("guardian_capacity_optional_details_are_scoped_and_bounded",()=>
+{
+    GuardianBagSpace? Read(int id,object data)=>GuardianBagSpace.Read(JsonSerializer.SerializeToElement(new {guardianCapacity=data}),id);
+    var east=new {featherRequired=10,featherFree=2,itemRequired=1,itemFree=12};
+    Assert(Read(2054,east)?.Describe().Contains("羽毛预留 10 格，剩余 2 格")==true &&
+        Read(2034,east)==null && Read(60,east)==null,"east only");
+    Assert(Read(2054,east with {featherFree=-1})==null && Read(2054,east with {itemRequired=3})==null &&
+        Read(2080,new{featherRequired=5,featherFree=8,itemRequired=2,itemFree=(int?)null})!.Describe().Contains("空位待核实"),"north continues");
+});
+Check("external_plan_resets_sensitive_rows_only_and_local_copy_keeps_permissions", () =>
+{
+    var store = Store("external");
+    var guard = DailyExecutionCatalog.CreateFreeGuardian(catalog);
+    guard.Daily.DisassembleFeathers = true;
+    var shop = catalog.Task("RCP-005").Create();
+    shop.Enabled = true; shop.Settings.AllowPointCurrency = true; shop.Settings.PointBudget = 123;
+    shop.Daily.AllowSouls = shop.Daily.AllowCooldownPurchase = shop.Daily.AllowContribution = true;
+    shop.Daily.ContributionBudget = 2; shop.Daily.SoulBudget = 345;
+    var dice = FeatureOrganization.CreateAction(catalog.Button("BTN-371303363"));
+    dice.Daily.ReceiveAlchemyMaterials = false; dice.Daily.AllowItems = true; dice.Daily.ItemLimit = 1;
+    dice.Daily.PetTeam = ["one","two","three"];
+    var spend = FeatureOrganization.CreateAction(catalog.Button("BTN-371240294"));
+    var map = QuickStage.Mainline(catalog).First().TaskFor(7, true);
+    var plan = new RoutinePlan { Tasks = [guard, shop, dice, spend, map] };
+    var path = Path.Combine(root, "external.json");
+    store.ExportPlan(plan, path);
+    var file = File.ReadAllText(path);
+    var imported = store.ImportPlan(path, out var reset);
+    Assert(reset.Count == 4 && imported.Tasks.Take(4).All(t => !t.Enabled) &&
+        imported.Tasks[4].Enabled && imported.Tasks[4].Settings.RepeatCount == 7 &&
+        imported.Tasks[4].Dungeon?.StageId == map.Dungeon?.StageId && imported.Tasks[3].Daily.Count == 200,"rows");
+    Assert(imported.Tasks.All(t => !t.Settings.AllowPointCurrency && !t.Settings.AllowActivityItems &&
+        t.Settings.PointBudget == 0 && !t.Daily.AllowItems && t.Daily.ItemLimit == 0 &&
+        !t.Daily.AllowSouls && t.Daily.SoulBudget == 0 && !t.Daily.AllowContribution &&
+        t.Daily.ContributionBudget == 0 && !t.Daily.AllowCooldownPurchase && !t.Daily.DisassembleFeathers &&
+        !t.Daily.UpgradeDifficulty && t.Daily.ReceiveAlchemyMaterials == null &&
+        t.Daily.PetTeam.All(string.IsNullOrEmpty)), "permissions");
+    Assert(plan.Copy("local").Tasks[0].Daily.DisassembleFeathers && shop.Settings.PointBudget == 123 &&
+        File.ReadAllText(path) == file && store.Load().ActivePlan.PlanId != imported.PlanId, "original or profile modified");
+    var state = store.Load();
+    imported.Tasks[1].Enabled = imported.Tasks[1].Settings.AllowPointCurrency = true;
+    imported.Tasks[1].Settings.PointBudget = 23;
+    state.ActiveProfile.Plans.Add(imported); store.Save(state);
+    Assert(store.Load().ActiveProfile.Plans.Last().Tasks[1].Settings.PointBudget == 23, "local consent lost");
+});
+Check("all_activity_controls_and_variants_obey_rotation_on_import_and_execution", () =>
+{
+    var maps = QuickStage.Options(catalog).Where(s => s.Map.ExecutionCategory == "activity").ToList();
+    var draft = new RoutinePlan { Tasks = maps.Select(s => s.TaskFor(1,true)).ToList() };
+    var path = Path.Combine(root, "activities.json");
+    var store = Store("activities");
+    store.ExportPlan(draft, path);
+    var historical = store.ImportPlan(path);
+    var current = VisibleRoutineCatalog.InSeason(historical, rotationDate);
+    Assert(historical.Tasks.Count == 25 && current.Tasks.Count == 2 &&
+        current.Tasks.All(t => t.Dungeon!.StageId is 371299709 or 372263364), "current");
+    Assert(historical.Tasks.Count(t => VisibleRoutineCatalog.InactiveReason(t,rotationDate)?.Contains("待核") == true) == 22 &&
+        historical.Tasks.Count(t => VisibleRoutineCatalog.InactiveReason(t,rotationDate)?.Contains("已关闭") == true) == 1, "reasons");
+    foreach (var v in ActivityExecutionCatalog.Variants)
+    {
+        var t = historical.Tasks.Single(t => t.Dungeon!.StageId == v.ControlId).Copy();
+        t.Dungeon!.VariantId = v.Id;
+        if (v.ControlId is 371299709 or 372263364) continue;
+        Assert(!VisibleRoutineCatalog.IsInSeason(t,rotationDate) &&
+            DailyExecutionCatalog.PlanBlocker(new() { Tasks = [t] }, rotationDate) != null &&
+            DungeonExecutionCatalog.PlanBlocker(new() { Tasks = [t] }, rotationDate) != null,"variant " + v.Id);
+    }
+    Assert(VisibleRoutineCatalog.InSeason(historical, rotationDate.AddDays(7)).Tasks.Single().Dungeon!.StageId == 372263364 &&
+        historical.Tasks.All(t => t.Enabled), "midnight or mutation");
+});
+Check("cost_preview_matches_backend_configuration", () =>
+{
+    JsonNode Row(string name) => JsonNode.Parse(File.ReadAllText(
+        Path.Combine(AppContext.BaseDirectory, $"daily-config-{name}.json")))![0]!;
+    var goods = Row("shop");
+    Assert(goods["id"]!.ToString() == "45" && goods["consumeSpirit"]!.ToString() == PlanSafety.ShopPrice.ToString()
+        && Row("common")["cancelMazeCD"]!.ToString() == PlanSafety.MazeCooldown.ToString(), "preview prices changed");
+});
+Check("progress_changes_require_review_even_without_paid_options", () =>
+{
+    var stage=QuickStage.Mainline(catalog).First();
+    var normal=stage.TaskFor(2,false);
+    var clear=stage.TaskFor(3,true);
+    var spiral=QuickStage.Options(catalog).First(s=>DungeonExecutionCatalog.IsSpiral(s.Map)).TaskFor(1,false);
+    string? Review(params TaskInstance[] items) => PlanSafety.Preview(new(){Tasks=items.ToList()},t=>DungeonExecutionCatalog.Find(t)?.Name??"?");
+    Assert(Review(normal)==null && Review(clear)?.Contains("存档进度（计划 3 轮）")==true &&
+        Review(spiral)?.Contains("通关模式")==true,"clear and forced clear");
+    clear.Enabled=false;
+    Assert(Review(normal,clear)==null,"disabled map excluded");
+});
+Check("cost_preview_counts_per_task_dynamic_unknown_and_inactive_exclusions", () =>
+{
+    var spend = FeatureOrganization.CreateAction(catalog.Button("BTN-371240294"));
+    var gift = catalog.Task("RCP-009").Create();
+    var donate = catalog.Task("RCP-004").Create();
+    var shop = catalog.Task("RCP-005").Create();
+    var learn = catalog.Task("RCP-011").Create();
+    var plan = new RoutinePlan { Tasks = [spend,gift,donate,shop,learn] };
+    foreach (var t in plan.Tasks) t.Enabled = true;
+    donate.Daily.Count = 2;
+    string? Preview(DateTimeOffset at) => PlanSafety.Preview(VisibleRoutineCatalog.InSeason(plan, at), t => t.DefinitionId);
+    var text = Preview(rotationDate)!;
+    Assert(text.Contains($"{1_000_022_000:N0}") && text.Contains("× 200") && text.Contains("待定") &&
+        text.Contains("实时商品") && text.Contains("VIP"), "total or quote");
+    spend.Enabled = donate.Enabled = false;
+    text = Preview(rotationDate.AddDays(15))!;
+    Assert(!text.Contains("已知灵魂") && text.Contains("待定") && !text.Contains("解除冷却"), "dynamic only");
+    shop.Enabled = learn.Enabled = false;
+    Assert(Preview(rotationDate.AddDays(15)) == null, "none");
+    spend.Enabled = true; spend.Daily.Count = 10000;
+    Assert(Preview(rotationDate)!.Contains($"{50_000_020_000L:N0}"), "64-bit");
+});
+Check("cost_preview_lists_caps_and_save_changes", () =>
+{
+    var t = FeatureOrganization.CreateAction(catalog.Button("BTN-371303363"));
+    t.Daily.ReceiveAlchemyMaterials = false;
+    t.Settings.AllowActivityItems = t.Settings.AllowPointCurrency = t.Daily.AllowItems = t.Daily.AllowContribution = true;
+    t.Settings.PointBudget = 123; t.Daily.ItemLimit = 11; t.Daily.ContributionBudget = 42;
+    var guard = DailyExecutionCatalog.CreateFreeGuardian(catalog);
+    guard.Daily.DisassembleFeathers = true;
+    var text = PlanSafety.Preview(new() { Tasks = [t, guard] }, x => x.DefinitionId)!;
+    Assert(new[] {"关闭丹药", "分解", "活动道具", "点券上限合计 123", "贡献上限合计 42", "道具上限合计 11"}.All(text.Contains), "caps");
+});
+Check("hidden_task_capacity_undo_checks_identity_order_and_plan", () =>
+{
+    var plan=new RoutinePlan { Tasks=Enumerable.Range(0,500).Select(_=>catalog.Task("RCP-010").Create()).ToList() };
+    validator.RequireValid(plan);
+    var before=plan.Tasks.ToArray();
+    var old=before[201]; old.Enabled=true;
+    Assert(VisibleRoutineCatalog.InSeason(plan,rotationDate).Tasks.Count==0,"hidden");
+    var deleted=PlanTaskEdits.Remove(plan,new HashSet<Guid>{old.InstanceId});
+    Assert(plan.Tasks.Count==499 && !plan.Tasks.Contains(old),"release capacity");
+    Reject(()=>PlanTaskEdits.Restore(plan.Copy("other"),deleted));
+    plan.Tasks.Add(old.Copy());
+    Reject(()=>PlanTaskEdits.Restore(plan,deleted));
+    Assert(plan.Tasks.Count==500 && !plan.Tasks.Contains(old),"no partial restore");
+    plan.Tasks.RemoveAt(499);
+    PlanTaskEdits.Restore(plan,deleted);
+    Assert(before.SequenceEqual(plan.Tasks) && plan.Tasks[201].Enabled,"undo");
+});
+Check("live_rotation_overrides_old_cutoffs_and_observes_beijing_weekends", () =>
+{
+    var begin = new DateTimeOffset(2027,1,9,0,0,0,TimeSpan.FromHours(8));
+    var end = begin.AddDays(3).AddSeconds(-1);
+    object Slot(string key,DateTimeOffset from,DateTimeOffset to,params int[] days) =>
+        new { key, start=from, end=to, days };
+    var calendar=RoutineCalendar.Parse(JsonSerializer.SerializeToElement(new [] {
+        Slot("map:1014", begin.AddMonths(-1),begin.AddDays(-7),0,1,2,3,4,5,6),
+        Slot("map:1014",begin,end,0,1,2,3,4,5,6),Slot("maze",begin,end,0,1,2,3,4,5,6),
+        Slot("map:2083",begin,end,0,1,2,3,4,5,6),Slot("weekend-buff",begin,end,0,5,6),
+        Slot("spring-ladder",begin,end,0,1,2,3,4,5,6), Slot("sailing",begin,end,0,6) }));
+    RoutineMoment At(DateTimeOffset t)=>new(t.ToUniversalTime(),calendar);
+    var now=At(begin);
+    Assert(CurrentEventsCatalog.ItemsAt(now).Any(s=>s.Id=="christmas") &&
+        !CurrentEventsCatalog.ItemsAt(At(begin.AddSeconds(-1))).Any(s=>s.Id=="christmas") &&
+        !CurrentEventsCatalog.ItemsAt(At(end.AddSeconds(1))).Any(s=>s.Id=="christmas"),"return");
+    Assert(VisibleRoutineCatalog.IsVisible("RCP-009",now) && VisibleRoutineCatalog.IsVisible("BTN-370062318",now) &&
+        VisibleRoutineCatalog.IsVisible("RCP-010",now) && !VisibleRoutineCatalog.IsVisible("RCP-010",At(begin.AddDays(2))) &&
+        !VisibleRoutineCatalog.WeekendAvailable(At(begin.AddDays(2))),"weekend");
+    var t=QuickStage.SlotOptions(catalog).Single(x=>x.Map.MapId==2083).TaskFor(1,true);
+    Assert(CurrentEventsCatalog.IsActiveDungeonAt(369540338,now) &&
+        VisibleRoutineCatalog.IsInSeason(t,now) && DailyExecutionCatalog.PlanBlocker(new(){Tasks=[t]},now)==null,"return map");
+    Assert(VisibleRoutineCatalog.IsVisible("BTN-369941437",now) &&
+        !VisibleRoutineCatalog.IsVisible("BTN-371026622",now),"ladder alias");
+    t.Dungeon!.VariantId="default";
+    Assert(!VisibleRoutineCatalog.IsInSeason(t,now),"variant isolation");
+    Assert(!VisibleRoutineCatalog.IsVisible("RCP-009",begin),"offline fallback");
+});
+Check("missing_live_calendar_does_not_open_unverified_events", () =>
+{
+    foreach(var raw in new[]{"[]","null","[{}]","[null]","[{\"key\":\"maze\",\"days\":[8]}]"})
+    {
+        var at=new RoutineMoment(rotationDate,RoutineCalendar.Parse(JsonSerializer.Deserialize<JsonElement>(raw)));
+        var maze=catalog.Task("RCP-009").Create();maze.Enabled=true;
+        Assert(DailyExecutionCatalog.PlanBlocker(new(){Tasks=[maze]},at)?.Contains("待核")==true &&
+            !VisibleRoutineCatalog.IsVisible("RCP-009",at) && !VisibleRoutineCatalog.IsVisible("EVENT-1465",at) &&
+            VisibleRoutineCatalog.ActivityBlocker(371299709,at)?.Contains("待核")==true &&
+            VisibleRoutineCatalog.IsVisible("RCP-004",at),"unknown");
+    }
+    Assert(VisibleRoutineCatalog.Template(catalog,false,rotationDate).Tasks.Count==11 &&
+        VisibleRoutineCatalog.Template(catalog,false,rotationDate.AddDays(12)).Tasks.Count==10 &&
+        VisibleRoutineCatalog.Template(catalog,true,rotationDate.AddDays(12)).Tasks.Count==33,"template counts");
+});
+Check("survival_local_answers_never_become_online_authorization", () =>
+{
+    var start=SurvivalAttributes.From(SurvivalPreview.Starters[0].Values);
+    var questions=new[]{1001,2005,2008,3003,3004,3009,4001,4002,4006,5004};
+    var manual=SurvivalPreview.Solve(questions,start,[1,1,2,1,1,2,1,1,2,2]);
+    Assert(manual is { Score:94 } && manual.Steps.Count==10,"replay");
+    var alt=SurvivalPreview.Solve(questions,start,Enumerable.Repeat(4,10).ToArray());
+    Assert(alt!.Steps.All(s=>s.Answer==4) && alt.Score<=manual!.Score,"chosen path");
+    foreach(var values in new[] {new[]{0},new[]{1,2},new[]{5}})
+    {
+        try { SurvivalPreview.Solve([1001],start,values); throw new Exception("invalid answers"); }
+        catch(ArgumentException) { }
+    }
+    var task=catalog.Task("RCP-007").Create();
+    task.Daily.Answers[0]=2;
+    Assert(DailyExecutionCatalog.Blocker(task)!=null,"custom answers");
+    task.Daily=DailyExecutionCatalog.Defaults(task.Kind,task.DefinitionId);
+    Assert(DailyExecutionCatalog.Blocker(task)==null,"today free");
+});
+Check("alchemy_historical_entry_not_permanent_and_known_return_is_time_bounded", () =>
+{
+    const string id="BTN-372553779";
+    Assert(!VisibleRoutineCatalog.IsVisible(id,rotationDate.AddMonths(-2)) &&
+        !VisibleRoutineCatalog.IsVisible(id,rotationDate) &&
+        !VisibleRoutineCatalog.VisibleButtons(catalog,rotationDate).Any(b=>b.Id==id),
+        "old bundled dates cannot restore the alchemy tab without a verified window");
+    var data=JsonSerializer.SerializeToElement(new[]{new { key="alchemy",start=rotationDate,end=rotationDate.AddDays(1),days=new[]{0,6} }});
+    var calendar=RoutineCalendar.Parse(data);
+    Assert(!VisibleRoutineCatalog.IsVisible(id,rotationDate) &&
+        VisibleRoutineCatalog.IsVisible(id,new RoutineMoment(rotationDate,calendar)) &&
+        !VisibleRoutineCatalog.IsVisible(id,new RoutineMoment(rotationDate.AddDays(1).AddSeconds(1),calendar)),"alchemy gate");
+});
+Check("shop_active_windows_preserve_raw_catalog", () =>
+{
+    Assert(ShopPreviewCatalog.ActiveOffers(rotationDate).Count==45 &&
+        ShopPreviewCatalog.ActiveOffers("souls",rotationDate).Count==31 &&
+        ShopPreviewCatalog.ActiveOffers("theme",rotationDate).Count==14 &&
+        ShopPreviewCatalog.ActiveOffers("mid-autumn",rotationDate).Count==0 &&
+        ShopPreviewCatalog.ActiveCategories(rotationDate).Select(x=>x.Id).SequenceEqual(["souls","theme"]) &&
+        ShopPreviewCatalog.Categories.Count==3 && ShopPreviewCatalog.Offers.Count==96,"active");
+});
+Check("mainline_range_respects_reference_and_longer_manual_delays", () =>
+{
+    Assert(QuickStage.RecommendedClearRangeDelayMs(catalog,1,39)==3000 &&
+        QuickStage.RecommendedClearRangeDelayMs(catalog,39,45)==20000,"range defaults");
+    var tasks=QuickStage.ClearRange(catalog,1,66,1610).Tasks;
+    Assert(QuickStage.Mainline(catalog).All(s=>tasks[s.Map.MapId-1].Settings.SettlementDelayMs ==
+        Math.Max(1610,MapEligibilityCatalog.RecommendedSettlementMs(s.Map))),"per map");
+    Assert(tasks[39].Settings.SettlementDelayMs==20000 && tasks[43].Settings.SettlementDelayMs==20000 &&
+        QuickStage.ClearRange(catalog,40,45,25000).Tasks.All(t=>t.Settings.SettlementDelayMs==25000),"floor");
+});
+Check("dice_setting_copy_and_binding", () =>
+{
+    var dice=FeatureOrganization.CreateAction(catalog.Button("BTN-371303364"));
+    Assert(dice.Daily.ReceiveAlchemyMaterials==null,"default");
+    dice.Daily.ReceiveAlchemyMaterials=false;
+    var copy=JsonSerializer.Deserialize<TaskInstance>(JsonSerializer.Serialize(dice.Copy(),JsonFormat.Options),JsonFormat.Options)!;
+    Assert(copy.Daily.ReceiveAlchemyMaterials==false && DailyExecutionCatalog.Blocker(copy)==null,"copy");
+    copy.DefinitionId="BTN-370062325";
+    Assert(DailyExecutionCatalog.Blocker(copy)!=null,"dice only");
+});
+Check("feather_preview_selects_complete_authorized_quality_sets", () =>
+{
+    uint[] codes=[1,2,3,4,6,7];
+    var rows=codes.Select(q=>new GameInventoryItem(690000001+1000000*q,"羽毛","羽毛",1,"",null,
+        new Dictionary<string,double>(),QualityCode:q,Locked:false)).ToArray();
+    var keys=new Dictionary<string,string>{{"1,2,3",Guid.NewGuid().ToString("N")},{"2,4",Guid.NewGuid().ToString("N")}};
+    var view=new GameInventoryReadback(new("p","a","s","1"),rotationDate,null,null,Feathers:new(60,6,rows),FeatherKeys:keys);
+    var plan=EquipmentOrganization.PreviewFeatherDisassembly(view,[2,4])!;
+    var keep=rows.Where(r=>r.QualityCode is not (2 or 4)).ToArray();
+    var after=view with {ObservedAt=rotationDate.AddSeconds(1),Feathers=new(60,4,keep)};
+    Assert(plan.Matches(view) && plan.Confirmed(view,new("completed",after)) &&
+        !plan.Confirmed(view,new("accepted",after)) &&
+        !plan.Confirmed(view,new("completed",after with {ObservedAt=rotationDate})) &&
+        !plan.Confirmed(view,new("completed",after with {Save=view.Save with {SaveId="other"}})) &&
+        !plan.Confirmed(view,new("completed",after with {Feathers=new(60,3,keep.Take(3).ToArray())})) &&
+        !plan.Confirmed(view,new("completed",after with {Feathers=new(60,4,keep.Select(r=>r with {Locked=true}).ToArray())})) &&
+        !plan.Confirmed(view,new("completed",after with {SaleProtected=true})) &&
+        !plan.Matches(view with {Feathers=new(null,6,rows)}) &&
+        !plan.Matches(view with {SaleProtected=true}) && !plan.Matches(view with {Feathers=new(60,5,rows)}),"reconcile whole tier");
+    Assert(EquipmentOrganization.FeatherQualityCodes.SequenceEqual(codes) &&
+        EquipmentOrganization.FeatherQualityName(1)=="雪鸟之羽（优秀·绿）" &&
+        EquipmentOrganization.FeatherQualityName(7)=="赤乌之羽（上古·橙）" &&
+        EquipmentOrganization.FeatherQualityName(5)==EquipmentOrganization.UnknownQuality &&
+        EquipmentOrganization.FeatherQualityOrder.Take(6).Select(s=>s[..2]).SequenceEqual(["雪鸟","蓝凫","紫燕","金鹏","彤鹤","赤乌"]),"tiers");
+    Assert(EquipmentOrganization.PreviewFeatherDisassembly(view)!.Rows.SequenceEqual(rows.Take(3)) &&
+        EquipmentOrganization.PreviewFeatherDisassembly(view,[4,2])!.ActionKey==keys["2,4"],"subsets");
+    foreach(uint[] selection in new uint[][]{[],[1,1],[6],[7],[2,3]})
+        Assert(EquipmentOrganization.PreviewFeatherDisassembly(view,selection)==null,"unauthorized");
+    rows[1]=rows[1] with {Locked=true};
+    Assert(EquipmentOrganization.PreviewFeatherDisassembly(view)==null,"locked");
+});
+Check("guide_phase_boundaries_official_calendar_priority",()=>
+{
+    DateTimeOffset Time(int year,int month,int day,int hour=0)=>new(year,month,day,hour,0,0,TimeSpan.FromHours(8));
+    var current=Time(2026,12,26,20);
+    Assert(EventGuide.At(current).Count==7 && EventGuide.At(current).Count(x=>x.Paid)==2,"guide rotation");
+    foreach(var (id,start,end) in new[]{
+        ("triple-gift",Time(2026,12,25,11),Time(2027,1,11)),("recharge-return",Time(2026,12,17),Time(2027,1,7)),
+        ("beast-invasion",Time(2026,12,24),Time(2027,1,21)),("zhuxie-replay",Time(2026,12,24),Time(2027,1,7)),
+        ("horse-collect",Time(2026,12,24),Time(2027,1,4)),("box-sign",Time(2026,12,1),Time(2027,1,1)),
+        ("christmas-giving",Time(2026,12,17),Time(2027,1,2))})
+    {
+        bool Has(DateTimeOffset date)=>EventGuide.At(date).Any(x=>x.Id==id);
+        Assert(!Has(start.AddSeconds(-1)) && Has(start) && Has(end.AddMilliseconds(-1)) && !Has(end),id);
+    }
+    Assert(EventGuide.At(Time(2027,1,1)).Single(g=>g.Id=="triple-gift").Name.Contains("达标后") &&
+        EventGuide.At(Time(2027,1,21)).Count==0,"registration versus collection");
+    var empty=new RoutineMoment(current,RoutineCalendar.Parse(System.Text.Json.JsonSerializer.SerializeToElement(Array.Empty<int>())));
+    Assert(EventGuide.At(empty).All(x=>x.Id=="triple-gift") && !EventGuide.WeatherKnown(empty) &&
+        !EventGuide.ShowCalendar(empty) && BeastInvasion.Preview(66,empty)==null,"unverified state only permits published announcement");
+    var begin=current.AddHours(-1);
+    var endAt=current.AddHours(1);
+    var cal=RoutineCalendar.Parse(System.Text.Json.JsonSerializer.SerializeToElement(
+        new[]{"beast-invasion","yunxiao-sign","yunxiao-rewards","weather-v596"}.Select(key=>new {key,start=begin,end=endAt,days=new[]{6}})));
+    var online=new RoutineMoment(current,cal);
+    Assert(EventGuide.At(online).Any(x=>x.Id=="beast-invasion") && EventGuide.WeatherKnown(online) &&
+        EventGuide.ShowCalendar(online) && BeastInvasion.Preview(66,online)!=null &&
+        BeastInvasion.Preview(66,new(endAt.AddSeconds(1),cal))==null,"live dates");
+});
+Check("event_guide_daily_gifts_weather_and_sanitized_inventory",()=>
+{
+    var now=new DateTimeOffset(2026,12,26,12,15,0,TimeSpan.Zero);
+    Assert(EventGuide.WeatherNow(now).Contains("可获宝石") &&
+        EventGuide.WeatherNow(now.AddHours(-3)).Contains("可获强化石") &&
+        EventGuide.WeatherNow(now.AddHours(1)).Contains("明天  10:00") &&
+        EventGuide.WeatherNow(now.AddDays(1).AddHours(1)).Contains("明天  19:00"),"hour rollover");
+    Assert(EventGuide.SignReward(new(2026,12,26))=="羽枝 ×10" &&
+        EventGuide.SignReward(new(2027,1,20))=="还魂丹 ×1" &&
+        EventGuide.SignReward(new(2027,1,21))==null && EventGuide.SignReward(new(2026,12,23))==null &&
+        Enumerable.Range(0,28).All(i=>EventGuide.SignReward(EventGuide.SignStart.AddDays(i))!=null),"28 days");
+    EventInventory? Read(object o)=>EventInventory.Read(System.Text.Json.JsonSerializer.SerializeToElement(o));
+    var sample=Read(new{gifts=new[]{1,2,3,4,5,6},stars=new[]{5,4,3,2,1},beastBoxes=8,
+        mountLevel=90,horseRemaining=0,mazeOpened=new[]{1,8},mazeCooldownUntil=now.AddMinutes(2).ToUnixTimeMilliseconds()});
+    Assert(sample?.HorseRemaining==0 && EventGuide.At(now,sample).Single(x=>x.Id=="christmas-giving").Observation!.Contains("20 件") &&
+        EventGuide.MazeHint(now,sample)!.Contains("20:17:00") && !EventGuide.MazeHint(now.AddMinutes(2),sample)!.Contains("冷却"),"stock and cooldown");
+    Assert(Read(new{horseRemaining=4})==null && Read(new{mazeOpened=new[]{1,1}})==null &&
+        Read(new{stars=new[]{1}})==null && Read(new{mountLevel=-1})==null &&
+        Read(new{gifts="bad"})==null && Read(new{beastBoxes=-1})==null,"invalid optional data");
+});
+Check("event_mall_and_flower_preview_expire_and_stay_read_only",()=>
+{
+    DateTimeOffset At(int month,int day)=>new(month==12 ? 2026:2027,month,day,0,0,0,TimeSpan.FromHours(8));
+    var offers=EventMall.At(At(12,26));
+    Assert(offers.Count==38 && offers.Select(x=>x.Id).Distinct().Count()==38 &&
+        offers.Count(x=>x.Note!=null)==6 && offers.Single(x=>x.Currency=="灵魂").Price==24000 &&
+        offers.Single(x=>x.Id==30047).Price==3200,"inventory");
+    foreach(var (day,expected) in new[]{(1,24),(2,9),(3,9),(4,1),(10,1),(11,0)})
+        Assert(EventMall.At(At(1,day)).Count==expected,"closing dates");
+    Assert(EventMall.At(At(12,23)).Count==0 && EventMall.At(At(1,1).AddMilliseconds(-1)).Count==38,"subsecond");
+    Assert(EventMall.At(At(12,25).AddHours(11).AddSeconds(-1)).Count==37 &&
+        EventMall.At(At(12,25).AddHours(11)).Single(x=>x.Id==30048).Price==1000,"announcement start time");
+    var list=EventGuide.FlowerOffers;
+    Assert(list[0].Estimate(39,0)==1 && list[1].Estimate(70,1)==0 && list[2].Estimate(71,30)==6 &&
+        list[3].Estimate(9,1)==4 && list[3].Estimate(23,null)==null && list[3].Estimate(null,0)==null &&
+        list[2].Estimate(99,37)==null,"only complete inputs admit estimates");
+    Assert(EventInventory.Read(JsonSerializer.SerializeToElement(new {flowerWeekly=new[]{3,0,0,0}}))==null &&
+        EventInventory.Read(JsonSerializer.SerializeToElement(new {flowerWeekly=new[]{1,0,0}}))==null &&
+        EventInventory.Read(JsonSerializer.SerializeToElement(new {flowerSeals=-3}))==null,"bounds");
+});
+Check("beast_invasion_81_real_entrances_only",()=>
+{
+    var now=rotationDate;
+    var found=QuickStage.SlotOptions(catalog).Where(s=>s.Matches("凶兽宝箱",now)).ToArray();
+    Assert(BeastInvasion.Count==81 && found.Length==81 && found.Count(s=>s.IsMainline)==47 &&
+        found.All(s=>s.Map.SpecialEntranceId==0 && s.Map.ControlId is not (372446793 or 372446803) &&
+        s.DescriptionAt(now).Contains("凶兽入侵") && !s.Drops!.Items.Contains("凶兽宝箱")),"map labels");
+    foreach(var (id,percent) in new[]{(17,4),(20,5),(23,6),(30,7),(300,8),(360,9),(66,10),(602,10)})
+        Assert(BeastInvasion.Preview(id,now)?.Contains($"{percent}%")==true,"map probability");
+    Assert(new[]{29,39,46,460,1053,999}.All(id=>BeastInvasion.Preview(id,now)==null) &&
+        BeastInvasion.Preview(66,now.AddMonths(1))==null && BeastInvasion.Preview(66,now.AddDays(-3))==null,"closed and unrelated");
+    foreach(var map in found)validator.RequireValid(new RoutinePlan{Tasks=[map.TaskFor(1,true)]});
+});
+Check("maze_event_is_individual_only_and_previews_confirmed_cost",()=>
+{
+    var spec=CurrentEventsCatalog.ItemsAt(rotationDate).Single(x=>x.Id=="maze");
+    var task=CurrentEventsCatalog.CreateTask(catalog,spec);
+    var plan=new RoutinePlan{Tasks=[task]};
+    Assert(!spec.IncludeInBatch && task.Enabled && !task.Settings.AllowPointCurrency &&
+        DailyExecutionCatalog.Definition(task)?.Operation=="maze" &&
+        PlanSafety.Preview(plan,_=>"迷宫")?.Contains("20,000")==true,"maze opt-in and existing cost gate");
+    Assert(!CurrentEventsCatalog.ItemsAt(rotationDate.AddDays(12)).Any(s=>s.Id=="maze"),"maze closed");
+});
 Check("current_events_active_rotation_and_protocol_bindings", () =>
 {
-    Assert(CurrentEventsCatalog.Items.Select(s => s.Id).SequenceEqual(["christmas","moyuan","jile","theme","weekend","yunxiao","christmas-gift"]), "rotation");
-    Assert(CurrentEventsCatalog.ActiveDungeonControlIds.SetEquals([371299709,372070188,372263364]) &&
+    Assert(CurrentEventsCatalog.ItemsAt(rotationDate).Select(s => s.Id).SequenceEqual(["christmas","jile","theme","weekend","yunxiao","christmas-gift","maze"]), "rotation");
+    Assert(CurrentEventsCatalog.ActiveDungeonControlIds.SetEquals(CurrentEventsCatalog.Items.Where(s=>s.Kind=="dungeon").Select(s=>s.ControlId!.Value)) &&
         CurrentEventsCatalog.ActiveDungeonControlIds.All(id => ActivityExecutionCatalog.Choices(id).Any(v => v.Id == "default")) &&
-        !CurrentEventsCatalog.IsActiveDungeon(369433449), "active controls");
+        !CurrentEventsCatalog.IsActiveDungeon(369433449) && ActivityExecutionCatalog.Choices(372070188).Any(v => v.Map.ActivityOperation=="zhu-xie"), "active controls");
 });
 Check("current_events_default_plan_valid_and_executable", () =>
 {
-    var plan = new RoutinePlan { Tasks = CurrentEventsCatalog.Items.Select(s => CurrentEventsCatalog.CreateTask(catalog,s)).ToList() };
+    var plan = new RoutinePlan { Tasks = CurrentEventsCatalog.ItemsAt(rotationDate).Select(s => CurrentEventsCatalog.CreateTask(catalog,s)).ToList() };
     validator.RequireValid(plan);
     Assert(plan.Tasks.All(t => t.Enabled && !t.Settings.DoNotClear && !t.Settings.AllowPointCurrency && DailyExecutionCatalog.Blocker(t) == null) &&
-        DailyExecutionCatalog.PlanBlocker(plan) == null && plan.Tasks.Take(3).All(t => DungeonExecutionCatalog.Blocker(t) == null), "execution");
+        DailyExecutionCatalog.PlanBlocker(plan, rotationDate) == null && plan.Tasks.Take(2).All(t => DungeonExecutionCatalog.Blocker(t) == null), "execution");
     Assert(plan.Tasks[0].Settings is { RepeatMode:"available", DoNotClear:false, OnInsufficient:"skip" } &&
         DungeonExecutionCatalog.Find(plan.Tasks[0])?.MapId == 1014 &&
-        plan.Tasks[1].Settings is { RepeatMode:"available", DoNotClear:false, OnInsufficient:"skip" } &&
-        DungeonExecutionCatalog.Find(plan.Tasks[1])?.ActivityOperation == "zhu-xie" &&
-        plan.Tasks[2].Settings is { RepeatMode:"fixed", RepeatCount:1, DoNotClear:false } &&
-        DungeonExecutionCatalog.Find(plan.Tasks[2])?.MapId == 2173 &&
-        plan.Tasks[3].DefinitionId == "RCP-014" && plan.Tasks[3].Values["count"] == 3 && plan.Tasks[3].Values["target"] == 3 &&
-        plan.Tasks[4].DefinitionId == "BTN-370062323", "event defaults");
+        plan.Tasks[1].Settings is { RepeatMode:"fixed", RepeatCount:1, DoNotClear:false } &&
+        DungeonExecutionCatalog.Find(plan.Tasks[1])?.MapId == 2173 &&
+        plan.Tasks[2].DefinitionId == "RCP-014" && plan.Tasks[2].Values["count"] == 3 && plan.Tasks[2].Values["target"] == 3 &&
+        plan.Tasks[3].DefinitionId == "BTN-370062323", "event defaults");
 });
 Check("current_events_custom_card_settings_valid_and_independent", () =>
 {
-    var specs = CurrentEventsCatalog.Items;
-    Assert(specs[2].MaxCount == 5 && specs[2].Badge == "当期试炼 · 每周 5 次奖励", "weekly cap");
-    try { CurrentEventsCatalog.CreateTask(catalog,specs[2],6); throw new Exception("sixth reward"); }
+    var specs = CurrentEventsCatalog.ItemsAt(rotationDate);
+    Assert(specs[1].MaxCount == 5 && specs[1].Badge == "当期试炼 · 每周 5 次奖励", "weekly cap");
+    try { CurrentEventsCatalog.CreateTask(catalog,specs[1],6); throw new Exception("sixth reward"); }
     catch (ArgumentOutOfRangeException) { }
     var custom = new RoutinePlan { Tasks = [
         CurrentEventsCatalog.CreateTask(catalog,specs[0],2,"fixed"),
-        CurrentEventsCatalog.CreateTask(catalog,specs[2],5),
-        CurrentEventsCatalog.CreateTask(catalog,specs[3],1,targetIndex:0)] };
+        CurrentEventsCatalog.CreateTask(catalog,specs[1],5),
+        CurrentEventsCatalog.CreateTask(catalog,specs[2],1,targetIndex:0)] };
     validator.RequireValid(custom);
     Assert(custom.Tasks.All(t => DailyExecutionCatalog.Blocker(t) == null) &&
         custom.Tasks[0].Settings is { RepeatMode:"fixed", RepeatCount:2, DoNotClear:false } &&
         custom.Tasks[1].Settings is { RepeatCount:5, DoNotClear:false } &&
         custom.Tasks[2].Values["count"] == 1 && custom.Tasks[2].Values["target"] == 0 &&
-        CurrentEventsCatalog.CreateTask(catalog,specs[3]).Values["target"] == 3, "custom values");
+        CurrentEventsCatalog.CreateTask(catalog,specs[2]).Values["target"] == 3, "custom values");
 });
 Check("current_event_free_claims_roundtrip_and_reject_spend", () =>
 {
     foreach (var id in new[] { "EVENT-1465", "EVENT-1468" })
     {
-        var spec = CurrentEventsCatalog.Items.Single(s => s.DefinitionId == id);
+        var spec = CurrentEventsCatalog.ItemsAt(rotationDate).Single(s => s.DefinitionId == id);
         var task = CurrentEventsCatalog.CreateTask(catalog, spec);
         var copy = JsonSerializer.Deserialize<TaskInstance>(JsonSerializer.Serialize(task, JsonFormat.Options), JsonFormat.Options)!;
         validator.RequireValid(new RoutinePlan { Tasks = [copy] });

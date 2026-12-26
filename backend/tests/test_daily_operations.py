@@ -63,6 +63,9 @@ class DailyOperationsTests(unittest.TestCase):
         self.assertEqual(j.ctx.calls, [])
 
     def test_all_original_selector_combinations_use_audited_paths(self):
+        import json
+        from pathlib import Path
+        ROHAN_MAPS=json.loads((Path(__file__).resolve().parents[1]/"rohan-execution-maps.json").read_text(encoding="utf8"))
         for row in d.DATA['cases']:
             with self.subTest(case=(row['definitionId'],row['target'],row['mode'])):
                 j=job(row['definitionId']);j.values.update(target=row['target'])
@@ -72,6 +75,10 @@ class DailyOperationsTests(unittest.TestCase):
                 j.prepare()
                 for n in range(len(j.steps)):j.execute(n,str(uuid.uuid4()))
                 expected=[(b['phases'],b['entranceId']) for b in row['battles'] for _ in range(2 if b['countFromField'] else b['count'])]
+                if row['definitionId']=='RCP-020':
+                    actual=6002+row['target']+100*row['mode']
+                    if not any(m['mapId']==actual for m in ROHAN_MAPS):
+                        expected=[]
                 self.assertEqual(calls,expected)
                 if not expected:self.assertEqual(j.execute(0,str(uuid.uuid4()))['outcome'],'SelectionUnavailable')
 
@@ -127,6 +134,18 @@ class DailyOperationsTests(unittest.TestCase):
         self.assertEqual(len(d.DEFINITIONS),87)
         self.assertEqual((Path(__file__).resolve().parents[2] / 'backend/daily-operations.json').read_bytes(),(Path(__file__).resolve().parents[2] / 'src/DreamAssistant.Core/Data/daily-operations.json').read_bytes())
 
+    def test_v596_main_quest_continuation_and_updated_catalog(self):
+        tables = Path(__file__).resolve().parent.parent
+        def load(name):
+            return json.loads((tables / ('daily-config-'+name+'.json')).read_text(encoding='utf8'))
+        main = {q['id']:q for q in load('tasktype') if q['taskClass']=='0'}
+        self.assertEqual(main['65']['nextTaskId'], '66')
+        self.assertEqual((main['66']['preTaskId'],main['66']['targetId']),('65','1053'))
+        common=load('common')[0]
+        self.assertEqual((common['levelMax'],common['skillLevelMax']),('140','31'))
+        self.assertEqual(common['featherResolveQuality'],'1;2;3;4')
+        self.assertIn('31级',next(row for row in load('learnskill') if row['id']=='22')['describe'])
+
     def test_permission_budgets_block_before_mutation(self):
         for identity in ['BTN-370062325','BTN-371303363']:
             j=job(identity,'action');j.prepare();result=j.execute(0,str(uuid.uuid4()))
@@ -144,16 +163,195 @@ class DailyOperationsTests(unittest.TestCase):
         self.assertEqual(len(c.calls),200);self.assertEqual(sum(r['costs'][0]['amount'] for r in results[:200]),1_000_000_000)
         self.assertEqual(sum(r['rewards'][0]['quantity'] for r in results[:200]),200)
 
-    def test_maze_auto_cancels_two_cooldowns_without_old_soul_opt_in(self):
-        j=job('RCP-009');j.prepare()
-        j.ctx.reply=lambda r,b:{'code':200,'spirit':j.ctx.resources['values']['souls']-10000} if 'cancel' in r else {'code':200,'item':{'id':1,'count':1}}
-        results=[j.execute(n,str(uuid.uuid4())) for n in range(3)]
-        self.assertTrue(all(r['status']=='confirmed' for r in results))
-        self.assertEqual(sum(c['amount'] for r in results for c in r['costs']),20000)
-        self.assertEqual([r for r,_ in j.ctx.calls],['scene.playerSecondHandler.getTreasures','scene.playerSecondHandler.cancelTreasuresCd','scene.playerSecondHandler.getTreasures','scene.playerSecondHandler.cancelTreasuresCd','scene.playerSecondHandler.getTreasures'])
-        j.ctx.resources['values']['souls']=9999;before=len(j.ctx.calls)
-        self.assertEqual(j.execute(1,str(uuid.uuid4()))['outcome'],'InsufficientResources')
-        self.assertEqual(len(j.ctx.calls),before)
+    def _maze_fixture(self, info=None, *, souls=30000, prize=None, failure=None, shortcut=False):
+        from activity_calendar import CHINA
+        from types import SimpleNamespace
+        ctx=Context()
+        ctx.now=datetime(2026,12,26,12,0,tzinfo=CHINA)
+        ctx.session=SimpleNamespace(activity_windows={
+            'maze':('迷宫寻宝',ctx.now-timedelta(days=1),datetime(2027,1,6,23,59,59,tzinfo=CHINA),range(7))})
+        ctx.record['time']=int(ctx.now.timestamp()*1000)
+        ctx.resources['values']['souls']=souls
+        board={'openNum':[], 'itemId':0} if info is None else info
+        ctx.record['treasureInfo']=board
+        def reply(route,body):
+            if route.endswith('cancelTreasuresCd'):
+                if failure=='timeout':raise TimeoutError()
+                if failure!='still-cooling':
+                    board.pop('cdTime',None)
+                    board['nextTime']=0
+                if failure!='no-debit':
+                    ctx.resources['values']['souls']-=10000
+                if failure=='wrong-slot':
+                    ctx.record['_id']='other'
+                if failure=='changed-board':
+                    board['openNum'].append(8)
+                if failure=='wrong-receipt':
+                    return {'code':200,'spirit':ctx.resources['values']['souls']-100}
+                if failure=='explicit':
+                    return {'code':200,'spirit':ctx.resources['values']['souls']}
+                return {'code':200}
+            self.assertTrue(route.endswith('getTreasures'))
+            n=body['openNum']
+            if failure=='rejected' or (failure=='post-cancel' and n==2):
+                return {'code':500,'error':'拒绝'}
+            if failure=='empty':return {'code':200}
+            if failure=='other':return {'code':200,'openNum':[8],'itemId':0}
+            if failure=='bad-prize':return {'code':200,'itemId':123}
+            board['openNum'].append(n)
+            board['cdTime']=0 if failure=='no-cooldown' else 5000
+            board['itemId']=197100003 if n==prize else 0
+            return {'code':200,**copy.deepcopy(board)}
+        ctx.reply=reply
+        j=job('BTN-370062318','action',ctx) if shortcut else job('RCP-009',ctx=ctx)
+        j.prepare()
+        return j
+
+    def _maze_step(self,j,n):
+        with patch('activity_calendar.datetime',wraps=datetime) as cal, patch('daily_runtime.datetime',wraps=datetime) as dt:
+            cal.now.return_value=dt.now.return_value=j.ctx.now
+            return j.execute(n-1,str(uuid.uuid4()))
+
+    def test_maze_three_positions_charge_only_verified_cooldowns(self):
+        for mode in (None,'explicit','no-cooldown'):
+            j=self._maze_fixture(prize=3, failure=mode, shortcut=mode=='explicit')
+            results=[self._maze_step(j,n) for n in (1,2,3)]
+            self.assertTrue(all(r['status']=='confirmed' for r in results),results)
+            self.assertEqual([r['unknownRewardParts'] for r in results],[0,0,0])
+            self.assertEqual([len(r['rewards']) for r in results],[0,0,1])
+            self.assertEqual(results[-1]['rewards'][0]['itemId'],197100003)
+            self.assertEqual(results[-1]['rewards'][0]['quantity'],1)
+            self.assertEqual(sum(c['amount'] for r in results for c in r['costs']),
+                             0 if mode=='no-cooldown' else 20000)
+            self.assertEqual([b['openNum'] for r,b in j.ctx.calls if r.endswith('getTreasures')],[1,2,3])
+            self.assertEqual(len(j.ctx.calls),3 if mode=='no-cooldown' else 5)
+
+    def test_maze_skips_open_boxes_and_stops_at_the_first_chest(self):
+        for prize in (1,2):
+            j=self._maze_fixture(prize=prize)
+            results=[self._maze_step(j,n) for n in (1,2,3)]
+            self.assertEqual(len(j.ctx.calls),2*prize-1)
+            self.assertEqual(sum(len(r['rewards'] or []) for r in results),1)
+        for info in ({'itemId':197100003},{'openNum':[1,'2',3],'cdTime':4500}):
+            j=self._maze_fixture(info)
+            for n in (1,2,3):self._maze_step(j,n)
+            self.assertFalse(j.ctx.calls)
+        j=self._maze_fixture({'openNum':[8,1],'cdTime':0,'nextTime':2000000000000})
+        self.assertEqual(self._maze_step(j,1)['outcome'],'AlreadyCompleted')
+        self.assertEqual(self._maze_step(j,2)['status'],'confirmed')
+        self.assertEqual(j.ctx.calls,[('scene.playerSecondHandler.getTreasures',{'openNum':2})])
+
+    def test_maze_blocks_rejected_or_unverified_first_box_and_malformed_state(self):
+        for failure in ('rejected','empty','other','bad-prize'):
+            j=self._maze_fixture(failure=failure)
+            first=self._maze_step(j,1)
+            self.assertEqual(first['status'],'rejected' if failure=='rejected' else 'uncertain')
+            for n in (2,3):self._maze_step(j,n)
+            self.assertEqual(len(j.ctx.calls),1)
+        for info in ({'openNum':[1,1]},{'openNum':['9']},{'openNum':None},{'itemId':False},
+                     {'cdTime':True},{'cdTime':8000},{'nextTime':9999999999999}):
+            j=self._maze_fixture(info)
+            for n in (1,2,3):self._maze_step(j,n)
+            self.assertFalse(j.ctx.calls)
+
+    def test_maze_unverified_fee_ends_job_without_a_second_debit(self):
+        for mode in ('timeout','still-cooling','wrong-slot','no-debit','wrong-receipt','changed-board','post-cancel'):
+            with self.subTest(mode=mode):
+                j=self._maze_fixture(failure=mode)
+                self.assertEqual(self._maze_step(j,1)['status'],'confirmed')
+                second=self._maze_step(j,2)
+                self.assertEqual(second['status'],'uncertain',second)
+                self.assertIn('冷却',second['detail'])
+                self._maze_step(j,3)
+                self.assertEqual(sum(r.endswith('cancelTreasuresCd') for r,b in j.ctx.calls),1)
+                self.assertEqual(len(j.ctx.calls),3 if mode=='post-cancel' else 2)
+
+    def test_maze_remaining_souls_same_day_slot_and_price_are_rechecked(self):
+        j=self._maze_fixture(souls=10000)
+        self.assertEqual(self._maze_step(j,1)['status'],'confirmed')
+        self.assertEqual(self._maze_step(j,2)['status'],'confirmed')
+        self.assertEqual(self._maze_step(j,3)['outcome'],'InsufficientResources')
+        self.assertEqual(len(j.ctx.calls),3)
+        for change in ('day','closed','slot','board','price'):
+            j=self._maze_fixture()
+            self._maze_step(j,1)
+            if change in ('day','closed'):
+                j.ctx.now+=timedelta(days=1 if change=='day' else 12)
+                j.ctx.record['time']=int(j.ctx.now.timestamp()*1000)
+            if change=='slot':j.ctx.record['_id']='other'
+            if change=='board':j.ctx.record['treasureInfo']['openNum']=[2]
+            with patch('daily_operations.common',return_value=1234 if change=='price' else 10000):
+                result=self._maze_step(j,2)
+            self.assertEqual(result['status'],'rejected')
+            self.assertEqual(len(j.ctx.calls),1)
+
+    def test_maze_active_absolute_cooldown_can_only_charge_after_first_box(self):
+        j=self._maze_fixture({'openNum':[1]})
+        j.ctx.record['treasureInfo']['nextTime']=j.ctx.record['time']+5000
+        self.assertEqual(self._maze_step(j,1)['outcome'],'AlreadyCompleted')
+        self.assertEqual(self._maze_step(j,2)['costs'],[dict(resource='souls',amount=10000)])
+        self.assertEqual(len(j.ctx.calls),2)
+        j=self._maze_fixture()
+        j.ctx.session.activity_windows={}
+        self.assertEqual(self._maze_step(j,1)['outcome'],'StateUnverified')
+        self.assertFalse(j.ctx.calls)
+
+    def test_long_detail_does_not_invalidate_an_otherwise_valid_step(self):
+        j = job()
+        j.steps=[('synthetic',lambda:j.details.extend(['核对成功\n','补充🔍'*140]))]
+        result=j.execute(0,str(uuid.uuid4()))
+        self.assertEqual(result['status'],'confirmed')
+        self.assertLessEqual(len(result['detail'].encode('utf-16-le')),512)
+        self.assertTrue(result['detail'].endswith('…'))
+        self.assertNotIn('\n',result['detail'])
+
+    def test_changed_official_quote_blocks_secret_and_soul_purchases(self):
+        from types import SimpleNamespace
+        for task,kind in [('RCP-005','daily'),('BTN-371240294','action')]:
+            c=Context()
+            c.session=SimpleNamespace(activity_windows={'secret-offers':frozenset(),'shop-offers':frozenset()})
+            c.reply=lambda *_:{'code':200,'stallData':[{'stallId':1,'goodsId':1001}]}
+            j=job(task,kind,ctx=c);j.prepare()
+            r=j.execute(0,str(uuid.uuid4()))
+            self.assertEqual(r['outcome'],'StateUnverified',r)
+            self.assertIn('未提交购买',r['detail'])
+            self.assertFalse(any(route.endswith(('.generalShop','.secretShop')) for route,_ in c.calls))
+
+    def test_shop_preferences_are_optional_and_shop_only(self):
+        prefs=dict(secretHighStall=True,secretPriceLimit=75000,secretShopFixed=True)
+        for identity,kind in [('RCP-005','daily'),('BTN-370062315','action')]:
+            d.validate_request(request(identity,kind,options=options(count=3)))
+            self.assertEqual(d.validate_request(request(identity,kind,options=options(**prefs)))[2]['secretPriceLimit'],75000)
+            for bad in [dict(secretHighStall=1),dict(secretPriceLimit=True),dict(secretPriceLimit=-1),
+                        dict(secretPriceLimit=2**31),dict(secretShopFixed="true"),dict(secretShopFixed=None)]:
+                with self.assertRaises(ValueError):d.validate_request(request(identity,kind,options=options(**bad)))
+        for k,v in prefs.items():
+            with self.assertRaises(ValueError):d.validate_request(request('RCP-004',options=options(**{k:v})))
+
+    def test_hotfix_shop_visibility_accepts_only_two_verified_variants(self):
+        import json
+        from pathlib import Path
+        from xml.etree import ElementTree as ET
+        from shop_exchange import verified_rows
+        rows=json.loads((Path(__file__).parents[1]/'daily-config-shopitem.json').read_text('utf8'))
+        variants={'1043','1044','1045','2043','2044','2045','3065','3066','3067'}
+        def verify(data):
+            root=ET.Element('rows')
+            for r in data:
+                source=ET.SubElement(root,'RECORD')
+                for k,v in r.items(): ET.SubElement(source,k).text=v
+            return verified_rows(ET.tostring(root),secret=True)
+        self.assertEqual(len(verify(rows)),278)
+        for item in variants:
+            row=next(r for r in rows if r['id']==item)
+            self.assertEqual(row['hideAfterDungeonId'],'1053')
+            before=dict(row,hideAfterDungeonId='-1')
+            self.assertEqual(verify([before]),{int(item)})
+            self.assertFalse(verify([row,before]))
+            for change in (dict(hideAfterDungeonId='1052'),dict(consumeSpirit='1'),dict(consumePointTicket='1'),
+                           dict(num='99'),dict(itemId='99999999')):
+                self.assertFalse(verify([row|change]))
+                self.assertFalse(verify([before|change]))
 
     def test_secret_shop_after_donation_no_wallet_three_distinct_purchases(self):
         c=Context()
@@ -165,9 +363,12 @@ class DailyOperationsTests(unittest.TestCase):
         c.reenter_phase=readback
         def reply(route,body):
             nonlocal wallet
-            if route.endswith('enterSecretShop'):return {'code':200,'stallData':[{'stallId':1,'goodsId':1001}]}
+            if route.endswith('enterSecretShop'):
+                used = sum(r.endswith('.secretShop') for r, _ in c.calls)
+                return {'code':200, 'secretStallNum':5-used, 'stallData':[{'stallId':1,'goodsId':1001}]}
             wallet-=1000
-            return {'code':200} if route.endswith('playerDevoteLeague') else {'code':200,'spirit':wallet}
+            return {'code':200} if route.endswith('playerDevoteLeague') else {
+                'code':200,'spirit':wallet,'items':[{'id':102000001,'count':5}]}
         c.reply=reply
         donation=job('BTN-370062312','action',ctx=c);donation.prepare()
         self.assertEqual(donation.execute(0,str(uuid.uuid4()))['status'],'confirmed')
@@ -179,6 +380,172 @@ class DailyOperationsTests(unittest.TestCase):
             self.assertEqual(result['costs'],[{'resource':'souls','amount':1000}])
         self.assertEqual((wallet,c.resources['values']['souls']),(6000,6000))
         self.assertEqual(sum(r.endswith('.secretShop') for r,_ in c.calls),3)
+
+    def test_secret_shop_cheapest_verified_or_highest_affordable_stall_with_per_purchase_limit(self):
+        from types import SimpleNamespace
+        goods = {int(r['id']): r for r in d.config('shopitem')}
+        for high, limit, balance, expected in [
+            (False, 0, 100000, 2), (True, 0, 100000, 5), (True, 4000, 100000, 3),
+            (True, 0, 2500, 2), (False, 1999, 100000, None), (False, 0, 1999, None)
+        ]:
+            with self.subTest(high=high, limit=limit, balance=balance):
+                c = Context()
+                c.resources['values']['souls'] = balance
+                c.session = SimpleNamespace(activity_windows={'secret-offers': frozenset(goods)})
+                items = {1:1046, 2:2001, 3:3001, 5:5008, 6:6001}
+                stalls = {str(k): {'stallId':str(k), 'goodsId':str(v)} for k,v in items.items()}
+                def reply(route, body):
+                    if route.endswith('enterSecretShop'):
+                        return {'code':200, 'stallData':stalls, 'secretStallNum':5}
+                    self.assertEqual((route, body), ('scene.itemHandler.secretShop', {'type':1, 'stallId':expected}))
+                    row = goods[items[expected]]
+                    return {'code':200, 'spirit':balance-int(row['consumeSpirit']), 'secretStallNum':4,
+                            'stallData':stalls, 'blackMarket':{'open':0},
+                            'addItem':{'id':row['itemId'], 'count':row['num']}}
+                c.reply = reply
+                j = job('RCP-005', ctx=c, options=options(secretHighStall=high, secretPriceLimit=limit),
+                        settings=settings(allowPointCurrency=True, pointBudget=10000))
+                j.prepare()
+                result = j.execute(0, str(uuid.uuid4()))
+                if expected is None:
+                    self.assertEqual(result['outcome'], 'NoAvailableAttempts' if limit else 'InsufficientResources', result)
+                    self.assertEqual(len(c.calls), 1)
+                else:
+                    self.assertEqual(result['status'], 'confirmed', result)
+                    self.assertEqual(result['unknownRewardParts'], 0)
+                    self.assertEqual(result['costs'], [{'resource':'souls','amount':int(goods[items[expected]]['consumeSpirit'])}])
+                    self.assertEqual(len(c.calls), 2)
+                self.assertEqual(result['pointsSpent'], 0)
+
+    def test_secret_shop_filters_placeholders_duplicates_stale_and_paid_quotes_without_refresh(self):
+        from types import SimpleNamespace
+        for pairs, verified, reason, buy in [
+            ([(1,0), (2,2001)], {2001}, '空摊位', True),
+            ([(1,1001), (2,2001)], {2001}, '未匹配', True),
+            ([(1,1001), (1,1002), (2,2001)], {1001,1002,2001}, '重复', True),
+            ([(1,1001)], None, '缺少本次报价表', False),
+            ([(1,1001)], set(), '本次无可核价商品', False),
+            ([(1,1001)], {1002}, '#1001', False),
+            ([(1,1999)], {1001}, '#1999未收录', False),
+            ([(1,0)], {1001}, '当前无已开放商品', False),
+            ([(1,2001)], {2001}, '与摊位不符', False),
+            ([(6,6001)], {6001}, '点券', False),
+            ([(1,'sensitive-placeholder')], {1001}, '编号无效', False),
+        ]:
+            with self.subTest(pairs=pairs, verified=verified):
+                c = Context()
+                c.session = SimpleNamespace(activity_windows={} if verified is None else {'secret-offers':verified})
+                c.reply = lambda route, body: ({'code':200,'secretStallNum':5,
+                    'stallData':[{'stallId':s,'goodsId':g} for s,g in pairs]} if route.endswith('enterSecretShop') else
+                    {'code':200,'spirit':1_999_998_000,'addItem':{'id':102000001,'count':10}})
+                j = job('RCP-005', ctx=c, options=options(count=3),
+                        settings=settings(allowPointCurrency=True, pointBudget=10000))
+                j.prepare()
+                r = j.execute(0,str(uuid.uuid4()))
+                self.assertEqual(r['status'], 'confirmed' if buy else 'rejected', r)
+                self.assertIn(reason, r['detail'])
+                self.assertNotIn('sensitive-placeholder', r['detail'])
+                self.assertEqual(len(c.calls), 2 if buy else 1)
+                if buy:
+                    self.assertEqual(c.calls[-1], ('scene.itemHandler.secretShop',{'type':1, 'stallId':2}))
+
+    def test_secret_shop_live_remaining_and_liveness_only_buy_the_gap_once(self):
+        from types import SimpleNamespace
+        for start, live, left, fixed, expected in [
+            (0, False, True, False, 3), (1, True, False, False, 2),
+            (2, False, True, False, 1), (3, True, True, False, 0),
+            (2, True, True, True, 3), (4, False, True, True, 1)
+        ]:
+            with self.subTest(start=start, live=live, left=left, fixed=fixed):
+                c = Context()
+                bought = []
+                def capture(wait, fields):
+                    self.assertEqual(fields, ('liveness',))
+                    if live:
+                        c.record['liveness'] = {'tasks':{'7':{'progress':str(min(3, start+len(bought)))}}}
+                c.session = SimpleNamespace(activity_windows={'secret-offers':{1001}}, capture_record=capture)
+                def reply(route, body):
+                    if route.endswith('enterSecretShop'):
+                        data = {'code':200,'stallData':[{'stallId':1,'goodsId':1001}]}
+                        if left:
+                            data['secretStallNum'] = str(5-start-len(bought))
+                        return data
+                    bought.append(body)
+                    return {'code':200,'spirit':2_000_000_000-len(bought)*1000,'addItem':{'id':102000001,'count':5}}
+                c.reply = reply
+                j = job('RCP-005', ctx=c, options=options(count=3, secretShopFixed=fixed))
+                j.prepare()
+                results = [j.execute(i,str(uuid.uuid4())) for i in range(3)]
+                self.assertEqual(len(bought), expected, results)
+                self.assertEqual(sum(r['status']=='confirmed' for r in results), expected)
+                if expected < 3:
+                    self.assertEqual(results[expected]['outcome'], 'NoAvailableAttempts' if fixed else 'AlreadyCompleted')
+
+    def test_secret_shop_stale_or_missing_counter_never_repeats_and_vip_allowance_is_explicit(self):
+        for left, progress, vip, fixed, expected in [
+            (None, None, None, False, 0), (5, 0, None, False, 1),
+            (0, 3, 4, True, 1), (0, 3, 5, True, 0), (0, 0, 0, False, 0),
+            (6, None, None, False, 0), (5, 1, None, False, 1)
+        ]:
+            with self.subTest(left=left, progress=progress, vip=vip, fixed=fixed):
+                c = Context()
+                if progress is not None:
+                    c.record['liveness'] = {'tasks':[{'id':7,'progress':progress}]}
+                if vip is not None:
+                    c.scene['user']['vipLevel'] = 1
+                    c.record['vipInfo'] = {'secretStallNum':vip}
+                def reply(route, body):
+                    if route.endswith('enterSecretShop'):
+                        data = {'code':200,'stallData':[{'stallId':1,'goodsId':1001}]}
+                        if left is not None:
+                            data['secretStallNum'] = 4 if progress == 1 and len(c.calls) > 1 else left
+                        return data
+                    return {'code':200,'spirit':1_999_999_000,'addItem':{'id':102000001,'count':5}}
+                c.reply = reply
+                j = job('RCP-005', ctx=c, options=options(count=3, secretShopFixed=fixed))
+                j.prepare()
+                results = [j.execute(i,str(uuid.uuid4())) for i in range(2)]
+                self.assertEqual(sum(r.endswith('.secretShop') for r,_ in c.calls), expected, results)
+                if expected:
+                    self.assertEqual(results[-1]['outcome'], 'StateUnverified', results)
+
+    def test_secret_shop_real_context_applies_bound_push_and_verified_public_quote_without_vip(self):
+        from types import SimpleNamespace
+        from shop_exchange import verified_rows
+        offer = next(row for row in d.config('shopitem') if row['id']=='2001')
+        def xml(fields):
+            return '<s><r>'+''.join(f'<{k}>{v}</{k}>' for k,v in fields.items())+'</r></s>'
+        self.assertFalse(verified_rows(xml(offer | {'consumeSpirit':'1'}), secret=True))
+        s = backend.OfficialGameSession(lambda: None)
+        s.activity_windows['secret-offers'] = verified_rows(xml(offer), secret=True)
+        s.selected = 1
+        s.daily_scene = Context().scene
+        s.daily_scene['user'] = {}
+        s.resources = Context().resources
+        record = s.daily_scene['curRecord']
+        calls = []
+        def readback():
+            s.scene_generation += 1
+            observation = backend.RecordObservation(record['_id'], s.scene_generation)
+            observation.accept({'_id':record['_id'], 'liveness':{'tasks':{'7':{'progress':'2'}}}})
+            s.connection.record_observation = observation
+        def mock_request(route, body):
+            calls.append((route, body))
+            if route.endswith('enterSecretShop'):
+                return {'code':200, 'stallData':[{'stallId':1,'goodsId':0},{'stallId':'02','goodsId':'2001'}]}
+            return {'code':200, 'addItem':{'id':102000001,'count':10}, 'spirit':1_999_998_000,
+                    'blackMarket':{'open':0},'stallData':[{'stallId':1,'goodsId':1001}]}
+        s.reenter_daily_phase = readback
+        s.connection = SimpleNamespace(request=mock_request, supports_record_push=False)
+        j = job('RCP-005',ctx=d.Context(s),options=options(count=3));j.prepare()
+        r = j.execute(0,str(uuid.uuid4()))
+        self.assertEqual(r['status'],'confirmed',r)
+        self.assertEqual(r['unknownRewardParts'],0)
+        self.assertEqual(r['costs'],[{'resource':'souls','amount':2000}])
+        self.assertEqual(r['rewards'][0]['quantity'],10)
+        self.assertEqual(j.execute(1,str(uuid.uuid4()))['outcome'],'AlreadyCompleted')
+        self.assertEqual(calls,[('scene.itemHandler.enterSecretShop',{}),
+                                ('scene.itemHandler.secretShop',{'type':1,'stallId':2})])
 
     def test_secret_shop_readback_cannot_replay_or_ignore_unverified_cost(self):
         for mode in ('missing','wrong_reply','wrong_delta','read_failed','pre_failed','timeout','low'):
@@ -202,14 +569,57 @@ class DailyOperationsTests(unittest.TestCase):
                 success=mode in ('missing','wrong_reply')
                 self.assertEqual(result['status'],'confirmed' if success else 'rejected' if mode=='low' else 'uncertain',result)
                 self.assertEqual(result['costs'],[{'resource':'souls','amount':1000}] if success else [])
-                if mode in ('wrong_delta','read_failed'):self.assertIn('勿重复购买',result['detail'])
+                if mode in ('wrong_delta','read_failed','timeout'):
+                    self.assertIn('勿重复购买',result['detail'])
+                    self.assertEqual(j.execute(0,str(uuid.uuid4()))['outcome'],'StateUnverified')
+                    self.assertEqual(sum(r.endswith('.secretShop') for r,_ in c.calls),1)
 
     def test_secret_shop_uses_current_goods_price_before_purchasing(self):
         j=job('RCP-005',options=options(allowSouls=True,soulBudget=1000));j.prepare()
         j.ctx.reply=lambda route,body:({'code':200,'stallData':[{'stallId':1,'goodsId':1001}]} if route.endswith('enterSecretShop') else {'code':200,'spirit':1_999_999_000})
         result=j.execute(0,str(uuid.uuid4()));self.assertEqual(result['status'],'confirmed')
-        self.assertEqual(result['rewards'][0]['itemId'],102000001);self.assertEqual(result['costs'][0]['amount'],1000)
+        self.assertIsNone(result['rewards'])
+        self.assertEqual(result['costs'][0]['amount'],1000)
+        self.assertIn('摊位报价',result['detail'])
+        self.assertIn('到账待核',result['detail'])
+        self.assertEqual(result['unknownRewardParts'],1)
         self.assertEqual(j.ctx.calls[-1],('scene.itemHandler.secretShop',{'type':1,'stallId':1}))
+        self.assertEqual(j.execute(1,str(uuid.uuid4()))['outcome'],'StateUnverified')
+        self.assertEqual(sum(route.endswith('.secretShop') for route,_ in j.ctx.calls),1)
+
+    def test_secret_receipt_and_verified_same_save_quantity_are_distinct_sources(self):
+        for case in ('receipt','bag','wallet-and-bag','wrong-save','wrong-count','wrong-item','missing','unreadable','amount'):
+            with self.subTest(case=case):
+                c=Context()
+                reads=[]
+                def readback():
+                    reads.append(1)
+                    if case=='unreadable' and len(reads)>1:raise OSError()
+                    c.record={'_id':'other' if case=='wrong-save' and len(reads)>1 else 'role'}
+                    qty=4 if len(reads)==1 else 10 if case=='wrong-count' else 9
+                    if case not in ('missing','amount'):c.record['itemsBag']={'items':[{'id':102000001,'count':qty}],'itemCount':60}
+                    c.resources['values']['souls']=10000 if len(reads)==1 else 9000
+                    return c.resources
+                c.reenter_phase=readback
+                def reply(route,body):
+                    if route.endswith('enterSecretShop'):return {'code':200,'stallData':[{'stallId':1,'goodsId':1001}]}
+                    result={'code':200}
+                    if case!='wallet-and-bag':result['spirit']=9000
+                    if case=='amount':result['addItem']={'id':102000001,'amount':5}
+                    if case in ('receipt','wrong-item'):result['items']=[{'id':102000001 if case=='receipt' else 102000002,'count':5}]
+                    return result
+                c.reply=reply
+                j=job('RCP-005',ctx=c);j.prepare()
+                r=j.execute(0,str(uuid.uuid4()))
+                self.assertEqual(r['status'],'confirmed',r)
+                if case in ('bag','wallet-and-bag','receipt'):
+                    self.assertEqual([(i['itemId'],i['quantity']) for i in r['rewards']],[(102000001,5)])
+                    self.assertIn('商品回执' if case=='receipt' else '背包已核实',r['detail'])
+                    self.assertEqual(len(reads),1 if case=='receipt' else 2)
+                else:
+                    self.assertIsNone(r['rewards'])
+                    self.assertIn('到账待核',r['detail'])
+                self.assertEqual(sum(route.endswith('.secretShop') for route,_ in c.calls),1)
 
     def test_paid_unknown_does_not_replay_or_continue_and_keeps_partial_rewards(self):
         j=job('RCP-009',settings=settings(allowPointCurrency=True,pointBudget=100),options=options(allowCooldownPurchase=True,allowSouls=True,soulBudget=20000))
@@ -679,11 +1089,74 @@ class DailyOperationsTests(unittest.TestCase):
             def response(route,body):
                 if route.endswith('getLeagueInfo1'):return {'code':200,'leagueInfo':{'numMax':maxnum}}
                 if route.endswith('getUserLeagueInfo'):return {'code':200,'unionBuffDayNum':used,'userInfo':{'totalContribution':20}}
-                return {'code':200,'contribution':10}
+                return {'code':200,'contribution':10 if used else 20}
             j.ctx.reply=response;r=j.execute(0,str(uuid.uuid4()))
             self.assertEqual(r['status'],'rejected' if used and not allowed else 'confirmed')
             self.assertEqual(len(j.ctx.calls),2 if used and not allowed else 3)
             if used and allowed:self.assertEqual(r['costs'],[{'resource':'contribution','amount':10}])
+
+    def _alliance_claim(self, person, receipt, *, ctx=None, budget=0):
+        j=job('BTN-370777457','action',ctx=ctx,
+              options=options(allowContribution=budget>0,contributionBudget=budget))
+        j.prepare()
+        def respond(route,body):
+            if route.endswith('getLeagueInfo1'):
+                return {'code':200,'leagueInfo':{'numMax':int(d.config('union')[0]['numMax'])}}
+            if route.endswith('getUserLeagueInfo'):
+                return {'code':200,**person}
+            self.assertTrue(route.endswith('getLeagueWelfare'))
+            return {'code':200,**receipt}
+        j.ctx.reply=respond
+        return j.execute(0,str(uuid.uuid4()))
+
+    def test_alliance_sparse_free_counter_only_allows_one_free_claim(self):
+        for field in ({},{'unionBuffDayNum':'0'}):
+            ctx=Context()
+            person={'userInfo':{},**field}
+            first=self._alliance_claim(person,{},ctx=ctx)
+            self.assertEqual((first['status'],first['costs']),('confirmed',[]))
+            second=self._alliance_claim(person,{},ctx=ctx)
+            self.assertEqual(second['status'],'rejected')
+            self.assertEqual(sum(r.endswith('getLeagueWelfare') for r,_ in ctx.calls),1)
+
+    def test_alliance_known_usage_or_invalid_counter_never_grants_unapproved_debit(self):
+        for source in ('scene','record','nested'):
+            for field in ({},{'unionBuffDayNum':0}):
+                ctx=Context()
+                person={'userInfo':{'totalContribution':20},**field}
+                where={'scene':ctx.scene['user'],'record':ctx.record,'nested':person['userInfo']}[source]
+                where['unionBuffDayNum']='1'
+                result=self._alliance_claim(person,{'contribution':10},ctx=ctx)
+                self.assertEqual(result['status'],'rejected')
+                self.assertEqual(len(ctx.calls),2)
+        for field in (None,False,'?',-1):
+            ctx=Context()
+            result=self._alliance_claim({'userInfo':{},'unionBuffDayNum':field},{},ctx=ctx,budget=10)
+            self.assertEqual(result['outcome'],'StateUnverified')
+            self.assertEqual(len(ctx.calls),2)
+
+    def test_alliance_spending_needs_verified_funds_and_budget(self):
+        for funds,budget in ((9,10),(20,9),(None,10)):
+            ctx=Context()
+            person={'userInfo':{} if funds is None else {'totalContribution':funds},'unionBuffDayNum':1}
+            result=self._alliance_claim(person,{},ctx=ctx,budget=budget)
+            self.assertEqual(result['status'],'rejected')
+            self.assertEqual(len(ctx.calls),2)
+        paid=self._alliance_claim({'userInfo':{'totalContribution':'10'},'unionBuffDayNum':'1'},
+                                  {'contribution':'0'},budget=10)
+        self.assertEqual((paid['status'],paid['costs']),
+                         ('confirmed',[{'resource':'contribution','amount':10}]))
+
+    def test_alliance_debit_disagreement_is_not_success_or_retried(self):
+        for used,receipt,observed in ((0,{'contribution':10},10),(1,{'contribution':9},11),
+                                     (1,{},0),(1,{'contribution':False},0),(1,{'contribution':20},0)):
+            ctx=Context()
+            person={'userInfo':{'totalContribution':20},'unionBuffDayNum':used}
+            result=self._alliance_claim(person,receipt,ctx=ctx,budget=10 if used else 0)
+            self.assertEqual((result['status'],result['outcome']),('uncertain','Partial'))
+            self.assertEqual(result['costs'],[{'resource':'contribution','amount':observed}] if observed else [])
+            self.assertIn('贡献',result['detail'])
+            self.assertEqual(len(ctx.calls),3)
 
     def test_missing_pet_team_is_one_preparation_failure_without_queries_or_battle(self):
         from types import SimpleNamespace

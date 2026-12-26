@@ -74,15 +74,33 @@ public static class PalaceSouls
     public const int Map=3006;
     public const string Title="皇宫 #3006 · 守卫太宗";
     public static WantedRow[] Available(WantedGroup group)=>group.Group!="normal" ? [] :
-        group.Rows.Where(row=>row.Status is "open" or "accepted" &&
-            group.AcceptanceCost(row)<=group.Remaining && QuestReward.For(row,group.Group)?.DungeonId==Map).ToArray();
+        group.Rows.Where(row=>row.Known && row.Status is "open" or "accepted" &&
+            group.AcceptanceCost(row)<=group.Remaining && QuestReward.For(row,group.Group)?.DungeonId==Map)
+            .OrderByDescending(row=>row.Status=="accepted").ToArray();
+
+    public static bool Expired(WantedGroup group,DateOnly readDay,DateOnly today,long elapsedMs) =>
+        readDay!=today || elapsedMs<0 || group.RemainTimeMs is long remaining && elapsedMs>=remaining;
+
+    public static string? Blocker(WantedGroup group,IReadOnlyList<WantedRow> selected)
+    {
+        if(!WantedGroup.Valid([group]) || group.Group!="normal" || selected.Count==0 ||
+            selected.DistinctBy(r=>r.Id).Count()!=selected.Count || selected.Sum(group.AcceptanceCost)>group.Remaining)
+            return "超出可用次数或任务已变化。";
+        var eligible=Available(group);
+        if(selected.Any(row=>!eligible.Contains(row)))return "所选任务已不在本次可用名单中。";
+        var pending=group.Rows.Where(r=>r.Status is "accepted" or "ready").Select(r=>r.Id).ToHashSet();
+        foreach(var row in selected)
+        {
+            if(row.Status=="open" && pending.Count>0)
+                return "请先勾选已接取的守卫太宗。其他待处理、可交付悬赏请先到悬赏任务中核对。";
+            pending.Remove(row.Id);
+        }
+        return null;
+    }
 
     public static RoutinePlan? Plan(WantedGroup group,IReadOnlyList<WantedRow> selected)
     {
-        if(!WantedGroup.Valid([group]) || selected.Count==0 || selected.Sum(group.AcceptanceCost)>group.Remaining ||
-            selected.DistinctBy(r=>r.Id).Count()!=selected.Count)return null;
-        var eligible=Available(group);
-        if(selected.Any(row=>!eligible.Contains(row)))return null;
+        if(Blocker(group,selected)!=null)return null;
         var plan=new RoutinePlan {Name="刷灵魂 · "+Title,Tasks=[]};
         foreach(var row in selected)
         {

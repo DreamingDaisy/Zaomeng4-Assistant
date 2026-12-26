@@ -17,15 +17,18 @@ public partial class MainWindow
         public bool ReleaseOnReview {get;set;}
         public int Released=>Attempts.Count(a=>a is {Settled:true,Verdict:"已放生"});
         public int Retained=>Successes-Released;
-        public bool CanAutoRelease=>Sent==0 && Remaining is >0 && !View.SaleProtected &&
+        public string? ReleaseBlocker {get;private set;}=View.ReleaseHint;
+        public bool CanAutoRelease=>Sent==0 && Remaining is >0 && ReleaseBlocker==null &&
             (View.Pets??View.Mounts) is {} bag && bag.Rows.Count==bag.Used &&
             bag.Rows.All(row=>!string.IsNullOrWhiteSpace(row.ComparisonTag)) &&
             bag.Rows.Select(row=>row.ComparisonTag).Distinct().Count()==bag.Used &&
             !string.IsNullOrEmpty((View.Pets??View.Mounts)?.ComparisonScope) &&
-            (Settings.Health is >0 || Settings.Attack is >0 || Settings.Defense is >0 ||
-             View.Pets!=null && (Settings.BabyOnly || Settings.Potential is >0 || Settings.Bone is >0 || Settings.Spirit is >0));
+            CaptureReleaseScreen.HasFilter(Settings,View.Mounts!=null);
         public bool CanReleaseAllMisses(CaptureRelease? plan)=>ReleaseOnReview && plan!=null &&
-            Attempts.All(a=>a.Settled) && plan.Candidates.Count==Attempts.Count(a=>a.Verdict=="未达标");
+            ReleaseBlocker==null && CaptureSpecies.Find(Settings.Target,View.Mounts!=null) is { } target &&
+            Attempts.All(a=>a.Settled && (a.Verdict!="未达标" || a.Observed is { } row &&
+                CaptureReleaseScreen.Eligible(row,target,Settings))) &&
+            plan.Candidates.Count==Attempts.Count(a=>a.Verdict=="未达标");
         public bool GoalReached=>Attempts.Any(a=>a is {Settled:true,Verdict:"达标",Observed:not null});
         public string StartCaption=>GoalReached ? "已达标，本批已停止" :
             PriorAttempts>0 && Left>0 ? $"继续前台捕捉（余 {Left} 次）" : "开始前台捕捉";
@@ -33,7 +36,7 @@ public partial class MainWindow
         public CaptureBaseline? AfterRelease(GameInventoryReadback before,GameInventoryReadback? after,
             IReadOnlyList<CaptureMiss> selected,bool mount)
         {
-            if(Left==0 || Retained==0 || selected.Count!=Retained || after==null || after.SaleProtected ||
+            if(Left==0 || Retained==0 || selected.Count!=Retained || after==null || after.DisposalBlocked ||
                 before.Save!=View.Save || after.Save!=View.Save || after.ObservedAt<=before.ObservedAt ||
                 !Matches(before,mount) || Attempts.Any(a=>a.Verdict is not ("失败" or "未达标" or "已放生")))return null;
             var plan=CaptureRelease.Prepare(View,before,Settings,mount,Retained);
@@ -51,9 +54,17 @@ public partial class MainWindow
         private readonly Dictionary<uint,int> reserved=[];
         public long? Stock(uint id)=>tools==null ? null :
             Math.Max(0,tools.Rows.Where(i=>i.ItemId==id).Sum(i=>(long)i.Quantity)-reserved.GetValueOrDefault(id));
+        public void ObserveProtection(GameInventoryReadback view)
+        {
+            // A later restriction invalidates the consent for this batch only.
+            if(view.Save!=View.Save || view.ObservedAt<View.ObservedAt || !view.DisposalBlocked)return;
+            ReleaseBlocker=view.ReleaseHint;
+            ReleaseOnReview=false;
+        }
         public void Refresh(GameInventoryReadback view,int? slots)
         {
             Remaining=slots;
+            ObserveProtection(view);
             if(view.Items==null)return;
             tools=CaptureReport.Snapshot(view,true).Items;
             reserved.Clear();
@@ -111,6 +122,8 @@ public partial class MainWindow
         }
         if(release!=null)
             dialog.AddAction($"核对未达标放生名单（{release.Candidates.Count}）",DialogChoice.Secondary);
+        else if(baseline.ReleaseBlocker is { } warning)
+            dialog.Body.Children.Add(AppDialog.Label(warning+" 状态恢复后请重新记录捕捉基准。"));
         else if(baseline.Sent>0 && report.Added>0)
             dialog.Body.Children.Add(AppDialog.Label("没有可自动处理的名单。仅在新增数量与成功提示一致、身份唯一且资质完整时筛选本次新增的未达标个体。"));
         dialog.AddAction("关闭",DialogChoice.Cancel,isDefault:true);
@@ -120,7 +133,65 @@ public partial class MainWindow
     private readonly Dictionary<(Guid Profile,bool Mount), CaptureBaseline> captureBaselines = [];
     private readonly Dictionary<(Guid Profile,bool Mount), string> captureFeedback = [];
 
-    private UIElement BuildCaptureActions(bool mount, Func<CompanionCaptureSettings?> save)
+    private AppDialog CapturePreflight(bool mount, CompanionCaptureSettings rule, CaptureBaseline? baseline, bool ocr)
+    {
+        var dialog=new AppDialog(this,"捕捉前检查",620);
+        void Line(string heading,string content)
+        {
+            var body=new StackPanel();
+            body.Children.Add(Text(heading,13,true));
+            var note=AppDialog.Label(content);
+            note.Margin=new(0,4,0,0);
+            body.Children.Add(note);
+            var card=Card(body,new(14,10,14,10));
+            card.Margin=new(0,0,0,6);
+            dialog.Body.Children.Add(card);
+        }
+        dialog.AddAction("关闭",DialogChoice.Cancel,isDefault:true);
+        var target=CaptureSpecies.Find(rule.Target,mount);
+        if(target==null)
+        {
+            Line("请先选择目标品种","按当前表单检查，不保存配置，也不会发送按键。");
+            foreach(var row in CaptureSpecies.All.Where(t=>t.Mount==mount)) Line(row.Name,row.OriginalLocation);
+            return dialog;
+        }
+        string? issue=target.ExceedsRange(rule) ? "筛选条件超出初始资质上限。" :
+            rule.Attempts is <1 or >100 ? "前台每批仅支持 1 至 100 次。" :
+            baseline!=null && baseline.Settings!=rule ? "当前条件与基准不一致，请重新记录。" :
+            baseline!=null && AccountState.ResourceContext is { } context && context.Save!=baseline.View.Save
+                ? "当前存档与捕捉基准不一致，请切回原存档核对。" :
+            baseline?.ReleaseOnReview==true ? "上一批等待回读，请先核对结果或取消自动放生。" :
+            baseline?.GoalReached==true ? "上一批已达标，请核对结果。" :
+            baseline is { Left:0 } ? "本批尝试次数已用完。" :
+            baseline?.Remaining is <=0 ? "没有可确认的空位，先核对背包。" : null;
+        Line(target.Name+" · "+target.OriginalLocation,issue ?? $"本批还可尝试 {baseline?.Left??rule.Attempts??1} 次。地点与档期请在游戏中确认。");
+        string bag=baseline==null ? "未记录基准，无法自动放生。请先进入存档记录背包。" :
+            $"记录时间 {baseline.View.ObservedAt.ToLocalTime():MM-dd HH:mm} · 可保留 {baseline.Remaining?.ToString()??"待核"} 只";
+        var tools=CaptureReport.Tools(mount).Where(t=>!mount || t.Id==target.ToolId)
+            .Select(t=>$"{t.Name} {baseline?.Stock(t.Id)?.ToString()??"未读取"}");
+        Line("背包与捕捉道具",bag+"\n"+(mount && target.ToolId==0 ? "仅支持普通捕捉。" : string.Join(" · ",tools)));
+        string route=target.CanFight ? "未保存密道图样，请手动通过机关后在目标附近开始。" :
+            "请在同层对准目标。复杂障碍或下层平台需要手动调整位置。";
+        if(target.CanFight)
+        {
+            try
+            {
+                var saved=new CaptureRouteStore(captureDirectory??store.DirectoryPath,target).Load();
+                if(saved.Length>0)route=$"本机有 {saved.Length} 张图样 · "+string.Join(" → ",saved.Select(m=>m.Label))+
+                    "。在准备窗口勾选密道路线，保持截图时的缩放和窗口大小。";
+            }
+            catch(Exception ex) when(ex is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            { route="本机路线无法读取，请重建图样或手动进入。"; }
+        }
+        Line(ocr ? "简体中文识别可用" : "缺少简体中文识别，仅可手动对准", route);
+        Line("自动放生默认关闭",ocr && issue==null && baseline?.CanAutoRelease==true
+            ? "可在准备窗口单独授权本批。读数、身份或回执不确定时请先核对，勿重复提交。"
+            : baseline?.ReleaseBlocker ?? "需要同存档完整基准、有效筛选条件、可用空位及简体中文识别。已记录尝试的批次不能追加授权。");
+        Line("前台操作", "检查不会发键。断开行囊后，在游戏窗口按 F8 开始，再按 F8 或切走即停。");
+        return dialog;
+    }
+
+    private UIElement BuildCaptureActions(bool mount, Func<CompanionCaptureSettings?> save, Func<CompanionCaptureSettings?> preview)
     {
         var id = (state.ActiveProfileId,mount);
         var panel = new StackPanel { Margin=new(0,16,0,0) };
@@ -180,7 +251,7 @@ public partial class MainWindow
             if (view==null || bag==null || ReferenceEquals(view,old)) Set("未读取完整背包，请重新读取。");
             else if (baseline)
             {
-                captureBaselines[id]=new(CaptureReport.Snapshot(view,mount) with {SaleProtected=view.SaleProtected},rule);
+                captureBaselines[id]=new(CaptureReport.Snapshot(view,mount),rule);
                 var tools=CaptureReport.Tools(mount);
                 string counts=view.Items==null ? "道具未读取" : string.Join(" · ",tools.Select(t=>
                     $"{t.Name} {view.Items.Rows.Where(i=>i.ItemId==t.Id).Sum(i=>(long)i.Quantity)}"));
@@ -198,7 +269,7 @@ public partial class MainWindow
                     if (panel.IsVisible)
                     {
                         var matched=b.Matches(view,mount);
-                        var release=CanActInventory && captureDirectory==null && matched
+                        var release=CanActInventory && captureDirectory==null && matched && b.ReleaseBlocker==null
                             ? CaptureRelease.Prepare(b.View,view,b.Settings,mount,b.Retained) : null;
                         bool automatic=b.CanReleaseAllMisses(release);
                         b.ReleaseOnReview=false;
@@ -262,6 +333,11 @@ public partial class MainWindow
             RunForegroundCapture(species,rule,Set,baseline);
             UpdateAccess();
         };
+        bar.Children.Add(Button("捕捉前检查",()=>
+        {
+            if(preview() is { } rule)
+                CapturePreflight(mount,rule,captureBaselines.GetValueOrDefault(id),CaptureReader.Create()!=null).ShowDialog();
+        }));
         bar.Children.Add(remember); bar.Children.Add(start); bar.Children.Add(compare);
         bar.Children.Add(cancelAuto);bar.Children.Add(clear);
         panel.Children.Add(bar); panel.Children.Add(feedback);
@@ -313,7 +389,7 @@ public partial class MainWindow
         }
         var entry=new ComboBox { ItemsSource=new[]{"已在场景中，不点击入口"}.Concat(species.Entrances).ToArray(),SelectedIndex=0,IsEnabled=reader!=null };
         System.Windows.Automation.AutomationProperties.SetName(entry,"捕捉场景入口");
-        var location = NeutralPill(Text($"原版地点  {species.OriginalLocation}", 12, false, "MutedBrush"));
+        var location = NeutralPill(Text($"捕捉地点  {species.OriginalLocation}", 12, false, "MutedBrush"));
         var entrance = Columns(new GridLength(1, GridUnitType.Star), new GridLength(1, GridUnitType.Star));
         location.Margin = new(12, 0, 0, 0);
         Add(entrance, entry, 0);

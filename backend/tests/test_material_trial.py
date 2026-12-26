@@ -9,6 +9,22 @@ def entry():return {'code':200,'drops':{'id':60,'copyId':123,'newDrops':[
 def request():return {'command':'material-begin','id':1,'runId':str(uuid.uuid4()),'mapId':60,'doNotClear':True,'allowPointCurrency':False}
 
 class MaterialTests(unittest.TestCase):
+    def test_receipt_window_survives_recovery_without_replaying_expired_rounds(self):
+        t=m.MaterialTrial()
+        rows=[request() for _ in range(4)]
+        with patch.object(m,'MAX_COMPLETED',2),patch.object(m,'MAX_IDENTITIES',3):
+            def no_send(*args):self.fail('unexpected submission')
+            for row in rows[:3]:
+                self.assertEqual(t.begin(row,lambda *_:entry())['status'],'entered')
+                t.settle(row['runId'],lambda *_:{'code':200})
+            t=t.recovered()
+            self.assertEqual((len(t.completed),len(t.expired)),(2,1))
+            with self.assertRaisesRegex(ValueError,'expired'):t.begin(rows[0],no_send)
+            with self.assertRaisesRegex(ValueError,'expired'):t.settle(rows[0]['runId'],no_send)
+            self.assertEqual(t.begin(rows[1],no_send)['status'],'confirmed')
+            with self.assertRaises(m.SessionHistoryFull):t.begin(rows[3],no_send)
+            self.assertEqual(t.settle(rows[2]['runId'],no_send)['status'],'confirmed')
+
     def test_nightmare_phase_and_cost_match_complete_original_audit(self):
         import json
         audit=json.loads(Path(m.__file__).with_name('nightmare-full-audit.json').read_text(encoding='utf-8'))
@@ -141,6 +157,51 @@ class MaterialTests(unittest.TestCase):
             t.begin(r,send,{'observedAt':int(time.time()*1000),'values':{'stamina':60}})
             if settled:t.settle(r['runId'],send)
             with self.assertRaises(ValueError):t.begin(request()|{'mapId':10390,'doNotClear':mode},lambda *_:self.fail('invalid continuation'))
+    def test_feather_receipts_reconcile_three_guardian_batches_without_double_counting(self):
+        from collections import Counter
+        all_drops=Counter()
+        for green,blue,shards,silk in [(10,1,0,0),(6,4,1,0),(0,4,2,1),(0,0,1,0),(0,0,0,0)]:
+            pending=[dict(itemId=i, name=m.ITEM_NAMES[str(i)],quantity=n) for i,n in
+                     [(691000001,green),(692000001,blue),(105000008,shards),(105300013,silk)] if n]
+            rows=[dict(itemId='691000001',id='f'+str(i),entityId='green'+str(i)) for i in range(green)]
+            rows.extend(dict(id=692000001,entityId='blue'+str(i)) for i in range(blue))
+            result,partial=m.settled_materials({'code':200,'add':{'newFeatherInfo':rows[::-1]}},pending,set())
+            self.assertFalse(partial)
+            self.assertEqual(result,pending)
+            all_drops.update({d['itemId']:d['quantity'] for d in result})
+        self.assertEqual(dict(all_drops),{691000001:16,692000001:9,105000008:4,105300013:1})
+
+    def test_opaque_feather_fallback_never_masks_a_disagreement_or_other_envelope(self):
+        pending=[dict(itemId=691000001,name="雪鸟之羽",quantity=2)]
+        for records,others,flags in [
+            ([{},{}],{},{"feather-readback"}),
+            ([{},{}],{"newItem":[{"id":888}]},{"feather-readback","other"}),
+            ([{},{"id":692000001}],{},{"feather-mismatch"}),
+            ([{},{"id":111}],{},{"feather-mismatch"}),
+            ([{},{"itemId":False}],{},{"feather-mismatch"}),
+            ([{"itemId":691000001},{"itemId":691000001}],{"newSouls":[{}]},{"other"}),
+        ]:
+            issues=set()
+            result=m.settled_materials(dict(code=200,add=dict(others,newFeatherInfo=records)),pending,set(),issues=issues)
+            self.assertEqual(result,(pending,True))
+            self.assertEqual(issues,flags)
+
+    def test_equal_length_is_not_proof_of_matching_feathers(self):
+        pending=[dict(itemId=691000001,name='雪鸟之羽',quantity=2)]
+        a=dict(itemId=691000001)
+        b=dict(id='691000001')
+        for rows in [[], [a], [a,dict(id=692000001)], [a,dict(a,id=692000001)], [a,{}],
+                     [dict(a,entityId='x')]*2, [a,dict(a,count=5)], [a,dict(a,count=True)], [a,0],
+                     [a,dict(itemId=0)], [a,dict(itemId='null')], 'invalid', {}, [a,dict(a,entityId='')]]:
+            with self.subTest(rows=rows):
+                result,partial=m.settled_materials({'code':200,'add':{'newFeatherInfo':rows}},pending,set())
+                self.assertTrue(partial)
+                self.assertEqual(result,pending)
+        for key in ('newPetCrystal','items','newItems','newSouls'):
+            result,partial=m.settled_materials({'code':200,'add':{'newFeatherInfo':[a,b],key:[{}]}},pending,set())
+            self.assertTrue(partial)
+            self.assertEqual(result,pending)
+
     def test_unprojected_settlement_reward_categories_never_report_zero(self):
         for field in ('newItems','items','newSouls','newFeatherInfo','newPetCrystal'):
             self.assertEqual(m.settled_materials({'code':200,'add':{field:[{'id':1,'count':999}]}},[],set()), (None, True))
@@ -433,6 +494,7 @@ class MaterialTests(unittest.TestCase):
         s=b.OfficialGameSession(Connection, version_resolver=fixture_entry_version)
         try:
             s.connect({'uid':'123','userName':'synthetic','displayName':'x','token':'synthetic','userAgent':'test'});s.select(1)
+            s.daily_scene['curRecord'].update(p1=dict(level=80), copyHistory=[dict(id=1043,num=1)])
             r=request();self.assertEqual(s.command(r)['trial']['status'],'entered')
             current=s.connection
             with self.assertRaisesRegex(b.BackendError,'OperationInProgress'):s.read_resources(True)

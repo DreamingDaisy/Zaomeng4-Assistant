@@ -21,11 +21,17 @@ if not any(r["name"]=="all_catalog_destinations_are_mapped_without_reclassifying
 routes = json.loads((args.results / "feature-areas.json").read_text(encoding="utf8"))
 by_id = {b["originalControlId"]:b for b in catalog}
 current = {b["originalControlId"]:b for b in routes}
-source = {int(b["控件编号"]):b for b in original}
-if not (len(original)==len(catalog)==len(routes)==len(source)==369 and source.keys()==by_id.keys()==current.keys()):
+source = {int(b.get("控件编号") or b["原版编号"]):b for b in original}
+if len(source)!=len(original):
+    raise ValueError("Duplicate historical controls")
+# The added map uses a local identifier. Never claim it was observed in the historical program.
+added=372600066
+if added not in source and added in by_id:
+    source[added]={"控件原名":by_id[added]["originalName"], "按钮标题":""}
+if not (len(catalog)==len(routes)==len(source)==370 and source.keys()==by_id.keys()==current.keys()):
     raise ValueError("Missing or duplicate control IDs")
 destinations = {"stage":"副本刷取","quick":"副本刷取","routine":"日常任务","inventory":"物资管理",
-    "template":"日常任务","account":"账号存档","survival":"生存推衍","companions":"宠物坐骑",
+    "template":"日常任务","account":"账号存档","survival":"日常任务","companions":"宠物坐骑",
     "stop":"运行监视","west":"副本刷取","farming-help":"副本刷取","treasure-help":"物资管理"}
 rows=[]
 for control, old in source.items():
@@ -35,8 +41,12 @@ for control, old in source.items():
     if item["originalName"]!=old["控件原名"] or current[control]["name"]!=item["name"]:
         raise ValueError(f"Control mismatch {control}")
     status = "入口已核对，执行待实机"
-    if page=="survival":
-        status="按要求排除"
+    if control==added:
+        status="本地新增编号，已核对主线与关联区域，收益待实机"
+    elif control==372553779:
+        status="限时活动，非当期和档期待核时隐藏"
+    elif page=="survival":
+        status="星期与自定义仅离线，在线仅限当日免费最优答题"
     elif page in ("farming-help","treasure-help"):
         status="已补使用说明"
     elif page=="quick":
@@ -57,9 +67,9 @@ for control, old in source.items():
         label=" / ".join(item["originalPath"]+[item["name"]])
     if page=="routine" and route["group"]!="九转炼丹":
         label=route["group"]+" / "+item["name"]
-    rows.append([control,old["控件原名"],old["按钮标题"],item["name"],destinations[page],label,status,route["description"]])
+    rows.append([control,old["控件原名"],old.get("按钮标题",old.get("原版标题","")),item["name"],destinations[page],label,status,route["description"]])
 with args.output.open("w",encoding="utf-8-sig",newline="") as f:
     writer=csv.writer(f)
-    writer.writerow(["原版编号","控件原名","原版标题","当前名称","所在页面","打开位置","验证范围","操作说明"])
+    writer.writerow(["目录编号","控件名","原版标题","当前名称","所在页面","打开位置","验证范围","操作说明"])
     writer.writerows(rows)
 print(len(rows), Counter(r[6] for r in rows))

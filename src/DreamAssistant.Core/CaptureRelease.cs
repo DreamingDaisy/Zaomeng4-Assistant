@@ -18,7 +18,8 @@ public sealed class CaptureRelease
         Candidates=candidates.AsReadOnly();
     }
 
-    private static bool Unique(GameCompanionBag? value)=>value?.ComparisonScope!=null &&
+    private static bool Unique(GameCompanionBag? value)=>value!=null && !string.IsNullOrWhiteSpace(value.ComparisonScope) &&
+        value.Remaining is >=0 &&
         value.Used==value.Rows.Count && value.Rows.All(r=>!string.IsNullOrWhiteSpace(r.ComparisonTag)) &&
         value.Rows.Select(r=>r.ComparisonTag).Distinct().Count()==value.Used;
 
@@ -28,9 +29,10 @@ public sealed class CaptureRelease
         var old=mount?before.Mounts:before.Pets;
         var bag=mount?current.Mounts:current.Pets;
         var target=CaptureSpecies.Find(settings.Target,mount);
-        if(target==null || target.ExceedsRange(settings) || current.SaleProtected || successes<1 ||
+        if(target==null || target.ExceedsRange(settings) || before.DisposalBlocked || current.DisposalBlocked ||
+            successes<1 || successes>(settings.Attempts??1) ||
             before.Save!=current.Save || before.ObservedAt>=current.ObservedAt || old==null || bag==null ||
-            !Unique(old) || !Unique(bag) || old.ComparisonScope!=bag.ComparisonScope ||
+            !Unique(old) || !Unique(bag) || old.Capacity!=bag.Capacity || old.ComparisonScope!=bag.ComparisonScope ||
             bag.Used-old.Used!=successes || bag.Actions==null)return null;
         var known=old.Rows.ToDictionary(x=>x.ComparisonTag!);
         var fresh=bag.Rows.ToDictionary(x=>x.ComparisonTag!);
@@ -41,7 +43,7 @@ public sealed class CaptureRelease
             var row=bag.Rows[i];
             string tag=row.ComparisonTag!;
             if(known.ContainsKey(tag))continue;
-            if(mount ? row.SpeciesName!=target.Name : !target.IsYoung(row))return null;
+            if(mount ? row.SpeciesName!=target.Name || row.SpeciesId!=target.MountId : !target.IsYoung(row))return null;
             if(row.Level!=1 || !mount && row.IsBaby==null ||
                 bag.Actions.GetValueOrDefault(tag) is not {Player:0,Release:not null})continue;
             var range=CaptureRanges.For(target).ForResult(row.IsBaby);
@@ -68,6 +70,7 @@ public sealed class CaptureRelease
         var queue=selected.ToArray();
         if(queue.Length==0 || queue.Distinct().Count()!=queue.Length || queue.Any(x=>!Candidates.Contains(x)))
             return new(0,"名单无效，未提交。",initial);
+        var usedKeys=new HashSet<Guid>();
         var expected=bag.Rows.ToDictionary(r=>r.ComparisonTag!);
         var current=initial;
         int count=0;
@@ -76,15 +79,16 @@ public sealed class CaptureRelease
             if(stop())return new(count,"已停止。",current);
             var tag=item.Row.ComparisonTag!;
             var active=mount?current.Mounts:current.Pets;
-            if(current.SaleProtected || active?.Actions?.GetValueOrDefault(tag) is not {Player:0,Release:string key} ||
-                !Guid.TryParseExact(key,"N",out var id) || id==Guid.Empty)
+            if(current.DisposalBlocked || active?.Actions?.GetValueOrDefault(tag) is not {Player:0,Release:string key} ||
+                !Guid.TryParseExact(key,"N",out var id) || id==Guid.Empty || !usedKeys.Add(id))
                 return new(count,"个体状态已变化，已停止。",current);
             var result=await submit(key);
-            if(result.Status!="completed" || result.Inventory is not {} next || next.Save!=initial.Save)
+            if(result.Status!="completed" || result.Inventory is not {} next || next.Save!=initial.Save ||
+                next.ObservedAt<=current.ObservedAt || next.DisposalBlocked)
                 return new(count,"未确认放生结果，请刷新背包，勿重复提交。",null);
             var after=mount?next.Mounts:next.Pets;
             expected.Remove(tag);
-            if(after==null || after.ComparisonScope!=bag.ComparisonScope || !Unique(after) ||
+            if(after==null || after.Capacity!=bag.Capacity || after.ComparisonScope!=bag.ComparisonScope || !Unique(after) ||
                 after.Used!=expected.Count || after.Rows.Any(r=>expected.GetValueOrDefault(r.ComparisonTag!)!=r))
                 return new(count,"其余个体或存档发生变化，已停止，请刷新核对。",null);
             current=next;

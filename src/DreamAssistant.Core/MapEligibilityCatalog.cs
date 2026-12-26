@@ -49,6 +49,11 @@ public static class MapEligibilityCatalog
         // An old readback cannot prove either access or a lock. Backend
         // preflight always checks the selected save again before entry.
         if (rule is null || data is null) return new(true, false);
+        bool verified = (rule.NeedLevel == 0 || data.PlayerLevel.HasValue) &&
+            (rule.PrevIds.Count == 0 || data.PassedMapIds != null) &&
+            (rule.ItemBagLimit == 0 || data.FreeItemSlots.HasValue);
+        if (data.IsOfficialSession && !verified)
+            return new(false, false, "ResourceUnverified", "未能核实所需的角色等级、前置通关记录或物品背包空位。");
         if (data.PlayerLevel < rule.NeedLevel)
             return new(false, true, "LevelNotMet", $"需 Lv.{rule.NeedLevel}");
         if (data.PassedMapIds is { } passed)
@@ -57,8 +62,6 @@ public static class MapEligibilityCatalog
                     return new(false, true, "PrerequisiteNotMet", $"未解锁：需先通关「{Find(id)?.Name ?? id.ToString()}」");
         if (data.FreeItemSlots < rule.ItemBagLimit)
             return new(false, true, "BagSpaceInsufficient", $"物品背包需 {rule.ItemBagLimit} 个空位");
-        return new(true, (rule.NeedLevel == 0 || data.PlayerLevel.HasValue) &&
-            (rule.PrevIds.Count == 0 || data.PassedMapIds != null) &&
-            (rule.ItemBagLimit == 0 || data.FreeItemSlots.HasValue));
+        return new(true, verified);
     }
 }

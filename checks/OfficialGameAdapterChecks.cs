@@ -27,6 +27,27 @@ public static class OfficialGameAdapterChecks
             Require(f.Adapter.DiagnosticsSnapshot.WorkerRunning && !f.Adapter.DiagnosticsSnapshot.SelectedConfirmed,"leave must preserve login only");
             Require((await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None)).Key==save.Key,"reentry");
         });
+        AsyncCheck("slot_account_default_and_protection_are_distinct_from_empty_slot_creation",async () =>
+        {
+            foreach(string mode in new[]{"account-slot-default","account-slot-protected","account-slot-unknown","account-slot-conflict","account-slot-invalid"})
+            {
+                using var f=new Fixture(pythonExecutable,mode);
+                if(mode is "account-slot-conflict" or "account-slot-invalid")
+                {
+                    await Rejected(()=>f.Adapter.LoginAsync(CancellationToken.None));
+                    continue;
+                }
+                var account=await f.Adapter.LoginAsync(CancellationToken.None);
+                bool allowed=mode=="account-slot-default";
+                Require((f.Adapter.SlotTicket(account,4,false)!=null)==allowed &&
+                    (f.Adapter.DeleteSlotBlocker(account)==null)==allowed &&
+                    f.Adapter.SlotTicket(account,2,true)!=null && f.Adapter.SlotTicket(account,1,false)==null &&
+                    f.Adapter.SlotTicket(account with {AccountId="wrong"},4,false)==null,"unexpected slot decision");
+                if(allowed)
+                    await Rejected(()=>f.Adapter.ChangeSlotAsync(account,4,f.Adapter.SlotTicket(account,4,false)!,
+                        [],"删除",CancellationToken.None));
+            }
+        });
         AsyncCheck("slot_changes_bound_to_displayed_account_and_reloaded_after_confirmation",async () =>
         {
             using var f=new Fixture(pythonExecutable,"slot-edit");
@@ -238,6 +259,80 @@ public static class OfficialGameAdapterChecks
             Require(inventory.Save == second.Key && inventory.Pets is null && inventory.Mounts is { Used: 1, Capacity: null } &&
                 inventory.Mounts.Rows[0] is { Name: "样例坐骑", Level: null }, "companion rows leaked between saves or reused unknown capacity");
         });
+        AsyncCheck("current_inventory_account_default_and_conflicts",async () =>
+        {
+            foreach(string mode in new[]{"tx-default","tx-protected","tx-unknown","tx-bad-flag","tx-no-flag","tx-false-claim"})
+            {
+                using var f=new Fixture(pythonExecutable,mode);
+                var account=await f.Adapter.LoginAsync(CancellationToken.None);
+                var save=(await f.Adapter.GetSavesAsync(account,CancellationToken.None)).Single();
+                await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None);
+                Task<GameInventoryReadback> Read()=>f.Adapter.ReadInventoryAsync(account,save.Key,CancellationToken.None);
+                if(mode is "tx-bad-flag" or "tx-no-flag" or "tx-false-claim")
+                {
+                    await Rejected(Read);
+                    continue;
+                }
+                var view=await Read();
+                bool allowed=mode=="tx-default";
+                Require(view.SaleProtected!=allowed && view.DisposalBlocked!=allowed &&
+                    view.FeatherBlocked!=allowed && (view.ProtectionHint==null)==allowed &&
+                    (view.WestReward?.Blocker()==null)==allowed && view.PasswordRequired==(mode=="tx-protected"),
+                    "account state differs across UI actions");
+            }
+        });
+        AsyncCheck("inventory_disposal_default_only_authorizes_scoped_actions", async () =>
+        {
+            foreach (var mode in new[]{"dispose-default","dispose-protected","dispose-unknown","dispose-no-flag","dispose-conflict","dispose-malformed"})
+            {
+                using var f = new Fixture(pythonExecutable, mode);
+                var account = await f.Adapter.LoginAsync(CancellationToken.None);
+                var save = (await f.Adapter.GetSavesAsync(account, CancellationToken.None)).Single(s=>s.Slot==4);
+                await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None);
+                if (mode is "dispose-conflict" or "dispose-no-flag" or "dispose-malformed")
+                {
+                    await Rejected(()=>f.Adapter.ReadInventoryAsync(account,save.Key,CancellationToken.None));
+                    continue;
+                }
+                var view = await f.Adapter.ReadInventoryAsync(account,save.Key,CancellationToken.None);
+                bool allowed = mode=="dispose-default";
+                var sale = new PropSale(view.Items!.Rows.Single(),view);
+                Require(view.SaleProtected && view.ProtectionHint!=null && (view.SaleHint==null)==allowed &&
+                    (view.ReleaseHint==null)==allowed && view.FeatherBlocked!=allowed &&
+                    view.DisposalBlocked!=allowed && sale.Available==allowed,"action-specific guard in "+mode);
+            }
+        });
+        AsyncCheck("feather_account_default_preview_submit_and_readback_47_without_enabling_sales", async () =>
+        {
+            using var f = new Fixture(pythonExecutable, "feather-account-default");
+            var account = await f.Adapter.LoginAsync(CancellationToken.None);
+            var save = (await f.Adapter.GetSavesAsync(account, CancellationToken.None)).Single(s=>s.Slot==4);
+            await f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None);
+            var view = await f.Adapter.ReadInventoryAsync(account, save.Key, CancellationToken.None);
+            var preview = EquipmentOrganization.PreviewFeatherDisassembly(view,[1,2]);
+            Require(view.SaleProtected && view.ProtectionHint!=null && !view.FeatherBlocked &&
+                view.FeatherProtectionHint==null && preview?.Rows.Count==47 &&
+                preview.Rows.Count(r=>r.QualityCode==1)==33 && preview.Rows.Count(r=>r.QualityCode==2)==14 &&
+                !preview.Matches(view with {PasswordRequired=true}) &&
+                !preview.Matches(view with {FeatherProtection="unknown"}) &&
+                !preview.Matches(view with {FeatherProtection="protected"}) &&
+                !preview.Matches(view with {FeatherKeys=null}),"account default scoped to a fresh feather selection");
+            var result = await f.Adapter.ApplyInventoryActionAsync(account,save.Key,preview!.ActionKey,CancellationToken.None);
+            Require(preview.Confirmed(view,result) && result.Inventory is {SaleProtected:true,FeatherBlocked:false} &&
+                !preview.Confirmed(view,new("completed",result.Inventory with {FeatherProtection="protected"})),
+                "protected sales must not prevent verification of an authorized feather result");
+        });
+        AsyncCheck("feather_account_decision_cannot_override_protection_or_use_unknown_response", async () =>
+        {
+            foreach (var mode in new[]{"feather-bad-policy","feather-contradiction","feather-no-account"})
+            {
+                using var f = new Fixture(pythonExecutable, mode);
+                var account = await f.Adapter.LoginAsync(CancellationToken.None);
+                var save = (await f.Adapter.GetSavesAsync(account,CancellationToken.None)).Single(s=>s.Slot==4);
+                await f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None);
+                await Rejected(()=>f.Adapter.ReadInventoryAsync(account,save.Key,CancellationToken.None));
+            }
+        });
         AsyncCheck("inventory_stdio_decodes_feathers_and_weekly_purchases_without_leaking_between_saves", async () =>
         {
             using var f = new Fixture(pythonExecutable, "weekly-shop-and-feathers");
@@ -247,12 +342,16 @@ public static class OfficialGameAdapterChecks
             var second = saves.Single(save => save.Slot == 5);
             await f.Adapter.SelectSaveAsync(account, first.Key, CancellationToken.None);
             var before = await f.Adapter.ReadInventoryAsync(account, first.Key, CancellationToken.None);
-            Require(before.Feathers is { Used: 1, Remaining: 59 } &&
+            Require(!before.SaleProtected && before.ProtectionHint == null &&
+                before.Feathers is { Used: 1, Remaining: 59 } &&
                 before.Feathers.Rows[0] is { ItemId: 691000001, Quantity: 2, QualityCode: 1 } &&
+                EquipmentOrganization.PreviewFeatherDisassembly(before,[1]) is { Rows.Count:1 } &&
                 before.WeeklyShopPurchases?.GetValueOrDefault(120320007u) == 1, "nonempty scene data did not survive the worker");
             await f.Adapter.SelectSaveAsync(account, second.Key, CancellationToken.None);
             var after = await f.Adapter.ReadInventoryAsync(account, second.Key, CancellationToken.None);
-            Require(after.Feathers is { Used: 0, Remaining: 60 } && after.WeeklyShopPurchases is null,
+            Require(after.SaleProtected && after.ProtectionHint?.Contains("暂未核实")==true &&
+                after.Feathers is { Used: 0, Remaining: 60 } && after.WeeklyShopPurchases is null &&
+                after.FeatherKeys==null && EquipmentOrganization.PreviewFeatherDisassembly(after,[1])==null,
                 "an unknown quota or empty bag reused values from the previous save");
         });
         AsyncCheck("inventory_stdio_keeps_other_save_balance_unknown", async () =>
@@ -289,6 +388,18 @@ public static class OfficialGameAdapterChecks
             await f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None);
             await Rejected(() => f.Adapter.ReadInventoryAsync(account, save.Key, CancellationToken.None));
         });
+        AsyncCheck("L05_recovery_state_passive_refresh_and_worker_cleanup", async () =>
+        {
+            using var f = new Fixture(pythonExecutable, "trial-recovery");
+            var account = await f.Adapter.LoginAsync(CancellationToken.None);
+            var save = (await f.Adapter.GetSavesAsync(account, CancellationToken.None)).Single();
+            await f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None);
+            Require(f.Adapter.BackendRecoveryState=="idle", "legacy snapshot");
+            Require(await f.Adapter.CheckConnectionAsync(account, CancellationToken.None) &&
+                f.Adapter.BackendRecoveryState=="trial-uncertain", "passive recovery state");
+            await f.Adapter.LogoutAsync(CancellationToken.None);
+            Require(f.Adapter.BackendRecoveryState=="idle", "worker cleanup");
+        });
         AsyncCheck("material_trial_stdio_binds_confirmed_save_and_requires_matching_run", async () =>
         {
             using var f = new Fixture(pythonExecutable, "normal");
@@ -298,8 +409,10 @@ public static class OfficialGameAdapterChecks
             await Rejected(() => f.Adapter.MaterialTrialAsync(account,save.Key,id,true,CancellationToken.None));
             await f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None);
             var entered = await f.Adapter.MaterialTrialAsync(account,save.Key,id,true,CancellationToken.None);
+            Require(f.Adapter.BackendRecoveryState == "entered", "L05 missing authoritative entered state");
             Require(entered.RunId == id && entered.Status == "entered","entry became completion or lost run identity");
             var settled = await f.Adapter.MaterialTrialAsync(account,save.Key,id,false,CancellationToken.None);
+            Require(f.Adapter.BackendRecoveryState == "idle", "settled worker should be idle");
             Require(settled.RunId == id && settled.Status == "confirmed" && settled.RewardRows is null,"settlement or missing reward interpretation incorrect");
         });
         AsyncCheck("material_adapter_preserves_each_map_identity_over_process_boundary", async () =>
@@ -364,7 +477,7 @@ public static class OfficialGameAdapterChecks
             var resources=await f.Adapter.ReadResourcesAsync(account,save.Key,false,CancellationToken.None);
             Require(resources.Values["zhu-xie-current"].Available==3,"challenge progress lost");
             Require(resources.PlayerLevel == 80 && resources.PassedMapIds!.SetEquals([1,46]) &&
-                resources.FreeItemSlots == 3 && resources.FeatureQuotas is { Count: 6 } quotas &&
+                resources.ReceiveAlchemyMaterials == false && resources.FreeItemSlots == 3 && resources.FeatureQuotas is { Count: 6 } quotas &&
                 quotas["arena"].Remaining == 7 && quotas["pet-arena"].Used == 6 &&
                 quotas["daily-quest"].Limit == 5 && quotas["union-buff"].Remaining == 1 &&
                 quotas["west-reward"].Period == "weekly" && quotas["zhu-xie"].Period == "progress",
@@ -396,6 +509,7 @@ public static class OfficialGameAdapterChecks
                     if(captured is "daily-wrong-step" or "daily-wrong-save" or "daily-missing")
                     {await Rejected(()=>f.Adapter.DailyStepAsync(account,save.Key,flow,0,Guid.NewGuid(),id,CancellationToken.None));break;}
                     var reply=await f.Adapter.DailyStepAsync(account,save.Key,flow,0,Guid.NewGuid(),id,CancellationToken.None);
+                    Require(f.Adapter.BackendRecoveryState == (captured=="daily-unknown" ? "daily-uncertain" : "idle"), "daily recovery state");
                     Require(reply.RunId==id && reply.Status==(captured=="daily-normal"?"confirmed":captured=="daily-rejected"?"rejected":"uncertain"),"daily confirmation lost");
                 }
             });
@@ -469,6 +583,25 @@ public static class OfficialGameAdapterChecks
                     {RemainTimeMs:50000,DoubleRewardIds:[10142]},"optional wanted fields");
             });
         }
+        AsyncCheck("L12_prepared_worker_retires_501_completed_flows", async () =>
+        {
+            using var f = new Fixture(pythonExecutable, "prepared-normal");
+            var account = await f.Adapter.LoginAsync(CancellationToken.None);
+            var save = (await f.Adapter.GetSavesAsync(account, CancellationToken.None)).Single();
+            await f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None);
+            var task = FeatureOrganization.CreateAction(catalog.Button("BTN-370062325"));
+            task.Daily.Count=3;
+            task.Daily.AllowItems=true;
+            task.Daily.ItemLimit=3;
+            for (int i=0; i<501; i++)
+            {
+                Guid id = Guid.NewGuid();
+                var flow = await f.Adapter.PrepareDailyAsync(account, save.Key, task, id, CancellationToken.None);
+                for (int step=0; step<flow.Steps.Count; step++)
+                    await f.Adapter.DailyStepAsync(account, save.Key, flow, step, id, Guid.NewGuid(), CancellationToken.None);
+                if (i==0) await Rejected(()=>f.Adapter.DailyStepAsync(account, save.Key, flow, 0, id, Guid.NewGuid(), CancellationToken.None));
+            }
+        });
         foreach(var mode in new[]{"prepared-normal","prepared-wrong-key","prepared-wrong-name","prepared-wrong-save","prepared-route","prepared-null-steps","prepared-overview","prepared-bad-overview","prepared-overview-invalid-quota","prepared-overview-invalid-progress","prepared-wanted","prepared-wanted-invalid","prepared-wanted-missing"})
         {
             string captured=mode;
@@ -614,7 +747,16 @@ for line in sys.stdin:
     result = {'connected': not (MODE == 'closed-state' and command == 'state'), 'account': {'uid': '456' if MODE == 'wrong-uid' or (MODE == 'wrong-state-uid' and command == 'state') else '123', 'displayName': 'synthetic-player'},
               'saves': saves, 'selectedRid': selected, 'protocolVersion': 587,
               'emptySlots':{'empty-conflict':[4],'empty-repeat':[2,2],'empty-zero':[0]}.get(MODE,[2])}
+    if MODE=='trial-recovery' and command=='state':
+        result['recoveryState']='trial-uncertain'
+    if MODE.startswith('account-slot-'):
+        result['slotProtection']=MODE.split('-')[-1]
+        result['slotActions']={'2':'a'*32}
+        if MODE in ('account-slot-default','account-slot-conflict'):
+            result['slotActions']['4']='b'*32
+        if MODE=='account-slot-conflict':result['slotProtection']='protected'
     if MODE=='slot-edit':
+        result['slotProtection']='default'
         result['slotActions']={'2':'a'*32}
         if command=='change-slot':
             assert request['slot']==2
@@ -635,7 +777,7 @@ for line in sys.stdin:
                 {'id':12,'name':'Synthetic internal','family':'dungeon','remaining':999,'used':0,'limit':999,'period':'daily','poolId':'quota:12','usageRecorded':True}]}
     if command=='resources' and MODE=='activity':
         result['resources']['values']['zhu-xie-current']=3
-        result['resources'].update(playerLevel=80,passedMapIds=[1,46],freeItemSlots=3,featureQuotas={
+        result['resources'].update(playerLevel=80,passedMapIds=[1,46],freeItemSlots=3,receiveAlchemyMaterials=False,featureQuotas={
             'arena':dict(used=3,limit=10,remaining=7,period='daily'),
             'pet-arena':dict(used=6,limit=10,remaining=4,period='daily'),
             'union-buff':dict(used=0,limit=1,remaining=1,period='daily'),
@@ -675,11 +817,45 @@ for line in sys.stdin:
                 {'itemId': 42, 'name': '样例未知', 'category': '未分类', 'quantity': 1,
                  'description': '', 'attributes': {}},
             ]}
+        if MODE.startswith('tx-'):
+            inv=result['inventory']
+            status=MODE[3:]
+            inv.update(saleProtected=status!='default',saleProtection=status)
+            inv['westReward']=dict(price=400,remaining=0,used=1,points=400,level=80,passed=True,
+                empty=3,protected=status!='default',valid=True,key='b'*32 if status=='default' else None)
+            if MODE=='tx-bad-flag':inv['saleProtection']='default'
+            if MODE=='tx-no-flag':
+                inv['saleProtection']='default'
+                inv.pop('saleProtected')
+            if MODE=='tx-false-claim':inv.update(saleProtected=False,saleProtection='protected')
+        if MODE.startswith('dispose-'):
+            policy=MODE.split('-',1)[1]
+            inv=result['inventory']
+            inv.update(saleProtected=True,saleProtection='unknown',disposalProtection=policy)
+            inv['items']['rows'][0].update(salePrice=50,saleKey='e'*32)
+            if MODE=='dispose-no-flag':
+                inv['disposalProtection']='default'
+                inv.pop('saleProtected')
+            if MODE=='dispose-conflict':
+                inv.update(featherProtection='protected',disposalProtection='default')
+        if MODE.startswith('feather-'):
+            rows = [dict(itemId=691000001 if i<33 else 692000001, name='羽毛', category='羽毛', quantity=1,
+                    description='', attributes={}, qualityCode=1 if i<33 else 2, locked=False)
+                    for i in range(47)] if command == 'inventory' else []
+            result['inventory'].update(saleProtected=True,saleProtection='unknown',featherProtection='default',
+                feathers=dict(capacity=60,used=len(rows),rows=rows))
+            if rows:
+                result['inventory']['featherKeys']={'1,2':'a1b2c3d4e5f678901234567890123456'}
+            if MODE=='feather-contradiction': result['inventory']['saleProtection']='protected'
+            if MODE=='feather-bad-policy': result['inventory']['featherProtection']='anything'
+            if MODE=='feather-no-account': result['inventory'].pop('saleProtection')
         if MODE == 'weekly-shop-and-feathers':
             result['inventory']['feathers'] = {'capacity': 60, 'used': int(selected == 3), 'rows': [
                 {'itemId': 691000001, 'name': '样例羽毛', 'category': '羽毛', 'quantity': 2,
-                 'description': '', 'attributes': {}, 'qualityCode': 1}
+                 'description': '', 'attributes': {}, 'qualityCode': 1, 'locked': False}
             ] if selected == 3 else []}
+            if selected == 3:
+                result['inventory'].update(saleProtected=False,saleProtection='clear',featherKeys={'1':'f'*32})
             result['inventory']['weeklyShopPurchases'] = {'120320007': 1} if selected == 3 else {'120320007': -1}
         if MODE == 'companion-inventory':
             if selected == 3:
@@ -753,6 +929,7 @@ for line in sys.stdin:
         import uuid
         assert str(uuid.UUID(request['executionId']))==request['executionId']
         if MODE=='daily-wrong-save': result['selectedRid']=None
+        if MODE=='daily-unknown': result['recoveryState']='daily-uncertain'
         status='rejected' if MODE=='daily-rejected' else 'uncertain' if MODE=='daily-unknown' else 'confirmed'
         result={'session':result,'daily':{'runId':request['runId'],'workflow':request['workflow'],'step':1 if MODE=='daily-wrong-step' else request['step'],'status':status,'code':None if status=='uncertain' else 500 if status=='rejected' else 200,'rewards':[] if status=='confirmed' else None}}
         if MODE=='daily-missing':del result['daily']['rewards']
@@ -772,6 +949,7 @@ for line in sys.stdin:
                 assert request['mapId']==2084 and request['entranceId']==369540338
                 assert request['pointBudget']==500 and request['expectedPointCost']==100
             map_id = request['mapId']
+        result['recoveryState'] = 'entered' if command == 'material-begin' else 'idle'
         result={'session':result,'trial':{'runId':request['runId'],'status':'entered' if command == 'material-begin' else 'confirmed','error':None,'rewardRows':None,'mapId':map_id}}
         if MODE.startswith('points-') and MODE!='points-missing':
             trial=result['trial']

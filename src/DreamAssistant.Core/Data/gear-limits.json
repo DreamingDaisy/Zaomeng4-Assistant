@@ -8243,5 +8243,390 @@
       }
     },
     "Rolls": 1
+  },
+  "212011051": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
+  },
+  "212011052": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
+  },
+  "212011053": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
+  },
+  "212011054": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
+  },
+  "212011055": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
+  },
+  "212011056": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
+  },
+  "212011057": {
+    "Stats": {
+      "hpMax": {
+        "Min": 7089.0,
+        "Max": 8624.0,
+        "Random": false
+      },
+      "mpMax": {
+        "Min": 806.0,
+        "Max": 1058.0,
+        "Random": false
+      },
+      "magRes": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "dodge": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "critical": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": true
+      },
+      "suckBlood": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "backLash": {
+        "Min": 29.0,
+        "Max": 38.0,
+        "Random": true
+      },
+      "lucky": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "guardian": {
+        "Min": 3.0,
+        "Max": 5.0,
+        "Random": true
+      },
+      "soulToughness": {
+        "Min": 0.03,
+        "Max": 0.05,
+        "Random": false
+      }
+    },
+    "Rolls": 1
   }
 }

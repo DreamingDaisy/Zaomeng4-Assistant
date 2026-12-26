@@ -24,10 +24,10 @@ public static class FeatureRoutes
         var location=FeatureOrganization.Locate(feature);
         if (location.CanQueue && DailyExecutionCatalog.Find(FeatureOrganization.CreateAction(feature))!=null)
             return new("routine","日常任务","定位到对应任务，可设置参数后单独启动或加入方案。",location.Group);
-        if (location.Group=="生存大冒险") return new("survival","原版入口","打开生存大冒险。");
+        if (location.Group=="生存大冒险") return new("survival","今日免费与离线推衍","打开生存大冒险。旧星期与答案选择不用于在线提交。");
         return id switch
         {
-            372553779 => new("routine","九转炼丹","打开计时练习、在线对局和手动沙盘。","九转炼丹"),
+            372553779 => new("routine","九转炼丹","仅在当期活动已核实开放时显示练习、沙盘和正式局。","九转炼丹"),
             371523088 => new("farming-help","刷图说明","查看次数、通关进度、停止和结算规则。"),
             370997113 => new("treasure-help","合成说明","查看材料选择、五行、成长率和未达标处理。"),
             370062327 => new("template","一键日常","打开本地档案的一键日常配置，按原版顺序勾选、保存或执行。"),

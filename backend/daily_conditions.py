@@ -8,13 +8,17 @@ def number(value):
 def liveness_condition(spec,state):
     # EveryDayProxy35180/35181: tasks.isCompleted==1 is claimable;
     # daily and weekly rewards use different point totals and histories.
-    if not isinstance(state,dict):return None
+    unknown = ('StateUnverified', '活跃度领取条件未核实，未发送领取请求。')
+    if not isinstance(state, dict):
+        return unknown
     route=spec['route'];identity=spec['body']['id']
     if route.endswith('getLivenessPoint'):
         tasks=state.get('tasks');row=None
         if isinstance(tasks,dict):row=tasks.get(str(identity),tasks.get(identity))
         elif isinstance(tasks,list):row=next((r for r in tasks if isinstance(r,dict) and number(r.get('id'))==identity),None)
-        if isinstance(row,dict) and number(row.get('isCompleted')) is not None and number(row['isCompleted'])!=1:
+        if not isinstance(row, dict) or number(row.get('isCompleted')) is None:
+            return unknown
+        if number(row['isCompleted']) != 1:
             return 'ConditionNotMet','此活跃任务当前不可领取，未发送领取请求。'
     elif route.endswith('getReward'):
         weekly=spec['body']['type']==1
@@ -22,7 +26,9 @@ def liveness_condition(spec,state):
         if isinstance(history,dict) and bool(history.get(str(identity),history.get(identity))):
             return 'AlreadyCompleted','此档活跃奖励已领取，已跳过。'
         points=number(state.get('activePoint' if weekly else 'dayActivePoint'))
-        if points is not None and points<identity:
+        if points is None or not isinstance(history, dict):
+            return unknown
+        if points < identity:
             return 'ConditionNotMet',('周' if weekly else '日')+'活跃度未达到此档要求，未发送领取请求。'
     return None
 

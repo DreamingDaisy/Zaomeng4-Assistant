@@ -18,7 +18,7 @@ def read(name):
 
 def build(source):
     wanted = {'Dungeon', 'Monster', 'DungeonThemeList', 'Reward', 'MagicweaponItemDrop',
-              'PetEquipDrop', 'DungeonTreasure'}
+              'PetEquipDrop', 'DungeonTreasure', 'Sweep'}
     tables = {}
     for filename, xml in config_entries(source):
         name = filename.decode().removesuffix('.xml')
@@ -134,14 +134,20 @@ def build(source):
             controls[row['controlId']] = preview(['神兽灵鱼', '进化材料'], boss(end))
     for mid in (2025, 2049):
         maps[mid] = preview(['水之石碎片' if mid == 2025 else '火之石碎片'], boss(mid))
+    # The game's three sweep cards name different guardian bosses and items.
+    # These are display lists, not quantities, eligibility or evidence of a grant.
     for mid in (2034, 2054, 2067):
-        maps[mid] = preview(['雪鸟之羽', '蓝凫之羽', '紫燕之羽', '金鹏之羽', '羽绒'],
-                            '三才祖巫' if mid == 2067 else '')
+        entry = tables['Sweep'][mid]
+        if entry.findtext('type') != '3' or entry.findtext('isHide') != '0':
+            raise ValueError(f'Guardian sweep card changed: {mid}')
+        maps[mid] = preview(names(entry.findtext('showItem')), entry.findtext('name'),
+                            '参考游戏展示的主要掉落，实际数量以结算为准。')
     for end in (2127, 2173):
         treasure = tables['DungeonTreasure'][end]
         mid = int(treasure.findtext('dungeonId'))
-        maps[mid] = preview(reward(treasure.findtext('rewardId')), boss(mid),
-                            '周宝箱经两仪祖巫结算，单刷城西不领取。' if end == 2127 else '')
+        maps[mid] = preview(reward(treasure.findtext('rewardId')),
+                            rooms[end].findtext('name') if end == 2127 else boss(mid),
+                            '展示的是两仪祖巫每周奖励。当前路线只结算城西主关，不自动领取周宝箱。' if end == 2127 else '')
 
     # Each arhat has one seal per playable tier, in grade order.
     for row in read('rohan-execution-maps'):

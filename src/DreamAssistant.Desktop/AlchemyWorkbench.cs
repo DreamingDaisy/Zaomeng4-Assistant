@@ -11,13 +11,16 @@ namespace DreamAssistant.Desktop;
 
 public partial class MainWindow
 {
+    private bool AlchemyOpen => RoutineNow.Calendar!=null && VisibleRoutineCatalog.IsVisible("BTN-372553779",RoutineNow);
+
     private void OpenAlchemy(string mode)
     {
+        if (!AlchemyOpen) { RefreshRotation(); return; }
         bool local = mode == "local";
         var context = AccountState.ResourceContext;
         var account = AccountState.Account;
         if (!local && (context == null || account == null || captureDirectory != null || !CanReadInventory ||
-            materialTrialNeedsReconnect || readOnlyUseBuild)) return;
+            RecoveryBlockingActions || readOnlyUseBuild)) return;
         var title = mode switch { "local" => "计时练习", "practice" => "在线练习", "free" => "免费正式局", _ => "继续正式局" };
         var dialog = new AppDialog(this, $"九转炼丹 · {title}", 575);
         var info = MonoText("等待开始", 13, false, "AccentBrush");
@@ -167,6 +170,8 @@ public partial class MainWindow
                 {
                     if (AccountState.ResourceContext != context) { End("存档已切换，停止操作。"); return; }
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    if (operation is "free" or "practice" or "resume" && !AlchemyOpen)
+                    { End("本期未开放或档期待核，未开始在线对局。"); return; }
                     turn = await accountAdapter.PlayAlchemyAsync(account!,context!.Save,operation,pos,timeout.Token);
                     if (operation is "free" or "resume") before=turn.RewardBefore;
                     if (AccountState.ResourceContext != context) { End("存档已切换，停止操作。"); return; }
@@ -191,6 +196,7 @@ public partial class MainWindow
                         "ended" when local || mode=="practice" => "练习结束，不发放奖励。",
                         "ended" when turn.Reward is int amount => $"结算回执 · 老君简令 × {amount}",
                         "ended" => "本局已结束，奖励数量未确认，请刷新背包。",
+                        "closed" => "活动未开放或档期待核，没有提交开局。",
                         "no-free" => "未核实剩余免费次数，未开始或购买。",
                         "no-game" => "没有可继续的对局。",
                         "resume-required" => "已有未结束的正式局，请用「继续正式局」。",

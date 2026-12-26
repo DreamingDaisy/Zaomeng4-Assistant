@@ -1,4 +1,8 @@
-"""Join the pinned local public configuration tables for offline display only."""
+"""Historical snapshot importer. Current release_tables.py validates today's catalog separately.
+
+This archived input cannot populate later tasks or icon rows. Stop before writing
+anything when the game tables have outgrown it.
+"""
 import csv, hashlib, json, struct, sys, zlib
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -26,6 +30,8 @@ for size in struct.unpack_from(f">{count}I",raw,5):
     if len(tables[name])!=len(rows):raise ValueError(name)
 if pos!=len(raw):raise ValueError("incomplete configuration")
 tasks=json.loads((project/"backend/daily-config-tasktype.json").read_text(encoding="utf8"))
+if any(r["id"] not in tables["TaskType.xml"] for r in tasks if r["taskClass"] in ("1","2","3","4")):
+    raise ValueError("Historical snapshot predates current tasks. Use release_tables.py for current reports.")
 rewards={}
 report=[]
 wanted={}

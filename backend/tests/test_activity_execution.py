@@ -107,7 +107,7 @@ class ActivityTests(unittest.TestCase):
         calls=[];session=b.OfficialGameSession();session.account={'uid':'synthetic'};session.selected=1
         session.connection=SimpleNamespace(connected=True,request=peer(calls),close=lambda:None)
         session.identities={1:'fixture'}
-        session.daily_scene={'curRecord':{'_id':'fixture'},'user':{}}
+        session.daily_scene={'curRecord':{'_id':'fixture','p1':{'level':80}},'user':{}}
         session.resources=resources()
         resolved=session.command({'command':'activity-resolve','entranceId':371149055,'variant':'normal'})
         self.assertEqual(resolved['mapId'],2140);self.assertEqual(resolved['session']['selectedRid'],1)

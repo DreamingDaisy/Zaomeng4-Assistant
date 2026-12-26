@@ -84,7 +84,8 @@ public sealed class ChoiceOption
     public int Index { get; set; }
     public string Text { get; set; } = "";
     public bool IsSeparator { get; set; }
-    [JsonIgnore] public bool IsSelectable => !IsSeparator;
+    [JsonIgnore] public bool Unavailable { get; init; }
+    [JsonIgnore] public bool IsSelectable => !IsSeparator && !Unavailable;
     public override string ToString() => Text;
 }
 public sealed class ButtonDefinition
@@ -134,11 +135,24 @@ public sealed class DailyOptions
     public int ContributionBudget { get; set; }
     public bool AllowCooldownPurchase { get; set; }
     public bool DisassembleFeathers { get; set; }
+    // Null preserves the save's shared dice / spiral setting without writing.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReceiveAlchemyMaterials { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SecretShopFixed { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SecretHighStall { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? SecretPriceLimit { get; set; }
+    public bool FillShopActivity()=>Count==3 && SecretShopFixed!=true;
+    public string ShopSummary()=>(FillShopActivity() ? "补足今日 3 次" : $"本轮购买 {Count} 次")+
+        (SecretHighStall==true?" · 优先高摊":" · 最省灵魂")+
+        (SecretPriceLimit is >0 ? $" · 单笔最多 {SecretPriceLimit:N0} 灵魂" : " · 仅用灵魂");
     public bool UpgradeDifficulty { get; set; }
     public string[] PetTeam { get; set; } = ["","",""];
     public string TaskAction { get; set; } = "complete";
-    public DailyOptions Copy()=>new() { Count=Count,ChallengeCountMode=ChallengeCountMode,Day=Day,AnswerMode=AnswerMode,Answers=[..Answers],AllowItems=AllowItems,ItemLimit=ItemLimit,AllowSouls=AllowSouls,SoulBudget=SoulBudget,AllowContribution=AllowContribution,ContributionBudget=ContributionBudget,AllowCooldownPurchase=AllowCooldownPurchase,DisassembleFeathers=DisassembleFeathers,UpgradeDifficulty=UpgradeDifficulty,PetTeam=[..PetTeam],TaskAction=TaskAction };
-    public bool Valid()=>Count is >=1 and <=10000 && (ChallengeCountMode is "fixed" or "available") && Day is >=0 and <=7 && (AnswerMode is "optimal" or "fixed" or "manual") && Answers is { Length:10 } && Answers.All(a=>a is >=1 and <=4) && ItemLimit is >=0 and <=10000 && SoulBudget is >=0 and <=9007199254740991L && ContributionBudget>=0 && PetTeam is { Length:3 } && PetTeam.All(p=>p is not null && p.Length<=96 && !p.Any(char.IsControl)) && TaskAction is "complete" or "accept" or "claim";
+    public DailyOptions Copy()=>new() { Count=Count,ChallengeCountMode=ChallengeCountMode,Day=Day,AnswerMode=AnswerMode,Answers=[..Answers],AllowItems=AllowItems,ItemLimit=ItemLimit,AllowSouls=AllowSouls,SoulBudget=SoulBudget,AllowContribution=AllowContribution,ContributionBudget=ContributionBudget,AllowCooldownPurchase=AllowCooldownPurchase,DisassembleFeathers=DisassembleFeathers,ReceiveAlchemyMaterials=ReceiveAlchemyMaterials,SecretShopFixed=SecretShopFixed,SecretHighStall=SecretHighStall,SecretPriceLimit=SecretPriceLimit,UpgradeDifficulty=UpgradeDifficulty,PetTeam=[..PetTeam],TaskAction=TaskAction };
+    public bool Valid()=>SecretPriceLimit is not <0 && Count is >=1 and <=10000 && (ChallengeCountMode is "fixed" or "available") && Day is >=0 and <=7 && (AnswerMode is "optimal" or "fixed" or "manual") && Answers is { Length:10 } && Answers.All(a=>a is >=1 and <=4) && ItemLimit is >=0 and <=10000 && SoulBudget is >=0 and <=9007199254740991L && ContributionBudget>=0 && PetTeam is { Length:3 } && PetTeam.All(p=>p is not null && p.Length<=96 && !p.Any(char.IsControl)) && TaskAction is "complete" or "accept" or "claim";
 }
 public sealed class RoutinePlan
 {

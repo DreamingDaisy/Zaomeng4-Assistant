@@ -54,6 +54,29 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
             _ => []
         };
         if (entries.Count == 0) return Event(live) ?? FeatureQuota(feature);
+        if (DailyExecutionCatalog.IsAllGuardian(task))
+        {
+            var gateQuotas = new List<BadgeInfo>();
+            var gateBlockers = new List<BadgeInfo>();
+            foreach (int id in entries)
+            {
+                var status = Resolve(id, out var quota);
+                if (status?.Blocker != null) gateBlockers.Add(status);
+                else if (quota != null) gateQuotas.Add(quota);
+            }
+            int unlocked = entries.Count - gateBlockers.Count;
+            if (unlocked == 0) return gateBlockers.FirstOrDefault();
+            int available = gateQuotas.Count(q => q.Tone == "available");
+            int unverifiedUnlocked = Math.Max(0, unlocked - gateQuotas.Count);
+            var notes = gateQuotas.Select(q => q.Tooltip ?? q.Text)
+                .Concat(gateBlockers.Select(b => b.Tooltip ?? b.Text))
+                .Where(t => !string.IsNullOrWhiteSpace(t)).Distinct();
+            bool hasAvailable = available > 0 || unverifiedUnlocked > 0;
+            string text = available > 0 ? $"可打 {available}/{entries.Count} 门"
+                : unverifiedUnlocked > 0 ? $"已解锁 {unlocked}/{entries.Count} 门"
+                : $"已打完（{unlocked}/{entries.Count} 门）";
+            return new(text, hasAvailable ? "available" : "completed", string.Join("\n", notes));
+        }
         var quotas = new List<BadgeInfo>();
         foreach (int id in entries)
         {
@@ -187,7 +210,9 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
 public partial class MainWindow
 {
     private QuotaBadgeResolver Badges => AccountState.ResourceContext is { } context && context == shownResourceContext
-        ? new(resourceReadback?.Save == context.Save ? resourceReadback : null, currentEventsStatus, timeBoatStatus, eventsSyncedAt)
+        ? new(resourceReadback?.Save == context.Save &&
+            (captureDirectory!=null || new RoutineMoment(resourceReadback.ObservedAt).Day==RoutineNow.Day)
+            ? resourceReadback : null, currentEventsStatus, timeBoatStatus, eventsSyncedAt)
         : default;
 
     private Border StatusBadge(BadgeInfo? info)

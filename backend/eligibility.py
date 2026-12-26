@@ -22,12 +22,15 @@ def _check(rule, level, passed, free):
     return True, None, None
 
 
-def check_map_eligibility(record, map_id, *, bag_free=None):
+def check_map_eligibility(record, map_id, *, bag_free=None, strict=False):
     rule = MAPS.get(map_id)
     if rule is None:
         return False, 'ResourceUnverified', '未找到关卡开放条件。'
     free = free_item_slots(record) if bag_free is None else wire_uint(bag_free, 2048)
-    if rule['itemBagLimit'] and free is None and any(k in record for k in ('itemsBag', 'itemBag', 'bagNum')):
+    if strict and ((rule['needLevel'] and player_level(record) is None) or
+                   (rule['prevIds'] and passed_map_ids(record) is None)):
+        return False, 'ResourceUnverified', '未能核实角色等级或前置通关记录。'
+    if rule['itemBagLimit'] and free is None and (strict or any(k in record for k in ('itemsBag', 'itemBag', 'bagNum'))):
         return False, 'ResourceUnverified', '未能核实物品背包空位。'
     return _check(rule, player_level(record), prerequisite_ids(record), free)
 

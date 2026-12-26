@@ -28,15 +28,16 @@ from xml.etree.ElementTree import ParseError
 from official_client_version import resolve_entry_version
 from pomelo_codec import DecodeError, PackageStream, PomeloProtobuf, decode_message
 from resource_projection import project_resources, merge_balances, jile_quota, feature_quotas
-from inventory_actions import InventoryActions, SELL_EQUIPMENT, change_observed, sale_protected, still_available
+from inventory_actions import (AUTH_OMITTED, InventoryActions, SELL_EQUIPMENT, change_observed,
+                               account_protection, protection_flag, still_available)
 from shop_exchange import Exchange
 from crafting_actions import Craft, Dismantle, MAKE, COMPOSE, DISMANTLE, mark_product
 import alchemy
 import west_reward
 from material_trial import MaterialTrial, CREATE as ROUTE_CREATE, SETTLE as ROUTE_SETTLE, FINISH as ROUTE_FINISH, BOSS as ROUTE_BOSS, SPECIAL_REWARD as ROUTE_SPECIAL_REWARD
-from daily_tasks import DailyTasks, FLOWS as DAILY_FLOWS
+from daily_tasks import DailyTasks, SessionHistoryFull, FLOWS as DAILY_FLOWS
 from material_trial import EXTRA_ROUTES
-from daily_runtime import ROUTES as DAILY_ROUTES
+from daily_runtime import ROUTES as DAILY_ROUTES, system_settings
 
 PIN = "6830A0B72ABBA68C9802DB0774AD90E93899074A61E85308D82765EA2DAC24F1"
 ENTRY_VERSION_TTL = 300
@@ -104,7 +105,11 @@ def install_diagnostics():
     def record(event, **details):
         item = {"event": event, "elapsedMs": int((time.monotonic()-started)*1000)}
         for name, value in details.items():
-            if event == "SurvivalState":
+            if event == "OnSendRecordObserved":
+                if (name in ("hasWeekly", "has2173", "hasTask", "hasLiveness", "hasGift", "matched")
+                        and type(value) is bool or name == "sceneGen" and type(value) is int and 0 <= value <= 2147483647):
+                    item[name] = value
+            elif event == "SurvivalState":
                 if name in ("hasDay", "day", "isAttk", "aresult", "currDay", "curQ", "hasAttr") and (
                         value is None or type(value) is bool or type(value) is int and -1 <= value <= 10
                         or value in ("missing", "int", "float", "str", "list", "dict")):
@@ -283,81 +288,113 @@ def open_pinned_socket(host, port, gate=False, timeout=5):
 
 class GiftObservation:
     """Only retain the two V59.6 activity markers for this scene."""
-    def __init__(self, identity):
+    def __init__(self, identity, scene_generation=0):
+        self.scene_generation = scene_generation
         self.identity = identity
         self.ready = threading.Event()
         self.flags = None
 
     def accept(self, data):
-        if isinstance(data, dict) and data.get('type') == 'onSendRecord':
-            data = data.get('message')
-        if not isinstance(data, dict) or not self.identity:
+        data = west_reward.record_message(data)
+        if not west_reward.matches_save(data, self.identity):
             return
         flags = data.get('activeList')
         key = f'{self.identity}_1468'
-        if not isinstance(flags, dict) or data.get('rid') != self.identity:
+        if not isinstance(flags, dict):
             return
         self.flags = {k:flags[k] for k in ('1468', key) if k in flags}
         self.ready.set()
 
     def read(self, identity):
-        if self.identity == identity and self.ready.wait(0.6):
+        if self.identity == identity and self.ready.wait(1.2):
             return self.flags
         return None
 
 
 class RecordObservation:
     """Retain save-bound task and liveness pushes delivered via onSendRecord."""
-    def __init__(self, identity):
+    def __init__(self, identity, scene_generation=0):
+        self.scene_generation = scene_generation
         self.identity = identity
         self.ready = threading.Event()
+        self.task_ready = threading.Event()
+        self.liveness_ready = threading.Event()
+        self.store_ready = threading.Event()
+        self.shop_ready = threading.Event()
+        self.shopBuyNum = None
+        self.clientStore = None
         self.lock = threading.Lock()
         self.task = None
         self.liveness = None
 
     def accept(self, data):
-        if isinstance(data, dict) and data.get('type') == 'onSendRecord':
-            data = data.get('message')
-        if not isinstance(data, dict) or not self.identity or data.get('rid') != self.identity:
+        data = west_reward.record_message(data)
+        if not west_reward.matches_save(data, self.identity):
             return
-        updated = False
         with self.lock:
+            if 'shopBuyNum' in data:
+                from shop_exchange import purchase_counts
+                self.shopBuyNum = purchase_counts(data["shopBuyNum"])
+                self.shop_ready.set()
+            if 'clientStore' in data:
+                store = data['clientStore']
+                self.clientStore = {'SYS_SET': store.get('SYS_SET')} if isinstance(store, dict) else None
+                self.store_ready.set()
             if isinstance(data.get('task'), dict):
                 self.task = data['task']
-                updated = True
-            if 'liveness' in data and isinstance(data['liveness'], (dict, list)):
-                self.liveness = data['liveness']
-                updated = True
-        if updated:
-            self.ready.set()
+                self.task_ready.set()
+                self.ready.set()
+            if 'liveness' in data:
+                self.liveness = data['liveness'] if isinstance(data['liveness'], dict) else None
+                self.liveness_ready.set()
+                self.ready.set()
 
-    def merge(self, record, wait=0.6):
+    def merge(self, record, wait=0.6, fields=('task', 'liveness')):
         if not isinstance(record, dict) or record.get('_id') != self.identity:
             return record
-        if wait and not self.ready.is_set() and ('task' not in record or 'liveness' not in record):
-            self.ready.wait(wait)
+        deadline = time.monotonic() + wait
+        observed = (('task', self.task_ready), ('liveness', self.liveness_ready), ('clientStore', self.store_ready),
+                    ('shopBuyNum', self.shop_ready))
+        for key, ready in observed:
+            if key in fields and not isinstance(record.get(key), dict):
+                ready.wait(max(0, deadline - time.monotonic()))
         with self.lock:
-            task, liveness = self.task, self.liveness
-        if task is None and liveness is None:
-            return record
-        merged = dict(record)
-        if task is not None:
-            merged['task'] = task
-        if liveness is not None:
-            merged['liveness'] = liveness
-        return merged
+            # Consume each push once so it cannot undo a later confirmed RPC.
+            updates = {}
+            for key, ready in observed:
+                if ready.is_set():
+                    updates[key] = getattr(self, key)
+                    ready.clear()
+            return dict(record, **updates) if updates else record
+
+
+def observe_record(observers, payload):
+    weekly = observers[0]
+    data = west_reward.record_message(payload)
+    ledger = data.get('everyWeekSetting')
+    for observer in observers:
+        observer.accept(data)
+    trace("OnSendRecordObserved", sceneGen=weekly.scene_generation,
+          matched=west_reward.matches_save(data, weekly.identity, weekly=True),
+          hasWeekly=isinstance(ledger, dict),
+          has2173=isinstance(ledger, dict) and f"{weekly.identity}_DungeonTreasure_2173" in ledger,
+          hasTask='task' in data, hasLiveness='liveness' in data, hasGift='activeList' in data)
 
 
 class PomeloConnection:
+    # The reader captures one immutable group per receive batch, even when
+    # the command thread starts a new entry while a push is being decoded.
+    west_observation = property(lambda self: self.observers[0])
+    gift_observation = property(lambda self: self.observers[1])
+    record_observation = property(lambda self: self.observers[2])
+
     def __init__(self, host, port, client, server, gate=False, socket_factory=open_pinned_socket):
         self.socket = socket_factory(host, port, gate=gate)
         self.client = RequestCodec(client, max_body=MAX_BODY)
         self.server = PomeloProtobuf(server, max_body=MAX_BODY)
         self.routes = {}
         self.reverse = {}
-        self.west_observation = None
-        self.gift_observation = None
-        self.record_observation = None
+        self.observers = (None, None, None)
         self.pending = {}
         self.retired = {}
         self.pending_lock = threading.Lock()
@@ -459,6 +496,7 @@ class PomeloConnection:
 
     def _read(self):
         stream = PackageStream(MAX_BODY)
+        partial_group = None
         try:
             while not self.closed.is_set():
                 now = time.monotonic()
@@ -474,7 +512,14 @@ class PomeloConnection:
                 if not data:
                     raise BackendError("Disconnected")
                 self.last_receive = time.monotonic()
-                for frame in stream.feed(data):
+                group = self.observers
+                frames = stream.feed(data)
+                # A frame split across reads belongs to its first byte. Do
+                # not retag the old tail when the next scene has already begun.
+                first_group = partial_group or group
+                partial_group = (group if frames else first_group) if stream.has_partial_frame else None
+                for index, frame in enumerate(frames):
+                    observers = first_group if index == 0 else group
                     if frame.type == 1:
                         self.handshake.put_nowait(json.loads(frame.body.decode("utf-8")))
                     elif frame.type == 3:
@@ -505,15 +550,9 @@ class PomeloConnection:
                             try:item[1].put_nowait(decoded)
                             except queue.Full:trace('DuplicateResponseIgnored',route=item[0])
                         elif message.type == 3:
-                            observation = self.west_observation
-                            gift = self.gift_observation
-                            rec = self.record_observation
-                            if (observation or gift or rec) and message.route == "onSendRecord":
+                            if observers[0] is not None and message.route == "onSendRecord":
                                 try:
-                                    data = self.server.decode_body(message.route, message.body)
-                                    if gift:gift.accept(data)
-                                    if observation:observation.accept(data)
-                                    if rec:rec.accept(data)
+                                    observe_record(observers, self.server.decode_body(message.route, message.body))
                                 except (DecodeError, ValueError, TypeError):
                                     pass
                         else:
@@ -596,7 +635,28 @@ def record_summaries(response):
     return public, identities
 
 
+_WALLET_OMITTED = object()
+
+
+def _point_free_wallet_agrees(before, reply, user):
+    """Allow sparse free-operation responses, never contradictory balances."""
+    from resource_projection import number
+
+    if not isinstance(user, dict):
+        return False
+    received = reply.get("gem", _WALLET_OMITTED)
+    after = user.get("gem", _WALLET_OMITTED)
+    if before is received is after is _WALLET_OMITTED:
+        # No wallet assertion. Stock, price and product checks still apply.
+        return True
+    expected = number(before)
+    return (expected is not None and number(after) == expected
+            and (received is _WALLET_OMITTED or number(received) == expected))
+
+
 class OfficialGameSession:
+    strict_eligibility = True
+
     def __init__(self, connection_factory=PomeloConnection, *, version_resolver=resolve_entry_version):
         self.factory = connection_factory
         self.version_resolver = version_resolver
@@ -617,28 +677,44 @@ class OfficialGameSession:
         self.resources = None
         self.material_trial = MaterialTrial(trace)
         self.daily_tasks = DailyTasks(trace)
+        self.scene_generation = 0
+        self.confirmed_weekly_used = {}
+        self.scene_week = west_reward.beijing_week()
         self.daily_scene = {}
         self.login_clock = None
         self.alchemy = alchemy.AlchemySession()
         self.inventory_actions = InventoryActions()
-        self.inventory_sales_protected = True
+        self.delete_slots = ()
+        self.login_protection = None
+        self.scene_protection = None
 
     def snapshot(self):
         connected = self.connection is not None and self.connection.connected and self.account is not None
-        return {"connected": connected, "account": self.account if connected else None,
+        if not connected:
+            self.confirmed_weekly_used.clear()
+        elif self.selected is not None and self.scene_week != west_reward.beijing_week() and self.daily_scene:
+            self.capture_weekly(0)
+        recovery = ("entered" if self.material_trial.status == "entered" else
+                    "trial-uncertain" if self.material_trial.status == "uncertain" else
+                    "daily-uncertain" if self.daily_tasks.uncertain else "idle")
+        return {"recoveryState": recovery, "connected": connected, "account": self.account if connected else None,
                 "slotActions": self.slot_actions.copy() if connected and self.selected is None else {},
+                "slotProtection": self._slot_protection() if connected and self.selected is None else "unknown",
                 "emptySlots": self.empty_slots if connected else [],
                 "saves": self.saves if connected else [], "selectedRid": self.selected if connected else None,
                 "protocolVersion": self.entry_version,
                 "resources": self.resources if connected and self.selected is not None else None}
 
     def disconnect(self):
+        self.confirmed_weekly_used.clear()
         self.alchemy = alchemy.AlchemySession()
         self.daily_tasks = DailyTasks(trace)
         self.daily_scene = {}
         self.login_clock = None
         self.inventory_actions = InventoryActions()
-        self.inventory_sales_protected = True
+        self.delete_slots = ()
+        self.login_protection = None
+        self.scene_protection = None
         if self.connection is not None:
             self.connection.close()
         self.connection, self.account = None, None
@@ -674,6 +750,7 @@ class OfficialGameSession:
             raise
 
     def _authenticate(self):
+        self.confirmed_weekly_used.clear()
         if self.account is None or self._token is None:
             raise BackendError("NotConnected")
         if self.connection:
@@ -723,16 +800,48 @@ class OfficialGameSession:
         # LoginSocketProxy -> LoginInCmd seeds GameData.time from user.time.
         self.login_clock = (response["user"].get("time"), time.monotonic())
         self.empty_slots = [i+1 for i,record in enumerate(response["user"]["records"]) if record["active"]==0]
-        self.inventory_sales_protected = sale_protected(response["user"])
-        self.slot_actions = {str(slot):uuid4().hex for slot in self.empty_slots}
-        password = response["user"].get("isPassword")
-        if type(password) is int and password in (0,1) and not self.inventory_sales_protected:
-            for row in self.saves:
-                rid=row["rid"]
-                if (row["canEnter"] and self.identities.get(rid) and
-                        response["user"]["records"][rid]["active"]==1 and row["level"] is not None):
-                    self.slot_actions[str(rid+1)]=uuid4().hex
+        # Only record_summaries accepted above can establish an account default.
+        # A partial refresh on the same session cannot undo a known restriction.
+        previous = self._slot_protection()
+        flag = protection_flag(response["user"])
+        if flag is None:
+            if previous == "protected":
+                flag = 2
+            elif self.login_protection is not None and previous == "unknown":
+                flag = -1
+            else:
+                flag = AUTH_OMITTED
+        self.login_protection = flag
+        self.scene_protection = None
+        rows = response["user"]["records"]
+        self.delete_slots = tuple(s["slot"] for s in self.saves
+                                  if self._deletable_record(s, rows[s["rid"]]))
+        self._renew_slot_actions()
         trace("RecordsAccepted", count=len(self.saves))
+
+    def _slot_protection(self):
+        return account_protection(self.login_protection, self.scene_protection)
+
+    def _deletable_record(self, summary, record):
+        # Identify every character shown in the destructive confirmation.
+        identity = self.identities.get(summary["rid"])
+        if (not identity or list(self.identities.values()).count(identity) != 1 or
+                not summary["canEnter"] or record["active"] != 1):
+            return False
+        data = record["data"]
+        players = [data.get("p1")]
+        if data.get("p2") is not None:
+            players.append(data["p2"])
+        return all(isinstance(p, dict) and isinstance(p.get("kindName"), str)
+                   and p["kindName"].strip() and type(p.get("level")) is int
+                   and 0 <= p["level"] <= 100000 for p in players)
+
+    def _renew_slot_actions(self):
+        # Empty-slot creation has its own rules. All actions are single-use
+        # and a previously displayed deletion ticket must not survive entry.
+        self.slot_actions = {str(slot): uuid4().hex for slot in self.empty_slots}
+        if self._slot_protection() in ("clear", "default"):
+            self.slot_actions.update({str(slot): uuid4().hex for slot in self.delete_slots})
 
     def change_slot(self, request):
         # Explicit slot and single-use consent tied to this signed-in list. Never retry a write.
@@ -754,12 +863,14 @@ class OfficialGameSession:
         def summary():
             return next((s for s in self.saves if s["rid"]==rid),None)
         original=summary()
-        if not roles and (not previous or not original or not original["canEnter"]):
+        if not roles and (not previous or not original or not original["canEnter"] or
+                          self._slot_protection() not in ("clear", "default")):
             return outcome("stale")
         self.slot_actions.clear()
         self.refresh()
         if (str(slot) not in self.slot_actions or self.identities.get(rid)!=previous or summary()!=original or
-                bool(roles)!=(slot in self.empty_slots) or not roles and self.inventory_sales_protected):
+                bool(roles)!=(slot in self.empty_slots) or
+                (not roles and self._slot_protection() not in ("clear", "default"))):
             return outcome("stale")
         body={"rid":rid}
         if roles:
@@ -810,10 +921,16 @@ class OfficialGameSession:
 
     def _request_entry(self, connection, rid, version, *, refresh_rejected=False):
         self.stage = "save-entry"
-        if isinstance(connection, PomeloConnection):
-            connection.gift_observation = GiftObservation(self.identities.get(rid))
-            connection.west_observation = west_reward.WeeklyObservation(self.identities.get(rid))
-            connection.record_observation = RecordObservation(self.identities.get(rid))
+        self.scene_generation += 1
+        identity = self.identities.get(rid)
+        self.scene_week = west_reward.beijing_week()
+        self.confirmed_weekly_used = {k: v for k, v in self.confirmed_weekly_used.items()
+                                      if k[:2] == (identity, self.scene_week)}
+        group = tuple(cls(identity, self.scene_generation) for cls in
+                      (west_reward.WeeklyObservation, GiftObservation, RecordObservation))
+        connection.observers = group
+        if not isinstance(connection, PomeloConnection):
+            connection.west_observation, connection.gift_observation, connection.record_observation = group
         trace("Stage", stage=self.stage, clientVersion=version)
         result = connection.request(ROUTE_ENTRY, {"rid": rid, "ver": version, "userAgent": self._agent})
         if isinstance(result, dict) and result.get("code") == 200:
@@ -856,13 +973,20 @@ class OfficialGameSession:
             if not expected or not isinstance(current, dict) or current.get("_id") != expected:
                 raise BackendError("SceneIdentityUnverified")
             self.selected = rid
+            self.slot_actions.clear()
             # Private, memory-only gameplay state for bounded daily workflows.
             # It is never placed in a snapshot, diagnostic, export or journal.
             self.daily_scene = {'curRecord':current,'user':scene.get('user',{})}
+            # A new save cannot inherit a previous save's affirmative evidence.
+            # Keep a restriction from this account if the new scene is sparse.
+            flag = protection_flag(self.daily_scene['user'])
+            if flag is not None or self._slot_protection() in ("clear", "default"):
+                self.scene_protection = flag
             self.resources = project_resources(scene, rid, int(time.time()*1000))
-            self.capture_weekly(0)
+            self.capture_weekly()
+            self.capture_record(0.4)
             self.daily_tasks.uncertain=False
-            self.material_trial=MaterialTrial(trace)
+            self.material_trial = self.material_trial.recovered()
             return self.snapshot()
         except Exception:
             # Once entry has been requested, an uncertain scene must not be
@@ -883,16 +1007,19 @@ class OfficialGameSession:
         except (BackendError, OSError, ValueError):
             self.disconnect()
             raise
+        last_flag = protection_flag(self.daily_scene.get("user", {}))
+        if last_flag in (2, "2", -1):
+            self.scene_protection = last_flag
         self.selected = self.resources = None
         self.daily_scene = {}
+        self._renew_slot_actions()
         self.inventory_actions = InventoryActions()
         self.alchemy = alchemy.AlchemySession()
         self.daily_tasks = DailyTasks(trace)
         self.material_trial = MaterialTrial(trace)
+        self.confirmed_weekly_used.clear()
         if isinstance(self.connection, PomeloConnection):
-            self.connection.west_observation = None
-            self.connection.gift_observation = None
-            self.connection.record_observation = None
+            self.connection.observers = (None, None, None)
         return self.snapshot()
 
     def reenter_daily_phase(self):
@@ -906,12 +1033,15 @@ class OfficialGameSession:
         rid=self.selected;expected=self.identities.get(rid);connection=self.connection
         if not expected or self.daily_scene.get('curRecord',{}).get('_id')!=expected:raise BackendError('SceneIdentityUnverified')
         version = self._resolve_entry_version()
-        left = False
+        rejected = False
         try:
             trace('Stage',stage='daily-record-leave')
             reply=connection.request(ROUTE_LEAVE,{})
-            if not isinstance(reply,dict) or reply.get('code')!=200:raise BackendError('EntryRejected')
-            left = True
+            if not isinstance(reply, dict) or type(reply.get('code')) is not int:
+                raise BackendError('LeaveUnconfirmed')
+            if reply['code'] != 200:
+                rejected = True
+                raise BackendError('EntryRejected')
             self.selected=None;self.daily_scene={};self.resources=None
             self._request_entry(connection, rid, version, refresh_rejected=True)
             scene=connection.request(ROUTE_SCENE,{})
@@ -921,16 +1051,22 @@ class OfficialGameSession:
                 self.disconnect()
                 raise BackendError('SceneIdentityUnverified')
             self.selected=rid;self.daily_scene={'curRecord':current,'user':scene.get('user',{})}
+            flag = protection_flag(self.daily_scene['user'])
+            # Some same-save refreshes omit the account field. Never forget
+            # a previously reported restriction on an incomplete refresh.
+            if flag is not None:
+                self.scene_protection = flag
             self.resources=project_resources(scene,rid,int(time.time()*1000))
             if self.connection is not connection or self.identities.get(rid)!=expected or self.daily_scene.get('curRecord',{}).get('_id')!=expected:raise BackendError('SceneIdentityUnverified')
-            self.capture_weekly(0)
+            self.capture_weekly()
+            self.capture_record(0.4)
             trace('Stage',stage='daily-record-reentered')
             return self.resources
         except Exception:
-            # A rejected gameplay/readback request is not a lost login. Keep
-            # the authorized connector and save list. If recordLeave already
-            # succeeded, only the scene confirmation is invalidated.
-            if left:self.selected=None;self.daily_scene={};self.resources=None
+            # Only an explicit refusal proves the old scene is still usable.
+            if not rejected:
+                self.selected = self.resources = None
+                self.daily_scene = {}
             raise
 
     def read_resources(self, refresh=False):
@@ -944,28 +1080,53 @@ class OfficialGameSession:
             trace("Stage", stage="resource-same-connector")
             self.reenter_daily_phase()
             self.daily_tasks.uncertain = False
-            if self.material_trial.status == 'uncertain':self.material_trial=MaterialTrial(trace)
+            if self.material_trial.status == 'uncertain':
+                self.material_trial = self.material_trial.recovered()
             trace("Stage", stage="resource-readback")
-        # Drain already received, save-bound task and weekly counters. This
-        # performs no RPC and does not renew the age of the scene snapshot.
+        # Drain save-bound task and weekly counters. Wait briefly on non-refresh
+        # reads only if everyWeekSetting has not yet arrived after scene entry.
         if self.resources is not None and self.daily_scene.get("curRecord"):
-            self.capture_record(0)
-            self.capture_weekly(0)
+            wait = 0 if refresh else 0.6
+            self.capture_weekly(wait)
+            self.capture_record(0 if refresh else 0.2)
         return self.snapshot()
 
-    def capture_record(self, wait=0.6):
+    def capture_record(self, wait=0.6, fields=('task',)):
         record = self.daily_scene.get("curRecord")
         observation = getattr(self.connection, "record_observation", None)
-        if observation is not None and isinstance(record, dict):
-            self.daily_scene["curRecord"] = observation.merge(record, wait)
+        if (observation is not None and observation.scene_generation == self.scene_generation
+                and isinstance(record, dict)):
+            merged = observation.merge(record, wait if getattr(self.connection, "supports_record_push", True) else 0, fields)
+            self.daily_scene["curRecord"] = merged
+            if self.resources is not None and merged is not record:
+                self.resources["featureQuotas"] = feature_quotas(merged, self.daily_scene.get("user") or {})
+        if self.resources is not None and isinstance(record, dict):
+            settings = system_settings(self.daily_scene["curRecord"])
+            self.resources.pop("receiveAlchemyMaterials", None)
+            if settings is not None:
+                self.resources["receiveAlchemyMaterials"] = settings['luoXuanNodrop'] == 0
 
-    def capture_weekly(self, wait=0.6):
+    def capture_weekly(self, wait=1.2, *, target=2173):
         record = self.daily_scene["curRecord"]
         observation = getattr(self.connection, "west_observation", None)
-        if observation is not None:
-            record = observation.merge(record, wait)
-            self.daily_scene["curRecord"] = record
+        identity = record.get("_id")
+        week = west_reward.beijing_week()
+        if self.scene_week != week:
+            self.confirmed_weekly_used.clear()
+            record = dict(record, everyWeekSetting={}, weeklyConflict=False)
+        elif observation is not None and observation.scene_generation == self.scene_generation:
+            record = observation.merge(record, wait if getattr(self.connection, "supports_record_push", True) else 0,
+                                       target=target)
         quota = jile_quota(record)
+        floor = self.confirmed_weekly_used.get((identity, week, 2173), 0)
+        if quota and quota["used"] < floor:
+            ledger = dict(record["everyWeekSetting"])
+            ledger.pop(f"{identity}_DungeonTreasure_2173", None)
+            record = dict(record, everyWeekSetting=ledger, weeklyConflict=True)
+            quota = None
+        elif quota:
+            record.pop("weeklyConflict", None)
+        self.daily_scene["curRecord"] = record
         if self.resources is not None:
             self.resources["featureQuotas"] = feature_quotas(record, self.daily_scene.get("user") or {})
             rows = self.resources.setdefault("quotas", [])
@@ -976,7 +1137,7 @@ class OfficialGameSession:
 
     def scene_request(self, route, body):
         """Project confirmed replies only while still on the same connection and save."""
-        connection, rid = self.connection, self.selected
+        connection, rid, generation = self.connection, self.selected, self.scene_generation
         record = self.daily_scene.get("curRecord", {})
         identity = self.identities.get(rid)
         if not identity or record.get("_id") != identity:
@@ -987,7 +1148,7 @@ class OfficialGameSession:
             if not quota or not quota["remaining"]:
                 raise BackendError("ResourceUnverified")
         reply = connection.request(route, body)
-        if (connection is not self.connection or rid != self.selected or
+        if (connection is not self.connection or rid != self.selected or generation != self.scene_generation or
                 self.daily_scene.get("curRecord", {}).get("_id") != identity):
             raise BackendError("SceneIdentityUnverified")
         merge_balances(self.daily_scene, self.resources, reply)
@@ -996,18 +1157,57 @@ class OfficialGameSession:
             if treasure:
                 key = f"{identity}_DungeonTreasure_2173"
                 reported = west_reward.weekly_used(dict(_id=identity, everyWeekSetting=reply.get("everyWeekSetting")), 2173)
-                record["everyWeekSetting"][key] = max(quota["used"]+1, reported or 0)
+                used = max(quota["used"] + 1, reported or 0)
+                self.confirmed_weekly_used[identity, self.scene_week, 2173] = used
+                record["everyWeekSetting"][key] = used
                 self.capture_weekly(0)
             if route == "scene.playerHandler.rewardGiftByFree" and isinstance(reply.get("buffs"), list):
                 record["buffs"] = reply["buffs"]
         return reply
 
+    def verified_shop(self):
+        return None if self.activity_windows is None else self.activity_windows.get("shop-offers",frozenset())
+
     def inventory_view(self):
         return self.inventory_actions.snapshot(self.selected, self.daily_scene["curRecord"],
-                                               self.inventory_user())
+                                               self.inventory_user(), self.verified_shop(),
+                                               account_status=self.inventory_status())
+
+    def _inventory_flags(self):
+        record = self.daily_scene.get("curRecord")
+        if (self.selected is None or not isinstance(record, dict) or not record.get("_id") or
+                record["_id"] != self.identities.get(self.selected)):
+            return None
+        flag = protection_flag(self.daily_scene.get("user", {}))
+        return self.login_protection, self.scene_protection if flag is None else flag
+
+    def inventory_status(self):
+        flags = self._inventory_flags()
+        if not flags or self.account is None or self.connection is None or not self.connection.connected:
+            return "unknown"
+        status = account_protection(*flags)
+        if status == "unknown":
+            # Static diagnostic labels only. Never log account fields, values or identifiers.
+            trace("InventoryProjection", reason="UnavailableAccountField"
+                  if flags[0] in (-1, None) else "InvalidSceneField")
+        return status
 
     def inventory_user(self):
-        return {"isPassword": 2} if self.inventory_sales_protected else self.daily_scene["user"]
+        # Keep point balances and other scene values separate from the account
+        # decision. Never write a synthetic password value into the game state.
+        flags = self._inventory_flags()
+        if not flags:
+            return {}
+        values = [v for v in flags if v is not None and v is not AUTH_OMITTED]
+        user = self.daily_scene.get("user", {})
+        result = dict(user) if isinstance(user, dict) else {}
+        if 2 in values:
+            result["isPassword"] = 2
+        elif values and all(type(v) is int and v in (0, 1) for v in values):
+            result["isPassword"] = values[0]
+        else:
+            result.pop("isPassword", None)
+        return result
 
     def execute_inventory_action(self, key, *, west=False):
         def result(status, inventory=None):
@@ -1027,11 +1227,20 @@ class OfficialGameSession:
             return result("not-sent")
         if west:
             self.capture_weekly()
-        if not still_available(target, self.daily_scene["curRecord"], self.inventory_user()):
+        if isinstance(target, Exchange):
+            self.capture_record(0.25, fields=("shopBuyNum",))
+            if self.verified_shop() is not None and target.goods not in self.verified_shop():
+                return result("stale", self.inventory_view())
+        if not still_available(target, self.daily_scene["curRecord"], self.inventory_user(),
+                               account_status=self.inventory_status()):
             return result("stale", self.inventory_view())
 
         route, body = target.request()
-        points_before = self.daily_scene["user"].get("gem") if isinstance(target, (Exchange, Craft, Dismantle)) else None
+        check_points = isinstance(target, (Exchange, Craft, Dismantle))
+        # scene_request merges reported balances into the current scene.
+        # Retain the scalar observed immediately before this one operation.
+        if check_points:
+            points_before = self.daily_scene["user"].get("gem", _WALLET_OMITTED)
         try:
             reply = self.scene_request(route, body)
         except (BackendError, OSError, ValueError):
@@ -1047,18 +1256,19 @@ class OfficialGameSession:
                 self.capture_weekly()
                 confirmed = target.confirmed(reply, self.daily_scene["curRecord"], self.daily_scene["user"])
                 return result("completed" if confirmed else "accepted", self.inventory_view())
+            if check_points and not _point_free_wallet_agrees(points_before, reply, self.daily_scene["user"]):
+                # Accepted but unverified. Issue no fresh tickets or product
+                # markers until a separate readback, and never repeat the action.
+                return result("accepted")
             if isinstance(target, Craft):
                 view = self.inventory_view()
-                ok = (self.daily_scene["user"].get("gem") == points_before and
-                      mark_product(target, self.daily_scene["curRecord"], view, self.inventory_actions.targets))
+                ok = mark_product(target, self.daily_scene["curRecord"], view, self.inventory_actions.targets)
                 return result("completed" if ok else "accepted", view)
-            confirmed = change_observed(target, self.daily_scene["curRecord"])
-            if isinstance(target, Dismantle):
-                confirmed = confirmed and self.daily_scene["user"].get("gem") == points_before
             if isinstance(target, Exchange):
-                confirmed = (confirmed and reply.get("goodsId", target.goods) == target.goods
-                             and reply.get("goodsNum", 1) == 1
-                             and self.daily_scene["user"].get("gem") == points_before)
+                self.capture_record(0.25, fields=("shopBuyNum",))
+                if not target.receipt_matches(reply):
+                    return result("accepted")
+            confirmed = change_observed(target, self.daily_scene["curRecord"])
             return result("completed" if confirmed else "accepted", self.inventory_view())
         except (BackendError, OSError, ValueError):
             return result("accepted")
@@ -1067,8 +1277,14 @@ class OfficialGameSession:
         name = request.get("command")
         if self.daily_tasks.uncertain and name not in ('state','list','resources','daily-step','disconnect') and not(name=='select' and self.selected is None):
             raise BackendError('OperationInProgress')
-        if self.material_trial.status == 'entered' and name not in ('state','list','resources','material-settle','disconnect','material-begin') and not(name=='select' and self.selected is None):
-            raise BackendError('OperationInProgress')
+        if self.material_trial.status in ('entered', 'uncertain'):
+            # A repeat of the exact request can read its cached result only.
+            replay = (name in ('material-begin', 'material-settle') and
+                      (request.get('runId') == self.material_trial.run_id or
+                       request.get('runId') in self.material_trial.completed))
+            reselect = name == 'select' and self.selected is None and self.material_trial.status == 'uncertain'
+            if not replay and not reselect and name not in ('state', 'list', 'resources', 'disconnect'):
+                raise BackendError('OperationInProgress')
         if name == "connect":
             return self.connect(request)
         if name in ("list", "state"):
@@ -1085,7 +1301,12 @@ class OfficialGameSession:
             return self.leave_save(request["rid"])
         if name == "resources":
             if type(request.get("refresh",False)) is not bool: raise BackendError("InvalidRequest")
-            return self.read_resources(request.get("refresh",False))
+            result=self.read_resources(request.get("refresh",False))
+            if self.activity_windows is not None:
+                from activity_calendar import public_calendar
+                from material_trial import ACTIVITY_MAPS
+                result=dict(result,routineCalendar=public_calendar(self.activity_windows,ACTIVITY_MAPS))
+            return result
         if name == "alchemy":
             kind = request.get("operation")
             if kind not in ("practice", "free", "resume", "move", "finish") or set(request) - {"id", "command", "operation", "position"}:
@@ -1093,7 +1314,12 @@ class OfficialGameSession:
             if not self.snapshot()["connected"] or self.selected is None or self.material_trial.status == "uncertain":
                 raise BackendError("SaveUnavailable")
             if kind in ("practice","free","resume"):
+                from activity_calendar import blocked
+                if self.activity_windows is not None and blocked(self.activity_windows,"alchemy"):
+                    return alchemy.stopped("closed")
                 self.reenter_daily_phase()
+                if self.activity_windows is not None and blocked(self.activity_windows,"alchemy"):
+                    return alchemy.stopped("closed")
                 self.alchemy = alchemy.AlchemySession()
                 self.inventory_actions = InventoryActions()
             record = self.daily_scene.get("curRecord", {})
@@ -1106,6 +1332,7 @@ class OfficialGameSession:
             self.stage = "inventory"
             self.reenter_daily_phase()
             self.capture_weekly()
+            self.capture_record(0.25, fields=("shopBuyNum",))
             return {"session": self.snapshot(),
                     "inventory": self.inventory_view()}
         if name == "west-reward":
@@ -1125,7 +1352,8 @@ class OfficialGameSession:
         if name == 'daily-step':
             if not self.snapshot()['connected'] or self.selected is None:raise BackendError('SaveUnavailable')
             self.stage = 'daily-step'
-            self.capture_record()
+            fields = ('liveness',) if str(request.get('workflow')).startswith('liveness-') else ('task',)
+            self.capture_record(fields=fields)
             result=self.daily_tasks.execute(request,self.scene_request,self)
             return {'session':self.snapshot(),'daily':result}
         if name == 'daily-prepare':
@@ -1139,7 +1367,7 @@ class OfficialGameSession:
             if not self.snapshot()['connected'] or self.selected is None:raise BackendError('SaveUnavailable')
             from daily_runtime import Context, Condition, Uncertain, read_game_time
             from daily_operations import time_boat_status
-            from daily_status import current_events
+            from daily_status import current_events, event_inventory
             ctx=Context(self)
             if not ctx.bound_record or ctx.bound_record!=self.identities.get(self.selected):
                 raise BackendError('SceneIdentityUnverified')
@@ -1149,7 +1377,7 @@ class OfficialGameSession:
                     result=time_boat_status(ctx,now)
                 else:
                     self.capture_weekly()
-                    result={'events':current_events(ctx,now)}
+                    result={'events':current_events(ctx,now),'eventInventory':event_inventory(ctx,now)}
                 ctx.validate()
             except (Condition,Uncertain,TimeoutError):
                 raise BackendError('ResourceUnverified') from None
@@ -1191,9 +1419,11 @@ class OfficialGameSession:
             if name == "material-begin":
                 if request.get("mapId") == 2173:
                     self.capture_weekly()
+                elif request.get("mapId") == 2126:
+                    self.capture_weekly(target=2127)
                 record = self.daily_scene.get("curRecord", {})
                 trial = self.material_trial.begin(request, self.scene_request, self.resources,
-                    record=record, activity_windows=self.activity_windows, login_clock=self.login_clock,
+                    record=record, strict=True, activity_windows=self.activity_windows, login_clock=self.login_clock,
                     notice_send=getattr(self.connection, "notice", self.scene_request))
             else:
                 trial = self.material_trial.settle(request.get("runId"), self.scene_request)
@@ -1238,6 +1468,8 @@ def main():
                     raise BackendError("InvalidRequest")
                 result = session.command(request)
                 reply = {"id": ident, "ok": True, "result": result, "error": None}
+            except SessionHistoryFull:
+                reply = {"id": ident, "ok": False, "result": None, "error": "SessionHistoryFull"}
             except BackendError as error:
                 trace("CommandFailed", reason=str(error), stage=session.stage)
                 reply = {"id": ident, "ok": False, "result": None, "error": str(error)}

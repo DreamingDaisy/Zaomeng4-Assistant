@@ -37,6 +37,71 @@ public partial class MainWindow : Window
     private TaskInstance? selectedTask;
     private ButtonDefinition? selectedFeature;
     private readonly string? captureDirectory;
+    // Use the audited rotation only for offline screenshots, never for a live profile.
+    private RoutineMoment? testMoment;
+    private RoutineMoment RoutineNow => captureDirectory is null
+        ? new(DateTimeOffset.UtcNow, resourceReadback is { } readback && shownResourceContext == AccountState.ResourceContext
+            && shownResourceContext?.Save == readback.Save ? readback.Calendar : null)
+        : testMoment ?? new RoutineMoment(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.FromHours(8)));
+    private IReadOnlyList<CurrentEventSpec> CurrentEvents => CurrentEventsCatalog.ItemsAt(RoutineNow);
+    private bool ActiveEventDungeon(uint id) => CurrentEventsCatalog.IsActiveDungeonAt(id,RoutineNow);
+
+    private string? rotationStamp;
+    private bool deferredRotation;
+    private event Action? RotationChanged;
+
+    private void WatchRotation()
+    {
+        rotationStamp = VisibleRoutineCatalog.Stamp(RoutineNow);
+        if (captureDirectory != null) return;
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromSeconds(10) };
+        timer.Tick += (_,_) => RefreshRotation();
+        Activated += (_,_) => RefreshRotation();
+        Closed += (_,_) => timer.Stop();
+        timer.Start();
+    }
+
+    private bool RefreshRotation()
+    {
+        if (accountUiClosed) return false;
+        var current = CurrentEvents;
+        string stamp = VisibleRoutineCatalog.Stamp(RoutineNow);
+        bool changed = rotationStamp != stamp;
+        if (changed)
+        {
+            rotationStamp = stamp;
+            UiProps.SetBadgeText(EventsNav, current.Count.ToString());
+            InvalidateLiveStatus();
+            eventsSyncedAt = default;
+            RotationChanged?.Invoke();
+            if (CommandLayer.IsVisible)
+            {
+                jumpCommands=BuildJumpCommands().ToArray();
+                FilterCommands();
+            }
+            deferredRotation = page is "daily" or "routine" or "farming" or "catalog";
+            if (page=="events") refreshPageActions?.Invoke();
+            SchedulePageSync();
+        }
+        if(page=="events")
+        {
+            var clock=RoutineNow.Beijing.ToString("yyyyMMddHHmm");
+            if(eventClockStamp!=clock)
+            {
+                eventClockStamp=clock;
+                if(!changed)refreshPageActions?.Invoke();
+            }
+        }
+        if (deferredRotation && inputErrors.Count==0 && !materialTrialActive && !readingResources &&
+            IsEnabled && System.Windows.Input.Keyboard.FocusedElement is not TextBox)
+        {
+            deferredRotation=false;
+            if (page is "daily" or "routine" or "farming" or "catalog") RenderPage();
+        }
+        return changed;
+    }
+    private int SelectedPlanCount => VisibleRoutineCatalog.InSeason(Plan, RoutineNow).Tasks
+        .Count(t => t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t));
     private RoutinePlan Plan => state.ActivePlan;
 
     private readonly bool readOnlyUseBuild;
@@ -71,12 +136,13 @@ public partial class MainWindow : Window
             Title = "造梦行囊 · 物资只读版";
             BuildLabel.Text = "物资只读版";
         }
-        UiProps.SetBadgeText(EventsNav, CurrentEventsCatalog.Items.Count.ToString());
+        UiProps.SetBadgeText(EventsNav, CurrentEvents.Count.ToString());
         InitializeAccountBridge();
         ApplyTheme(state.Theme);
         BindProfiles();
         RenderPage();
         BuildMonitor();
+        WatchRotation();
         LogLocal("方案已载入。请在「账号存档」登录游戏。");
         if (store.RecoveryNotice is not null) FooterStatus.Text = store.RecoveryNotice;
         CommandBindings.Add(new(ApplicationCommands.Save, (_, _) => TrySave()));
@@ -144,7 +210,7 @@ public partial class MainWindow : Window
     }
     private void RefreshFooter()
     {
-        FooterSummary.Text = $"{state.ActiveProfile.Name}  /  {Plan.Name}  ·  已选 {Plan.Tasks.Count(t => t.Enabled)} 项";
+        FooterSummary.Text = $"{state.ActiveProfile.Name}  /  {Plan.Name}  ·  已选 {SelectedPlanCount} 项";
         SaveButton.Content = dirty ? "保存配置 ●" : "保存配置";
         RefreshMonitor();
     }
@@ -210,6 +276,8 @@ public partial class MainWindow : Window
     {
         if (page!="farming" || state.ActiveProfileId!=catalogDungeonProfile) catalogDungeon=null;
         PageHost.Children.Clear();
+        switchEventSection=null;
+        if(page!="events")showEventGuide=false;
         planRows = null; routineItems = null; refreshCaptureActions=null; refreshPageActions=null;
         inventoryRefreshButton = null;
         foreach (var nav in JumpPages)
@@ -266,6 +334,8 @@ public partial class MainWindow : Window
         if (task.Kind == "action")
         {
             var operation=DailyExecutionCatalog.Definition(task)?.Operation;
+            if(operation=="secret-shop")return task.Daily.ShopSummary();
+            if(operation=="dice-4399")return $"4399 冒险 · 投掷 {task.Daily.Count} 次"+(task.Daily.AllowItems?$" · 最多消耗 {task.Daily.ItemLimit} 枚":" · 未授权道具");
             string count=operation=="spiral-five"?"前五个目标各一次":(operation is "arena" or "pet-arena") && task.Daily.ChallengeCountMode=="available"?"按当前剩余免费次数":$"计划 {task.Daily.Count} 次";
             return FeatureOrganization.Locate(catalog.Button(task.DefinitionId)).Group+" · "+count;
         }
@@ -278,6 +348,7 @@ public partial class MainWindow : Window
             int value = task.Values[field.Key];
             parts.Add(field.Type == "choice" ? DailyExecutionCatalog.DisplayChoices(task,field).Single(o => o.Index == value).Text : value + " 次");
         }
+        if(DailyExecutionCatalog.Definition(task)?.Operation=="secret-shop")return task.Daily.ShopSummary();
         if(DailyExecutionCatalog.Definition(task)?.Operation is "arena" or "pet-arena")parts.Add(task.Daily.ChallengeCountMode=="available"?"按当前剩余免费次数":$"计划 {task.Daily.Count} 次");
         return parts.Count > 0 ? string.Join(" · ", parts) : definition.Group + " · 单项操作";
     }
@@ -301,8 +372,10 @@ public partial class MainWindow : Window
     private void MoveTask(int direction)
     {
         if (!EditsValid() || selectedTask is null) return;
-        int old = Plan.Tasks.IndexOf(selectedTask), next = old + direction;
-        if (next < 0 || next >= Plan.Tasks.Count) return;
+        var active = VisibleRoutineCatalog.InSeason(Plan, RoutineNow).Tasks;
+        int at = active.IndexOf(selectedTask);
+        if (at < 0 || at + direction < 0 || at + direction >= active.Count) return;
+        int old = Plan.Tasks.IndexOf(selectedTask), next = Plan.Tasks.IndexOf(active[at + direction]);
         (Plan.Tasks[old], Plan.Tasks[next]) = (Plan.Tasks[next], Plan.Tasks[old]);
         MarkDirty(); RefreshTasks();
 
@@ -330,10 +403,26 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var imported = store.ImportPlan(dialog.FileName);
-            if (!TrySave()) return;
-            state.ActiveProfile.Plans.Add(imported); state.ActiveProfile.ActivePlanId = imported.PlanId;
-            selectedTask = null; dailyQuery = ""; onlyEnabled = false; MarkDirty(); TrySave(); RenderPage();
+            var imported = store.ImportPlan(dialog.FileName, out var reviewed);
+            var inactive = imported.Tasks.Count(t => !VisibleRoutineCatalog.IsInSeason(t, RoutineNow));
+            var review = AppDialog.Review(this, "确认导入执行方案",
+                $"{imported.Name} · 共 {imported.Tasks.Count} 项，保留顺序、地图与次数。\n" +
+                "已清除外部消耗授权、预算、分解、难度变更、共享掉落设置和出战宠物绑定。" +
+                (inactive == 0 ? "" : $"\n有 {inactive} 项非当期任务保留配置，不参与执行。") +
+                (reviewed.Count == 0 ? "" : $"\n以下 {reviewed.Count} 项已取消勾选，请检查设置并按需重新授权。\n" +
+                    string.Join("\n", reviewed.Select(TaskLabel))), "确认导入");
+            review.ShowDialog();
+            if (review.Choice != DialogChoice.Primary || !TrySave()) return;
+            var profile = state.ActiveProfile;
+            var previous = profile.ActivePlanId;
+            profile.Plans.Add(imported); profile.ActivePlanId = imported.PlanId;
+            MarkDirty();
+            if (!TrySave())
+            {
+                profile.Plans.Remove(imported); profile.ActivePlanId = previous;
+                return;
+            }
+            selectedTask = null; dailyQuery = ""; onlyEnabled = false; RenderPage();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         { Notice("导入失败。\n" + ex.Message); }
@@ -347,8 +436,8 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Notice("导出失败。" + ex.Message); }
     }
     private IEnumerable<ButtonDefinition> VisibleFeatures() => catalog.Buttons.Where(b =>
-        !b.OriginalPath.Contains("活动日常") &&
-        (!b.OriginalPath.Contains("活动副本") || CurrentEventsCatalog.IsActiveDungeon(b.OriginalControlId)));
+        (b.OriginalControlId==372553779 ? AlchemyOpen : !b.OriginalPath.Contains("活动日常")) &&
+        (!b.OriginalPath.Contains("活动副本") || ActiveEventDungeon(b.OriginalControlId)));
 
     private void RenderCatalog()
     {
@@ -621,9 +710,13 @@ public partial class MainWindow : Window
         var errors = validator.Validate(Plan);
         if (errors.Count > 0) { Notice(string.Join("\n", errors.Select(i => i.Message))); return; }
         var blocker = CurrentPlanBlocker(Plan);
-        Notice(blocker is null ? $"方案检查通过：已勾选 {Plan.Tasks.Count(t=>t.Enabled)} 项。点击「开始方案」后按顺序执行。" : "暂时无法执行：\n"+blocker);
+        Notice(blocker is null ? $"方案检查通过：已勾选 {SelectedPlanCount} 项。点击「开始方案」后按顺序执行。" : "暂时无法执行：\n"+blocker);
     }
     private void SaveClicked(object sender, RoutedEventArgs e) => TrySave();
+    private bool HasActiveWriteOperation =>
+        materialTrialActive || inventoryOperationPending || sellingBatch || usingItems ||
+        crafting || exchanging || slotOperationPending;
+
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         if (materialTrialActive)
@@ -631,9 +724,24 @@ public partial class MainWindow : Window
             materialStopRequested = true; planRunner?.RequestStop(); e.Cancel = true;
             LogLocal("正在停止，当前结算完成后即可关闭窗口。",true); return;
         }
+        if (HasActiveWriteOperation)
+        {
+            stopBatch = stopCraft = stopExchange = true;
+            e.Cancel = true;
+            const string msg = "正在提交或核对游戏内操作，请等待当前步骤完成后再关闭窗口。";
+            LogLocal(msg, true);
+            ShowToast(msg, "error");
+            return;
+        }
         if (!dirty) return;
         var response = AppDialog.ShowMessage(this, "保存更改后退出？", "你有未保存的更改。", "保存并退出", "不保存退出", "继续编辑");
         if (response == DialogChoice.Cancel || response == DialogChoice.Primary && !TrySave()) e.Cancel = true;
+    }
+
+    private void RecoveryBannerActionClicked(object sender, RoutedEventArgs e)
+    {
+        if (EffectiveRecoveryState() == "entered") _ = DisconnectAndReloginFromRecoveryAsync();
+        else _ = RefreshPageOrUnlockAsync();
     }
     private static bool IsInteractiveTarget(DependencyObject? target)
     {
@@ -754,11 +862,6 @@ public partial class MainWindow : Window
         RenderPage();
         await Save("routine-library");
 
-        routineGroup = "九转炼丹";
-        alchemyPreviewInput = "1 . 2 3 4\n. 1 X . 5\n2 3 7 6 .\n. 4 8 X 2\n1 . 5 2 9";
-        RenderPage();
-        await Save("alchemy");
-
         routineGroup = "生存大冒险";
         int[] questions = [1001, 2005, 2008, 3003, 3004, 3009, 4001, 4002, 4006, 5004];
         survivalPreviewIds = string.Join(", ", questions);
@@ -824,7 +927,7 @@ public partial class MainWindow : Window
             await Save("planner-overview");
             if (state.Theme == "dark")
             {
-                var nonCombat = DailyExecutionCatalog.CreateNonCombatTemplate(catalog);
+                var nonCombat = DailyExecutionCatalog.CreateDailyTemplate(catalog);
                 foreach (var item in nonCombat.Tasks.Take(5)) item.Enabled = true;
                 Plan.Name = "日常方案";
                 Plan.Tasks = nonCombat.Tasks;
@@ -904,6 +1007,17 @@ public partial class MainWindow : Window
             Descendants<Button>(browser).Single(b => Equals(b.Content, "勾选筛选结果"))
                 .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             await Save(feathers ? "feather-organizer-fixture" : "equipment-organizer-fixture", InventorySurface(header, browser));
+            if (feathers)
+            {
+                featherOrganizer.Search="";
+                featherOrganizer.Quality="全部品质";
+                var sample = new GameInventoryBag(60,47,Enumerable.Range(0,47).Select(i=>blade with {
+                    ItemId=i<33 ? 691000001u : 692000001u, Name=i<33 ? "雪鸟之羽":"蓝凫之羽",
+                    Category="羽毛",Description="",QualityCode=i<33 ? 1u:2u,EquipmentPart=null
+                }).ToArray());
+                var sampleHeader=BagHeader(sample.Used,sample.Capacity,MonoText("离线样例"),out var showFreed);
+                await Save("feather-47-toolbar",InventorySurface(sampleHeader,BuildEquipmentOrganizer(sample,true,true,showFreed)));
+            }
         }
         inventoryGroup = "商城兑换";
         shopCategoryId = "theme";

@@ -23,7 +23,11 @@ public partial class MainWindow
     {
         if (!EditsValid()) return;
         var ids = VisibleTasks().Where(t => !checkedOnly || t.Enabled).Select(t => t.InstanceId).ToHashSet();
-        if (ids.Count == 0) return;
+        RemovePlanTasks(ids);
+    }
+    private void RemovePlanTasks(HashSet<Guid> ids)
+    {
+        if (ids.Count == 0 || !EditsValid()) return;
         lastRemoval = PlanTaskEdits.Remove(Plan, ids);
         if (selectedTask is not null && ids.Contains(selectedTask.InstanceId)) selectedTask = null;
         MarkDirty(); RenderPage(); LogLocal($"已从当前方案删除 {ids.Count} 项任务，可撤销。");

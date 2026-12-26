@@ -3946,5 +3946,26 @@
         "Count": 1
       }
     ]
+  },
+  "110071": {
+    "DungeonId": 66,
+    "Locations": [
+      {
+        "Id": 66,
+        "Name": "魔音幽谷"
+      }
+    ],
+    "TaskName": "魔音幽谷",
+    "RewardId": 73072,
+    "Group": "side",
+    "Souls": 23190000,
+    "Experience": 1447500,
+    "Items": [
+      {
+        "Id": 199000637,
+        "Name": "防具宝箱",
+        "Count": 1
+      }
+    ]
   }
 }

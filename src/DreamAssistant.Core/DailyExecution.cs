@@ -64,8 +64,24 @@ public static class DailyExecutionCatalog
     public static ExecutionSettings DefaultSettings(string kind,string id)=>new()
     {
         BetweenRoundsMs=Definitions.SingleOrDefault(d=>d.Kind==kind && d.DefinitionId==id)?.Operation is "arena" or "pet-arena"?0:1000,
-        DoNotClear = !IsSpiral(kind,id) && (kind,id) != ("daily","RCP-014")
+        DoNotClear = !IsSpiral(kind,id) && (kind,id) is not ("daily","RCP-014" or "RCP-019")
     };
+
+    public static TaskInstance CreateFreeGuardian(Catalog catalog)
+    {
+        var task = catalog.Task("RCP-019").Create();
+        task.Enabled = true;
+        task.Values["target"] = 4;
+        task.Values["count"] = 1;
+        task.Settings.DoNotClear = false;
+        task.Settings.AllowPointCurrency = false;
+        task.Settings.PointBudget = 0;
+        task.Settings.OnInsufficient = "skip";
+        return task;
+    }
+
+    public static bool IsAllGuardian(TaskInstance task) =>
+        task.Kind == "daily" && task.DefinitionId == "RCP-019" && task.Values.GetValueOrDefault("target") == 4;
     public static RoutinePlan CreateNonCombatTemplate(Catalog catalog)
     {
         // An explicit list prevents future battle activities from entering this template.
@@ -76,6 +92,24 @@ public static class DailyExecutionCatalog
         foreach (var task in plan.Tasks) task.Enabled = false;
         return plan;
     }
+    // Built-in import only. Existing plans, the quick list and external JSON
+    // imports keep their own permissions and selections.
+    public static RoutinePlan CreateDailyTemplate(Catalog catalog)
+    {
+        var plan=CreateNonCombatTemplate(catalog);
+        var roll=FeatureOrganization.CreateAction(catalog.Button("BTN-371303363"));
+        roll.Enabled=false;
+        roll.Daily.AllowItems=true;
+        roll.Daily.ItemLimit=1;
+        roll.Daily.Count=1;
+        roll.Settings.OnInsufficient="skip";
+        plan.Tasks.Insert(plan.Tasks.FindIndex(t=>t.DefinitionId=="RCP-008")+1,roll);
+        var guardian=CreateFreeGuardian(catalog);
+        guardian.Enabled=false;
+        plan.Tasks.Insert(plan.Tasks.FindIndex(t=>t.DefinitionId=="RCP-006"),guardian);
+        return plan;
+    }
+
     public static RoutinePlan CreateCurrentTemplate(Catalog catalog)
     {
         var plan=RoutinePlan.Create(catalog);
@@ -126,6 +160,8 @@ public static class DailyExecutionCatalog
     public static string? RouteLimit(TaskInstance task)
     {
         if (Definition(task) is not { Operation:"dungeon-recipe" } d) return null;
+        if (TierNote(task,task.Values.GetValueOrDefault("mode")) is { } reason)
+            return $"罗汉堂没有对应路线（{reason}），请改选独立关卡或取消勾选。";
         if (!HasRoute(task)) return $"{d.Name}没有对应路线，请更换目标或阶数。";
         int perRound=task.DefinitionId=="RCP-019" && task.Daily.DisassembleFeathers ? 2 : 1;
         return BattleRounds(task)>10000/perRound ? $"{d.Name}超出单项 10000 步上限，请减少次数。" : null;
@@ -138,8 +174,17 @@ public static class DailyExecutionCatalog
             return "这个目标没有此阶数的路线，请换个阶数或目标。";
         string? note=TierNote(task,task.Values.GetValueOrDefault("mode"));
         var times=RoundHint(task);
-        var level=task.DefinitionId=="RCP-020" && RohanLevels.For(route.Entries[0]) is int n ? $"配置等级 {n} · " : "";
-        return (note==null ? "" : note+"。")+(times==null ? "" : times+"。")+level+route.Hint;
+        if (task.DefinitionId=="RCP-019")
+        {
+            var doors = route.Entries.Select(id => DungeonExecutionCatalog.Maps.Single(m =>
+                m.ExecutionCategory=="guardian" && m.MapId==id).RouteLabel);
+            return (times==null ? "" : times+"。")+"正常通关："+string.Join("；",doors)+
+                (IsAllGuardian(task) && !task.Settings.AllowPointCurrency ? "。跳过未解锁或免费次数已用完的城门，城西按周核对。" : "");
+        }
+        if (note != null) return note+"，本次不会降阶执行，请按实际关卡重选。";
+        var level=task.DefinitionId=="RCP-020" && RohanLevels.For(route.Entries[0]) is int n
+            ? $"可携带法宝 {RohanLevels.Equipment(route.Entries[0])}\n配置等级 {n} · " : "";
+        return (times==null ? "" : times+"。")+level+route.Hint;
     }
 
     // A few different 旧版 selector values point at exactly the same map.
@@ -174,7 +219,7 @@ public static class DailyExecutionCatalog
         for(int earlier=0;earlier<mode;earlier++)
             if (Routes.Value.TryGetValue((task.DefinitionId,target,earlier),out var tier) &&
                 tier.Entries[0]==selected.Entries[0])
-                return earlier==0 ? "实际执行一阶" : "实际执行二阶";
+                return earlier==0 ? "旧版实际执行一阶" : "旧版实际执行二阶";
         return null;
     }
 
@@ -182,7 +227,7 @@ public static class DailyExecutionCatalog
     {
         if (task.DefinitionId!="RCP-020" || field.Key!="mode") return field.Options;
         return field.Options.Select(option=>TierNote(task,option.Index) is string note ?
-            new ChoiceOption {Index=option.Index,Text=$"{option.Text}（{note}）",IsSeparator=option.IsSeparator}
+            new ChoiceOption {Index=option.Index,Text=$"{option.Text}（{note}）",IsSeparator=option.IsSeparator,Unavailable=true}
             : option).ToArray();
     }
     public static DailyWorkflow? Find(TaskInstance task)=>Workflows.SingleOrDefault(w=>w.Bindings.Any(b=>b.Kind==task.Kind && b.DefinitionId==task.DefinitionId)) ??
@@ -193,10 +238,16 @@ public static class DailyExecutionCatalog
         if(IsLocalSurvival(task))return "请改用「生存大冒险」的今日免费答题。";
         if(Find(task) is null)return "此任务无法在方案中运行。取消勾选后可以继续。";
         if(task.Dungeon is not null || task.Daily is null || !task.Daily.Valid())return "日常任务参数无效。";
+        if((task.Daily.SecretShopFixed.HasValue || task.Daily.SecretPriceLimit.HasValue ||
+            task.Daily.SecretHighStall.HasValue) && Definition(task)?.Operation!="secret-shop")
+            return "神秘商店偏好只能用于神秘商店。";
+        if(task.Daily.ReceiveAlchemyMaterials.HasValue && Definition(task)?.Operation is not ("dice-4399" or "dice-9981" or "dice-2026"))
+            return "仅投掷骰子可设置丹药材料选项。";
         if(task.DefinitionId=="RCP-007" && (task.Daily.Day!=0 || task.Daily.AnswerMode!="optimal" ||
+            task.Daily.Answers.Any(a=>a!=1) || task.Daily.AllowItems || task.Daily.ItemLimit!=0 || task.Settings.AllowActivityItems ||
             task.Daily.Count!=1 || task.Settings.AllowPointCurrency || task.Settings.PointBudget!=0 ||
             task.Settings.RepeatMode!="fixed" || task.Settings.RepeatCount!=1))
-            return "生存大冒险仅支持当日免费最优答题，请移除旧任务并重新添加。";
+            return "生存大冒险仅支持当日免费最优答题，请改用今日免费设置或取消勾选。";
         if (Definition(task)?.Operation is "yunxiao-sign" or "christmas-gift" &&
             (task.Daily.Count != 1 || task.Daily.Day != 0 || task.Daily.AllowItems || task.Daily.ItemLimit != 0 ||
              task.Settings.AllowActivityItems || task.Settings.AllowPointCurrency || task.Settings.PointBudget != 0 ||
@@ -207,11 +258,16 @@ public static class DailyExecutionCatalog
         if(task.Settings.AllowPointCurrency && task.Settings.PointBudget<=0)return "启用点券后请设置本任务支出上限。";
         return null;
     }
-    public static string? PlanBlocker(RoutinePlan plan)
+    public static string? PlanBlocker(RoutinePlan plan, RoutineMoment? now = null)
     {
+        var at = now ?? DateTimeOffset.UtcNow;
         var tasks=plan.Tasks.Where(t=>t.Enabled && !IsLocalSurvival(t)).ToList();
         if(tasks.Count==0)return "请先勾选需要执行的任务。";
-        foreach(var task in tasks)if(Blocker(task) is { } reason)return reason;
+        foreach(var task in tasks)
+        {
+            if (VisibleRoutineCatalog.InactiveReason(task, at) is { } closed) return closed;
+            if (Blocker(task) is { } reason) return reason;
+        }
         return ExecutionCapacity.Check(tasks);
     }
 }
@@ -221,7 +277,8 @@ public sealed record DailyStepReply(Guid RunId,string Workflow,int Step,string S
 {
     public bool PartialDropDetails { get; init; }
 }
-public sealed record DailyStepRecord(Guid RunId,string Name,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null);
+public sealed record DailyStepRecord(Guid RunId,string Name,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool HistorySummarized=false);
 public interface IDailyStepBackend
 {
     Task<bool> RefreshSameSaveAsync(CancellationToken token)=>Task.FromResult(false);
@@ -231,6 +288,8 @@ public interface IDailyStepBackend
 
 public sealed partial class OfficialGameAccountAdapter
 {
+    private Guid? activeDailyExecution;
+    private const int MaxPreparedDaily = 500;
     private readonly Dictionary<Guid,(GameSaveKey Save,DailyWorkflow Flow)> preparedDaily=[];
     public async Task<IReadOnlyList<DailyPet>> ReadDailyPetsAsync(GameAccountIdentity account,GameSaveKey save,CancellationToken token)
     {
@@ -302,13 +361,22 @@ public sealed partial class OfficialGameAccountAdapter
         try
         {
             var current=RequireWorker(account);if(ReadState().Selected?.Key!=save)throw new InvalidOperationException("请先进入存档。");
+            lock (sync)
+            {
+                if (preparedDaily.ContainsKey(executionId)) throw new InvalidOperationException("日常任务已准备。");
+                if (preparedDaily.Count >= MaxPreparedDaily) throw new SessionHistoryFullException();
+            }
             var result=await RequestAsync(current,"daily-prepare",new Dictionary<string,object?> { ["executionId"]=executionId.ToString("D"),["kind"]=task.Kind,["definitionId"]=task.DefinitionId,["values"]=task.Values,["options"]=JsonSerializer.SerializeToElement(task.Daily,JsonFormat.Options),["settings"]=JsonSerializer.SerializeToElement(task.Settings,JsonFormat.Options) },token).ConfigureAwait(false);
             if(!result.TryGetProperty("session",out var session) || !result.TryGetProperty("workflow",out var raw))throw InvalidResponse();
             var observed=ParseState(session,account.AccountId);if(observed.Selected?.Key!=save)throw InvalidResponse();
             var flow=JsonSerializer.Deserialize<DailyWorkflow>(raw,JsonFormat.Options)??throw InvalidResponse();
             var definition=DailyExecutionCatalog.Definition(task)!;
             if(flow.Key!="prepared:"+executionId.ToString("D") || flow.Name!=definition.Name || flow.Bindings is null || flow.Bindings.Count!=1 || flow.Bindings[0]!=new DailyBinding(task.Kind,task.DefinitionId) || flow.Steps is null || flow.Steps.Count is <1 or >10000 || flow.Steps.Any(s=>s is null || string.IsNullOrWhiteSpace(s.Name) || s.Name.Length>96 || s.Name.Any(char.IsControl) || s.Route!="" || s.Body.ValueKind!=JsonValueKind.Object || s.Body.EnumerateObject().Any() || s.Projection!="runtime" || s.DelayAfterMs!=0))throw InvalidResponse();
-            if(preparedDaily.Count>500)preparedDaily.Clear();preparedDaily[executionId]=(save,flow);
+            lock (sync)
+            {
+                if (!ReferenceEquals(worker, current)) throw new GameAccountSessionExpiredException();
+                preparedDaily.Add(executionId, (save, flow));
+            }
             SetState(current,observed,OfficialGameConnectionCode.SaveEntered);return flow;
         }
         catch(OperationCanceledException){StopWorker();throw;}
@@ -317,18 +385,34 @@ public sealed partial class OfficialGameAccountAdapter
     }
     public async Task<DailyStepReply> DailyStepAsync(GameAccountIdentity account,GameSaveKey save,DailyWorkflow workflow,int step,Guid executionId,Guid runId,CancellationToken token)
     {
-        if(!(DailyExecutionCatalog.Workflows.Contains(workflow) || preparedDaily.TryGetValue(executionId,out var prepared) && prepared.Save==save && ReferenceEquals(prepared.Flow,workflow)) || step<0 || step>=workflow.Steps.Count || runId==Guid.Empty || executionId==Guid.Empty)throw new InvalidOperationException("日常任务参数无效。");
         await operations.WaitAsync(token).ConfigureAwait(false);
         try
         {
             var current=RequireWorker(account);
             if(ReadState().Selected?.Key!=save)throw new InvalidOperationException("请先进入存档。");
+            lock (sync)
+            {
+                bool bound = preparedDaily.TryGetValue(executionId, out var prepared) &&
+                    prepared.Save == save && ReferenceEquals(prepared.Flow, workflow);
+                if ((!bound && !DailyExecutionCatalog.Workflows.Contains(workflow)) ||
+                    step < 0 || step >= workflow.Steps.Count || runId == Guid.Empty || executionId == Guid.Empty)
+                    throw new InvalidOperationException("日常任务参数无效。");
+            }
             var result=await RequestAsync(current,"daily-step",new Dictionary<string,object?> { ["runId"]=runId.ToString("D"),["executionId"]=executionId.ToString("D"),["workflow"]=workflow.Key,["step"]=step },token).ConfigureAwait(false);
             if(!result.TryGetProperty("session",out var session) || !result.TryGetProperty("daily",out var data))throw InvalidResponse();
             var observed=ParseState(session,account.AccountId);
             if(observed.Selected?.Key!=save)throw InvalidResponse();
             DailyStepReply reply;
             try{reply=ParseDailyReply(data,workflow,step,runId);}catch(InvalidDataException){throw InvalidResponse();}
+            lock (sync)
+            {
+                if (!ReferenceEquals(worker, current)) throw new GameAccountSessionExpiredException();
+                if (activeDailyExecution is { } previous && previous != executionId)
+                    preparedDaily.Remove(previous);
+                bool finished = reply.Status == "uncertain" || step + 1 == workflow.Steps.Count;
+                if (finished) preparedDaily.Remove(executionId);
+                activeDailyExecution = finished ? null : executionId;
+            }
             SetState(current,observed,OfficialGameConnectionCode.SaveEntered);return reply;
         }
         catch(OperationCanceledException){StopWorker();throw;}
@@ -367,6 +451,9 @@ public static class DailyHistory
         DailySteps=task.DailySteps.Select(s=>s.Status=="pending"?s with { Status="uncertain",PointsSpent=s.PointStatus=="pending"?null:s.PointsSpent,PointStatus=s.PointStatus=="pending"?"unknown":s.PointStatus }:s).ToArray(),Status=task.Status=="running"?"uncertain":task.Status
     };
     public static string Status(DailyStepRecord step)=>step.Status switch {
+        "rejected" when step.Name.Contains("论坛签到") && step.Outcome=="PermissionRequired" => "已关闭群组页面，未确认签到",
+        "rejected" when step.Name.Contains("神秘商店") && step.Outcome=="NoAvailableAttempts" => "已跳过，暂无符合条件的商品或次数",
+        "rejected" when step.Outcome=="NoAvailableAttempts" && step.Detail?.Contains("尚未解锁")==true => "城门未解锁，已跳过",
         "confirmed"=>"已确认","rejected"=>step.Outcome switch { "PermissionRequired"=>"需要启用对应消耗选项并设置上限","InsufficientResources"=>"资源或剩余次数不足","PetTeamRequired"=>"请读取宠物列表并选择三只出战宠物；未找到斗宠1、斗宠2、斗宠3命名队伍","PetTeamInvalid"=>"出战队伍无效，请重新选择本存档的三只不同宠物","SelectionUnavailable"=>"原版没有此选择组合的执行路线","NotOpen"=>"当前未开放","AlreadyCompleted"=>"已完成，无需重复执行","NoAvailableAttempts"=>"剩余免费挑战次数已用完，未开始战斗","StateUnverified"=>"条件未确认","Partial"=>"部分步骤未完成","ConditionNotMet" when step.Code==0=>"当前条件未满足",_=>$"游戏未接受操作（代码 {step.Code}）" },"pending"=>"等待确认",_=>"结果未确认"
     };
 }

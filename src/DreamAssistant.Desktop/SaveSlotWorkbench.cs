@@ -79,6 +79,8 @@ public partial class MainWindow
         return dialog;
     }
 
+    private bool slotOperationPending;
+
     private async Task EditSlotAsync(AccountSessionSnapshot snapshot,int slot,GameSaveDescriptor? existing,string? ticket)
     {
         if(!CanEditSlot(snapshot) || snapshot.Account is not {} account || ticket==null ||
@@ -91,7 +93,7 @@ public partial class MainWindow
         dialog.ShowDialog();
         if(dialog.Choice!=DialogChoice.Primary || !CanEditSlot(snapshot) || create!=(roles.Count>0) ||
             !create && confirmation.Text!="确认删除")return;
-        readingResources=true;
+        slotOperationPending=readingResources=true;
         string action=create?"创建":"删除";
         string message="未确认结果，请更新账号信息核对，不要重复提交。";
         try
@@ -114,7 +116,7 @@ public partial class MainWindow
         }
         finally
         {
-            readingResources=false;
+            slotOperationPending=readingResources=false;
             if(!accountUiClosed){RefreshAccountIndicators();if(page=="account")RenderPage();}
         }
         if(!accountUiClosed){LogLocal(message);Notice(message);}

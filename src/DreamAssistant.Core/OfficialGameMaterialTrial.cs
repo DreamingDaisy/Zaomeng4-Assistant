@@ -90,7 +90,8 @@ public sealed partial class OfficialGameAccountAdapter
             }
             else if(expectedPointCost>0 || trial.TryGetProperty("pointsSpent",out _)) throw InvalidResponse();
             SetState(current, observed, OfficialGameConnectionCode.SaveEntered);
-            return new(runId,status,error,rewards,drops,spent,pointStatus,partialDrops);
+            return new(runId,status,error,rewards,drops,spent,pointStatus,partialDrops)
+                { GuardianCapacity=GuardianBagSpace.Read(trial,mapId) };
         }
         catch (OperationCanceledException) { StopWorker(); throw; }
         finally { operations.Release(); }

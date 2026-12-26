@@ -9,7 +9,7 @@ public partial class MainWindow
     private bool CanChangeCompanion(GameCompanionBag bag,CompanionBagRow row,bool pet,int role,string? key)
     {
         var view=CurrentInventoryView;
-        return captureDirectory==null && CanActInventory && view!=null && (role!=0 || !view.SaleProtected) &&
+        return captureDirectory==null && CanActInventory && view!=null && (role!=0 || !view.DisposalBlocked) &&
             ReferenceEquals(pet?view.Pets:view.Mounts,bag) && row.Slot>0 && row.Slot<=bag.Rows.Count &&
             ReferenceEquals(bag.Rows[row.Slot-1],row.Companion) && key!=null && row.Companion.ComparisonTag is {} tag &&
             bag.Actions?.GetValueOrDefault(tag)?.Key(role)==key;
@@ -31,7 +31,7 @@ public partial class MainWindow
         if(options?.Player is 1 or 2 || options?.Release==null)
             menu.Items.Add(new MenuItem {IsEnabled=false,Header=options?.Player is 1 or 2
                 ? $"已为 {options.Player}P 出战，请先在游戏中休息"
-                : "请核对锁定、穿戴、存档保护和个体标识"});
+                : CurrentInventoryView?.ReleaseHint ?? "请核对个体标识、锁定状态和已穿戴的装备或晶石"});
     }
 
     private AppDialog CompanionConfirmation(CompanionBagRow row,bool pet,int role,string saveId)
@@ -68,11 +68,11 @@ public partial class MainWindow
         if(dialog.Choice!=DialogChoice.Primary || AccountState.ResourceContext!=context ||
             !CanChangeCompanion(bag,row,pet,role,key))return;
         readingResources=inventoryOperationPending=true;
-        inventoryError=inventoryMessage=null;
-        RefreshMaterialIndicators();
-        if(IsInventoryReadbackPage)RenderPage();
         try
         {
+            inventoryError=inventoryMessage=null;
+            RefreshMaterialIndicators();
+            if(IsInventoryReadbackPage)RenderPage();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var result=await accountAdapter.ApplyInventoryActionAsync(account,context.Save,key,timeout.Token);
             if(accountUiClosed || AccountState.ResourceContext!=context)return;
@@ -86,7 +86,7 @@ public partial class MainWindow
             inventoryRefreshNeeded=!confirmed;
             if(confirmed)inventoryMessage=role==0?$"{row.Companion.Name} 已放生，背包已更新。":$"{row.Companion.Name} 已为 {role}P 出战。";
             else inventoryError=result.Status switch {
-                "stale"=>"存档或个体信息已变化，未提交。请刷新背包。",
+                "stale"=>result.Inventory?.ReleaseHint ?? "存档或个体信息已变化，未提交。请刷新背包。",
                 "not-sent"=>"未提交，请重新读取背包。",
                 "rejected"=>"游戏拒绝操作，请刷新后查看个体状态。",
                 _=>"结果未确认，请先刷新背包核对，勿重复提交。"};

@@ -87,7 +87,12 @@ def main():
             entries.append({k: v for k, v in offer.items() if k not in
                             ("name", "visibleAfter", "hiddenAfter", "shopLocations", "yiPanFlag")} |
                            {"type": int(raw["type"]), "currency": optional_number(raw, "changeID")})
-        args.exchange.write_text(json.dumps(header | {"offers": entries}, separators=(",", ":")), encoding="utf8")
+        # Compare per-offer rows, so a change to an unrelated store does not
+        # disable all verified prices. XML ordering alone is immaterial.
+        checks = {o["id"]: hashlib.sha256(json.dumps(source[o["id"]], sort_keys=True,
+                  separators=(",", ":")).encode("utf8")).hexdigest() for o in offers}
+        args.exchange.write_text(json.dumps(header | {"rowChecks": checks, "offers": entries},
+                                 separators=(",", ":")), encoding="utf8")
 
 
 if __name__ == "__main__":

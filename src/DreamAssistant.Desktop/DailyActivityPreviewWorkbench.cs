@@ -14,6 +14,7 @@ public partial class MainWindow
     private static readonly string[] SurvivalStatLabels = ["生命", "力量", "智慧", "魅力", "幸运", "机敏"];
     private string alchemyPreviewInput = "1 . . 2\n. 1 X .\n2 . . .\n. . 3 .";
     private string survivalPreviewIds = "";
+    private string survivalPreviewChoices = "";
     private int survivalPreviewStarterIndex;
     private string[]? survivalPreviewValues;
     private SurvivalRoute? survivalPreviewRoute;
@@ -26,19 +27,19 @@ public partial class MainWindow
         editor.Children.Add(Text("九转炼丹", 16, true));
         var games = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
         games.Children.Add(Button("计时练习", () => OpenAlchemy("local"), true));
-        if (!readOnlyUseBuild)
+        if (!readOnlyUseBuild && AlchemyOpen)
         {
             var entryStatus=Text("",12,false,"MutedBrush");
             var check=Button("核对对局",()=>{});
-            check.IsEnabled=CanReadInventory && !materialTrialNeedsReconnect && captureDirectory==null;
+            check.IsEnabled=CanReadInventory && !RecoveryBlockingActions && captureDirectory==null;
             check.Click+=async (_,_)=>{
-                if (captureDirectory!=null || !CanReadInventory || materialTrialNeedsReconnect) return;
+                if (captureDirectory!=null || !CanReadInventory || RecoveryBlockingActions) return;
                 var context=AccountState.ResourceContext;
                 var previous=CurrentInventoryView;
                 check.IsEnabled=false;
                 entryStatus.Text="正在核对当前存档…";
                 await ReadInventoryAsync();
-                check.IsEnabled=CanReadInventory && !materialTrialNeedsReconnect;
+                check.IsEnabled=CanReadInventory && !RecoveryBlockingActions;
                 var latest=CurrentInventoryView;
                 entryStatus.Text=latest==null || ReferenceEquals(latest,previous) || context!=AccountState.ResourceContext
                     ? "本次读取未确认，请检查当前存档。" : AlchemyTurn.EntryHint(latest.AlchemyEntry);
@@ -48,14 +49,15 @@ public partial class MainWindow
             foreach (var (name, mode) in new[] { ("在线练习","practice"), ("免费正式局","free"), ("继续正式局","resume") })
             {
                 var launch = Button(name, () => { entryStatus.Text=""; OpenAlchemy(mode); });
-                launch.IsEnabled = CanReadInventory && !materialTrialNeedsReconnect && captureDirectory == null;
+                launch.IsEnabled = CanReadInventory && !RecoveryBlockingActions && captureDirectory == null;
                 launch.ToolTip = launch.IsEnabled ? "需活动开放，不购买额外次数。" : "请先进入存档并同步资源。";
                 ToolTipService.SetShowOnDisabled(launch, true);
                 games.Children.Add(launch);
             }
         }
         editor.Children.Add(games);
-        editor.Children.Add(Text("缓存活动已于 2026-11-11 截止，在线开放情况以游戏为准。", 12, false, "MutedBrush"));
+        editor.Children.Add(Text(AlchemyOpen ? "本次已读取活动档期。正式局开始前请核对剩余免费次数。" :
+            "本地练习与沙盘不联网、不消耗次数、不发奖励。在线局仅在进档并核实开放后显示。",12,false,"MutedBrush"));
         var hint = Text("按行输入棋盘格局，实时统计空格、丹渣与各品阶分布", 12, false, "MutedBrush");
         hint.Margin = new(0, 7, 0, 16);
         editor.Children.Add(hint);
@@ -226,7 +228,7 @@ public partial class MainWindow
             header.Children.Add(pill);
         }
         card.Children.Add(header);
-        var explanation = Text("点一下自动读取今天的题目与角色属性，实时算出最高分选项并逐题答完；已答过几题会自动续答，今天做完则自动跳过。", 13, false, "MutedBrush");
+        var explanation = Text("仅读取今日免费进度，按最高分路线逐题答题。可续答，完成后自动跳过。自选答案仅在下方离线推衍，不补签、不购买复活。", 13, false, "MutedBrush");
         explanation.LineHeight = 21;
         explanation.Margin = new(0, 10, 0, 0);
         card.Children.Add(explanation);
@@ -337,6 +339,11 @@ public partial class MainWindow
         Add(stats, Field("初始属性模板", starter), 0);
         Add(stats, FormGrid(SurvivalStatLabels.Select((label, index) => Field(label, attributes[index])), columns: 6), 2);
         form.Children.Add(stats);
+        var answers = MonoInput(survivalPreviewChoices);
+        answers.Tag = "如 1, 2, 4 或 124，每题一位";
+        answers.MaxLength=40;
+        AutomationProperties.SetName(answers,"离线试算答案");
+        form.Children.Add(Field("自选答案（可选，留空计算最高分，结果仅用于本地推衍）",answers));
         var actions = Columns(GridLength.Auto, new GridLength(1, GridUnitType.Star));
         var calculate = Button("开始本地推衍", () => { });
         calculate.Style = Resource<Style>("AccentTintButton");
@@ -351,6 +358,7 @@ public partial class MainWindow
         var results = new StackPanel();
         panel.Children.Add(results);
         questions.TextChanged += (_, _) => ClearRoute();
+        answers.TextChanged += (_, _) => { survivalPreviewChoices=answers.Text; ClearRoute(); };
         foreach (var attribute in attributes) attribute.TextChanged += (_, _) => ClearRoute();
         calculate.Click += async (_, _) => await CalculateAsync();
         ShowRoute();
@@ -370,7 +378,8 @@ public partial class MainWindow
 
             string answers = string.Join(" → ", route.Steps.Select(step => step.Answer));
             var hero = new StackPanel { Margin = new(14, 0, 0, 0) };
-            hero.Children.Add(RouteLine($"最高分路线 · {answers} · ",
+            var pathLabel=string.IsNullOrWhiteSpace(survivalPreviewChoices) ? "最高分路线" : "离线自选路线";
+            hero.Children.Add(RouteLine($"{pathLabel} · {answers} · ",
                 $"预计 {route.Score:N0} 分 · 剩余生命 {route.FinalAttributes.Health:N0}", "", "AccentBrush", true));
             if (route.FinalAttributes.Health == 0)
                 hero.Children.Add(Text($"这条路线在第 {route.Steps.Count} 题后生命归零，共输入 {survivalPreviewQuestionCount} 题。", 12, false, "MutedBrush"));
@@ -433,11 +442,22 @@ public partial class MainWindow
                 return;
             }
 
+            int[]? selected=null;
+            if (!string.IsNullOrWhiteSpace(answers.Text))
+            {
+                var choices = answers.Text.Where(c=>!char.IsWhiteSpace(c) && c is not (',' or '，' or '、')).ToArray();
+                if (choices.Length!=ids.Length || choices.Any(c=>c is <'1' or >'4'))
+                {
+                    status.Text="自选答案需要每题一位，只能填写 1 至 4。";
+                    return;
+                }
+                selected=choices.Select(c=>c-'0').ToArray();
+            }
             form.IsEnabled = false;
-            status.Text = "正在计算最高分路线…";
+            status.Text = selected==null ? "正在计算最高分路线…" : "正在本地试算自选答案…";
             try
             {
-                var route = await Task.Run(() => SurvivalPreview.Solve(ids, SurvivalAttributes.From(values)));
+                var route = await Task.Run(() => SurvivalPreview.Solve(ids, SurvivalAttributes.From(values),selected));
                 if (!panel.IsLoaded) return;
                 survivalPreviewRoute = route;
                 survivalPreviewQuestionCount = ids.Length;

@@ -22,7 +22,7 @@ public sealed partial class OfficialGameAccountAdapter
                 known.GetBoolean() && !reply.TryGetProperty("score",out _)) throw InvalidResponse();
             var turn = reply.Deserialize<AlchemyTurn>(JsonFormat.Options);
             if (turn == null || turn.Score < 0 || turn.Reward < 0 || turn.RewardBefore<0 || turn.Cells == null ||
-                turn.Status is not ("playing" or "ended" or "no-free" or "no-game" or "resume-required" or "rejected" or "unknown" or "illegal") ||
+                turn.Status is not ("playing" or "ended" or "no-free" or "closed" or "no-game" or "resume-required" or "rejected" or "unknown" or "illegal") ||
                 turn.Status!="ended" && turn.Reward!=null ||
                 turn.Status == "playing" && (turn.Cells.Length != 42 || turn.Cells.Any(v=>v is < -1 or > 9) ||
                 turn.Next is < 1 or > 9 || turn.Water is < 0 or > 3 || turn.RemainingMs is < 0 or > 300000))

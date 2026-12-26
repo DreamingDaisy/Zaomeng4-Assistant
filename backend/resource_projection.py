@@ -99,7 +99,7 @@ def weekly_used(record, mid=2127):
     ledger = record.get("everyWeekSetting")
     if not isinstance(ledger, dict):
         return None
-    return wire_uint(ledger.get(key, 0)) if mid == 2173 else number(ledger.get(key, 0))
+    return wire_uint(ledger.get(key)) if mid == 2173 else number(ledger.get(key))
 
 
 def jile_quota(record):

@@ -155,7 +155,13 @@ public partial class MainWindow
         };
         if(map?.ExecutionCategory=="ancient") return "太古秘境的 10 个祭坛共用每日 2 次。材料、装备和制作书会记入运行记录。";
         if(map?.MapId == 2126) return "守卫须弥山·城西：须满 80 级且通关不周山，预留 3 格背包；单刷仅结算城西主关卡，每周 1 次城西羽毛宝箱奖励经两仪祖巫结算。";
-        if(map?.ExecutionCategory=="guardian") return "守卫须弥山：此方向每日可挑战 1 次。"+(map.ContinuationMaps is null?"完成所选关卡后结算。":"完成所选关卡和三才祖巫计 1 轮。")+"请预留背包空间。";
+        if(map?.ExecutionCategory=="guardian") return "守卫须弥山：此方向每日可挑战 1 次。"+(map.ContinuationMaps is null?"完成所选关卡后结算。":"完成所选关卡和三才祖巫计 1 轮。")+(map.MapId switch
+        {
+            2034=>"参考扫荡表预留 11 格羽毛。",
+            2054=>"参考扫荡表预留 10 格羽毛，紫燕之羽碎片可能另需道具格。",
+            2067=>"参考扫荡表预留 5 格羽毛，碎片和羽丝可能另需道具格。",
+            _=>"请预留背包空间。"
+        });
         if(map?.ExecutionCategory=="forest") return "神兽森林："+(map.ContinuationMaps is null?"挑战所选关卡。":"刷取顺序："+map.RouteLabel+"。完成两段计 1 轮。");
         if(map?.ExecutionCategory is "mount" or "pet" or "pet-training")
         {
@@ -269,8 +275,17 @@ public partial class MainWindow
         start.Style = Resource<Style>("AccentTintButton");
         start.Margin = new(0);
         materialStartButton = start;
-        var blocker = MaterialTrialCapability.Blocker(Draft());
-        start.IsEnabled = !materialTrialActive && !readingResources && AccountState.SelectedSave is not null && blocker is null;
+        var draftTask = Draft();
+        if (VisibleRoutineCatalog.InactiveReason(draftTask, RoutineNow) is { } closed)
+        {
+            add.IsEnabled = false;
+            add.ToolTip = closed;
+            ToolTipService.SetShowOnDisabled(add, true);
+            hint.Text = closed + " 请切换至当期副本。";
+        }
+        var blocker = readOnlyUseBuild ? "本版本提供背包查看和本地工具。"
+            : MaterialTrialCapability.Blocker(draftTask) ?? CurrentPlanBlocker(new RoutinePlan { Tasks = [draftTask] });
+        start.IsEnabled = !materialTrialActive && !readingResources && !AccountState.Busy && AccountState.SelectedSave is not null && blocker is null;
         start.ToolTip = blocker ?? (AccountState.SelectedSave is null ? "请先登录并进入目标存档" : "按当前地图、次数和间隔执行。");
         ToolTipService.SetShowOnDisabled(start, true); summary.Children.Add(start);
         var gate = Text("点击停止后，会先完成当前场景的结算。", 12, false, "MutedBrush");
@@ -332,19 +347,38 @@ public partial class MainWindow
         Add(body, card, 2);
         Add(root, body, 0, 1);
     }
-    private static List<StageDefinition> PickerStages(MapRegion region, StageDefinition? selected = null) =>
+    private List<StageDefinition> PickerStages(MapRegion region, StageDefinition? selected = null) =>
         region.Name == "活动副本"
-            ? region.Stages.Where(s => s == selected || CurrentEventsCatalog.IsActiveDungeon(s.Id)).ToList()
+            ? region.Stages.Where(s => s == selected || ActiveEventDungeon(s.Id)).ToList()
             : region.Stages;
 
-    private static void ResetActivitySelection(TaskInstance task)
+    private List<MapRegion> PickerRegions(FeatureFamily family, MapRegion? selected = null) =>
+        family.Regions.Where(r=>r==selected || PickerStages(r).Count>0).ToList();
+
+    private void SwitchRegion(TaskInstance task, FeatureFamily family, MapRegion? region = null)
+    {
+        region ??= PickerRegions(family).FirstOrDefault();
+        if (region==null || PickerStages(region).FirstOrDefault() is not { } stage) return;
+        var selection = task.Dungeon!;
+        selection.FamilyId=family.Id;
+        selection.RegionId=region.Id;
+        selection.StageId=stage.Id;
+        ResetActivitySelection(task);
+    }
+
+    private void ResetActivitySelection(TaskInstance task)
     {
         task.Dungeon!.VariantId="default";task.Settings.AllowActivityItems=false;task.Settings.AllowPointCurrency=false;
         if(task.Dungeon.StageId==372070188) task.Settings.DoNotClear=false;
+        if (VisibleRoutineCatalog.ActivityBlocker(task.Dungeon.StageId,RoutineNow)!=null &&
+            ActivityExecutionCatalog.Choices(task.Dungeon.StageId).FirstOrDefault(v=>
+                VisibleRoutineCatalog.ActivityBlocker(v.ControlId,RoutineNow,v.Id)==null) is { } open)
+            task.Dungeon.VariantId=open.Id;
     }
     private void AddDungeonDrops(StackPanel panel, TaskInstance task)
     {
-        if (DungeonDropCatalog.Find(DungeonExecutionCatalog.Find(task)) is not { } drops) return;
+        var route = DungeonExecutionCatalog.Find(task);
+        if (DungeonDropCatalog.Find(route) is not { } drops) return;
 
         var body = new StackPanel();
         var header = new DockPanel();
@@ -378,6 +412,12 @@ public partial class MainWindow
             note.Margin = new(0, 6, 0, 0);
             body.Children.Add(note);
         }
+        if (BeastInvasion.ForRoute(route, RoutineNow) is { } eventNote)
+        {
+            var hint = Text(eventNote, 11.5, false, "AccentBrush");
+            hint.Margin = new(0, 6, 0, 0);
+            body.Children.Add(hint);
+        }
         var card = new Border
         {
             Child = body, CornerRadius = new(8), BorderThickness = new(1),
@@ -403,8 +443,8 @@ public partial class MainWindow
             combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is not T next || ReferenceEquals(next, current)) return; if (!EditsValid()) { combo.SelectedItem = current; return; } changed(next); Rebuild(); };
             choices.Add(Field(label, combo));
         }
-        Choice("功能", catalog.Families, family, next => { selection.FamilyId = next.Id; selection.RegionId = next.Regions[0].Id; selection.StageId = PickerStages(next.Regions[0])[0].Id; ResetActivitySelection(task); });
-        Choice("大图 / 分组", family.Regions, region, next => { selection.RegionId = next.Id; selection.StageId = PickerStages(next)[0].Id; ResetActivitySelection(task); });
+        Choice("功能", catalog.Families, family, next => SwitchRegion(task,next));
+        Choice("大图 / 分组", PickerRegions(family,region), region, next => SwitchRegion(task,family,next));
         Choice("小图 / 关卡", PickerStages(region, stage), stage, next => { selection.StageId = next.Id; ResetActivitySelection(task); });
         var variants=ActivityExecutionCatalog.Choices(stage.Id);
         if(variants.Count>1) Choice(stage.Id==371119356?"任务选择":"难度",variants,variants.Single(v=>v.Id==selection.VariantId),next=>selection.VariantId=next.Id);

@@ -221,9 +221,12 @@ public sealed class ReleaseClient(HttpClient http,IReadOnlyList<Uri>? mirrors)
         try
         {
             using var reply=await Fetch(candidate.Url,true,token,candidate.MirrorHost,probe:true);
-            return candidate;
+            using var stream = await reply.Content.ReadAsStreamAsync(token);
+            var header = new byte[64];
+            await stream.ReadExactlyAsync(header, token);
+            return header[0] == 0x50 && header[1] == 0x4B ? candidate : null;
         }
-        catch(Exception ex) when(IsSourceFailure(ex)) {return null;}
+        catch(Exception ex) when(IsSourceFailure(ex) || ex is IOException) {return null;}
     }
 
     private async Task PrioritizeFastest(List<Candidate> candidates,CancellationToken token)
@@ -244,7 +247,11 @@ public sealed class ReleaseClient(HttpClient http,IReadOnlyList<Uri>? mirrors)
             }
         }
         catch(OperationCanceledException) when(!token.IsCancellationRequested) { /* Keep the original order. */ }
-        finally {race.Cancel();}
+        finally
+        {
+            race.Cancel();
+            await Task.WhenAll(pending);
+        }
     }
 
     public async Task Download(ReleaseUpdate update,string zip,CancellationToken token)
@@ -258,6 +265,8 @@ public sealed class ReleaseClient(HttpClient http,IReadOnlyList<Uri>? mirrors)
         token.ThrowIfCancellationRequested();
         var candidates=ReleaseMirrors.ForAsset(update.Asset,mirrors)
             .Select(url=>new Candidate(url,url==update.Asset?null:url.Host)).ToList();
+        // Reserve time for fallback even if a slow stream never goes idle.
+        var started = System.Diagnostics.Stopwatch.StartNew();
         await PrioritizeFastest(candidates,token);
         foreach(var candidate in candidates)
         {
@@ -265,7 +274,16 @@ public sealed class ReleaseClient(HttpClient http,IReadOnlyList<Uri>? mirrors)
             File.Delete(zip);
             try
             {
-                await DownloadFrom(candidate,update,zip,token);
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+                if (candidate != candidates[^1])
+                {
+                    var remaining = TimeSpan.FromMinutes(3) - started.Elapsed;
+                    var budget = Math.Min(45_000, remaining.TotalMilliseconds / 2);
+                    if (http.Timeout > TimeSpan.Zero)
+                        budget = Math.Min(budget, http.Timeout.TotalMilliseconds);
+                    attempt.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, budget)));
+                }
+                await DownloadFrom(candidate,update,zip,attempt.Token);
                 token.ThrowIfCancellationRequested();
                 return;
             }

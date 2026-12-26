@@ -39,7 +39,7 @@ def select_team(ctx,requested):
     return team
 
 def require_arena(ctx):
-    ok, _, detail = check_map_eligibility(ctx.record, 1006)
+    ok, _, detail = check_map_eligibility(ctx.record, 1006, strict=getattr(getattr(ctx, 'session', None), 'strict_eligibility', False))
     if not ok:
         raise Condition('ConditionNotMet', detail=detail)
 

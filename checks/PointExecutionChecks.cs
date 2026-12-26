@@ -117,6 +117,8 @@ internal static class PointExecutionChecks
     }
     private sealed class Backend:IDungeonRoundBackend
     {
+        // All historical maps are in season for these offline quote and billing fixtures.
+        public string? ActivityBlocker(uint id) => null;
         public long Wallet=5000;
         public bool Exhausted,OwnExhausted,TimeoutBegin,RejectSettlement;
         public string FeeMode="normal",QuoteMode="normal";

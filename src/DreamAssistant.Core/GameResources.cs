@@ -12,9 +12,12 @@ public sealed record FeatureQuotaObservation(int Used, int Limit, string Period)
 public sealed record GameResourceReadback(GameSaveKey Save, DateTimeOffset ObservedAt,
     IReadOnlyDictionary<string, ResourceObservation> Values, IReadOnlyList<GameQuotaObservation> Quotas)
 {
+    public RoutineCalendar? Calendar { get; init; }
+    public bool IsOfficialSession { get; init; }
     public int? PlayerLevel { get; init; }
     // null = no history supplied. An empty set is a verified new save.
     public IReadOnlySet<int>? PassedMapIds { get; init; }
     public int? FreeItemSlots { get; init; }
+    public bool? ReceiveAlchemyMaterials { get; init; }
     public IReadOnlyDictionary<string, FeatureQuotaObservation>? FeatureQuotas { get; init; }
 }

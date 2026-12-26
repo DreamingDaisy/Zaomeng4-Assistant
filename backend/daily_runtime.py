@@ -11,6 +11,8 @@ from material_trial import MaterialTrial,MAP_RULES,SPECIAL_ENTRANCES,ITEM_NAMES,
 from point_costs import price_for,observe_charge
 from reward_decoding import decode_rewards
 from resource_projection import wire_uint,history_counts,merge_balances
+from eligibility import check_map_eligibility
+import west_reward
 
 DATA=json.loads(Path(__file__).with_name('daily-operations.json').read_text(encoding='utf-8'))
 DEFINITIONS={(d['kind'],d['definitionId']):d for d in DATA['definitions']}
@@ -35,6 +37,30 @@ def rejection_reason(reply):
         if any(m in t for m in markers for t in texts):return label
     return '服务器未提供可识别的拒绝原因'
 
+def _guardian_failure(label, result, failed, settling=False):
+    from material_trial import CREATE, SETTLE
+    route = SETTLE if settling else CREATE
+    failure = next((row for row in reversed(failed) if row[0] == route), None)
+    reason = result.get('error')
+    capacity = result['guardianCapacity']
+    def slots(key, name):
+        free = capacity[key+'Free']
+        available = f'剩余 {free} 格' if free is not None else '剩余未核实'
+        return f'{name}预留 {capacity[key+"Required"]} 格，{available}'
+    summary = '入场前'+'。'.join(slots(key, name) for key, name in (('feather','羽毛背包'),('item','道具背包'))
+                             if capacity[key+'Required'])+'。'
+    if not settling and not failure and result['status']=='rejected':
+        if reason == 'BagSpaceInsufficient':
+            return 'InsufficientResources', 0, label+'：预留空间不足，未入场。'+summary+'请手动整理后刷新背包。'
+        return 'StateUnverified', 0, label+'：容量未核实，未入场。'+summary+'请刷新背包后核对。'
+    # Notification failures must never be misreported as settlement failures.
+    detail = label + ('：结算未确认' if settling else '：入场未确认')
+    if failure:
+        why = '服务器提示背包空间不足' if reason == 'BagSpaceInsufficient' else failure[2]
+        detail += f'（服务器代码 {failure[1]}，{why}）'
+    outcome = 'InsufficientResources' if reason == 'BagSpaceInsufficient' else 'ConditionNotMet'
+    return outcome, failure[1] if failure else 0, detail+'。'+summary+'已停止，未重试。请先核对背包和次数。'
+
 # Fixed additional transport routes; this is also consumed by the worker's
 # outer socket allowlist. It never accepts a wildcard or a caller route.
 ROUTES=frozenset(('scene.holidayHandler.yunXiaoSign','scene.playerHandler.rewardGiftByFree',
@@ -53,7 +79,33 @@ ROUTES=frozenset(('scene.holidayHandler.yunXiaoSign','scene.playerHandler.reward
  'scene.playerFourthHandler.getFishProgressReward','scene.playerFourthHandler.fishing','scene.playerFourthHandler.beginComposeSeed','scene.playerFourthHandler.endComposeSeed',
  'scene.holidayHandler.goGrid','scene.holidayHandler.answerYuanxiao','scene.holidayHandler.cloudLadder','scene.holidayHandler.DragonBoatGame','scene.playerThirdHandler.integralGet','scene.holidayHandler.midAutumnActivity','scene.holidayHandler.getHolidayRedPacketReward',
  'scene.holidayHandler.getEliminateActInfo','scene.holidayHandler.startEliminate','scene.holidayHandler.useBallEliminate',
- 'scene.playerThirdHandler.getTimeGiftInfo','scene.playerSecondHandler.getCurDateTime','scene.playerThirdHandler.returnTime'))
+ 'scene.playerThirdHandler.getTimeGiftInfo','scene.playerSecondHandler.getCurDateTime','scene.playerThirdHandler.returnTime',
+ 'scene.playerHandler.saveClientStore'))
+
+DICE_KEYS = {'dice-4399':4399, 'dice-9981':9981, 'dice-2026':2026}
+
+def system_settings(record):
+    """Private V59.6 RecordNewManager data. Never export the settings blob."""
+    store = record.get('clientStore')
+    raw = store.get('SYS_SET') if isinstance(store, dict) else None
+    if not isinstance(raw, str) or not 0 < len(raw) <= 32768:
+        return None
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('ambiguous settings')
+        return result
+    try:
+        obj = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(obj, dict):
+            return None
+        flag = obj.get('luoXuanNodrop')
+        if type(flag) is not int or flag not in (0, 1):
+            return None
+        json.dumps(obj, allow_nan=False)
+        return obj
+    except (ValueError, RecursionError):
+        return None
 
 class Condition(Exception):
     def __init__(self,outcome='ConditionNotMet',code=0,detail=None):self.outcome=outcome;self.code=code;self.detail=detail
@@ -162,6 +214,10 @@ class Job:
     def __init__(self,definition,values,options,settings,context,execution_id):
         self.definition=definition;self.values=values;self.options=options;self.settings=settings;self.ctx=context;self.execution_id=execution_id
         self.steps=[];self.points=0;self.souls=0;self.items=0;self.contribution=0
+        self.guardian_cleared = False
+        self.guardian_halted = False
+        self.dice_settings_verified = False
+        self.secret_pending = self.secret_stale_bag = False
         self.result=None;self.confirmed_parts=0;self.reward_parts=[];self.unknown_rewards=0;self.observed_costs=Counter();self.step_points=0;self.point_status='free';self.details=[];self.gains=Counter()
     def note(self,label,value):
         self.details.append(f'{label}：{integer(value)}')
@@ -236,9 +292,67 @@ class Job:
         if projection:self.read_rewards(reply,projection)
         if self.point_status in ('unknown','mismatch'):raise Uncertain()
         return reply
+    def guardian_feathers(self):
+        from inventory_actions import FeatherGroup, change_observed, feather_candidates, protection_status
+        from inventory_projection import project_feather_bag
+        if not self.guardian_cleared:
+            raise Condition('AlreadyCompleted', detail='本城门未通关，跳过附带分解。')
+        self.guardian_cleared = False
+        # battle() refreshed the same save after settlement. A quality-based
+        # request cannot exclude individual locked items.
+        rows = feather_candidates(project_feather_bag(self.ctx.record.get('featherBag')))
+        session = getattr(self.ctx, 'session', None)
+        status = (session.inventory_status() if hasattr(session, 'inventory_status')
+                  else protection_status(self.ctx.scene.get('user')))
+        if status == 'protected':
+            raise Condition('AlreadyCompleted', detail='游戏要求二级密码验证，已跳过附带分解。')
+        if not rows or status not in ('clear', 'default'):
+            raise Condition('AlreadyCompleted', detail='未核实可安全分解的羽毛，已跳过分解。')
+        before_id = self.ctx.record.get('_id')
+        if not before_id:
+            raise Condition('StateUnverified', detail='未核实存档，已跳过附带分解。')
+        target = FeatherGroup(copy.deepcopy(self.ctx.record['featherBag']))
+        self.act(*target.request())
+        try:
+            self.ctx.reenter_phase()
+            if self.ctx.record.get('_id') != before_id or not change_observed(target, self.ctx.record):
+                raise Uncertain()
+        except Exception:
+            self.details.append('分解已受理，未核实同一存档的剩余羽毛，请检查背包，勿重复分解。')
+            raise Uncertain() from None
+        self.details.append(f'已核对分解的 {len(rows)} 件羽毛及剩余名单。')
+
     def battle(self,phases,entrance=0):
+        guardian = self.definition['definitionId'] == 'RCP-019'
+        self.guardian_cleared = False
+        if guardian and self.guardian_halted:
+            raise Condition('StateUnverified', detail='本轮守卫须弥山已停止，请先核对背包和次数。')
+        if guardian:self.guardian_halted = True
         resources=copy.deepcopy(self.ctx.refresh())
         if not isinstance(resources,dict):raise Condition('StateUnverified')
+        from material_trial import FEATHER_IDS, feather_totals
+        feather_before = feather_totals(self.ctx.record) if guardian else None
+        record_id = self.ctx.record.get('_id') if guardian else None
+        feather_gains = Counter()
+        feather_checks = []
+        free_guardian = guardian and not self.settings.get('allowPointCurrency')
+        if guardian:
+            if not record_id:
+                raise Condition('StateUnverified', detail='无法核对当前存档的背包，未入场。')
+            self.guardian_halted = False
+            root = phases[0]
+            label = SPECIAL_ENTRANCES[entrance]['name']
+            session = getattr(self.ctx, 'session', None)
+            if root == 2126 and free_guardian:
+                if hasattr(session, 'capture_weekly'):
+                    session.capture_weekly(target=2127)
+                if west_reward.free_reward_exhausted(self.ctx.record):
+                    raise Condition('NoAvailableAttempts', detail=label+'本周免费奖励已领，已跳过。')
+            ok, error, detail = check_map_eligibility(self.ctx.record, root,
+                                                       strict=getattr(session, 'strict_eligibility', False))
+            if not ok and error in ('LevelNotMet','PrerequisiteNotMet'):
+                outcome = 'NoAvailableAttempts' if self.values.get('target') == 4 else 'ConditionNotMet'
+                raise Condition(outcome, detail=label+'尚未解锁，已跳过。'+detail)
         for mid in phases:
             if RULES[mid].get('ownQuotaLimit',0)>0:
                 own=next((q for q in resources.get('quotas',[]) if q['id']==mid),None)
@@ -266,6 +380,8 @@ class Job:
             # Shared pool preparations (spiral) pay only at their root.
             covered=rule.get('requiresPrevious')==trial.map_id and trial.status=='confirmed'
             if quota and quota['remaining']<=0 and not covered:
+                if free_guardian and mid in (2034,2054,2067):
+                    raise Condition('NoAvailableAttempts', detail=label+'今日免费次数已用完，已跳过。')
                 quote=price_for(rule,mid) or 0
                 if not quote:raise Condition('InsufficientResources')
                 self.point_permission(quote)
@@ -274,7 +390,7 @@ class Job:
             # completion already supplies its own clearing mode upstream.
             # Spiral uses the clear-and-claim flow, including for plans saved
             # with the former generic non-clearing default.
-            requires_clear=phases[0]==2007 or rule.get('settlementProfile')=='three-stars'
+            requires_clear=guardian or phases[0]==2007 or rule.get('settlementProfile')=='three-stars'
             non_clear=False if requires_clear else self.settings.get('doNotClear',True)
             run=str(uuid.uuid4());request=dict(runId=run,mapId=mid,doNotClear=non_clear,allowPointCurrency=bool(quote),reserveStamina=self.settings.get('reserveStamina',0))
             if entrance:request['entranceId']=entrance
@@ -287,32 +403,80 @@ class Job:
             # Native worker waits1s after the record entry before createCopy.
             time.sleep(1)
             session = getattr(self.ctx, 'session', None)
+            # A skipped free/locked gate above is harmless. Once attempting
+            # entry, require the entire gate and its same-save refresh to finish
+            # before another gate or an opted-in disassembly may run.
+            if guardian:
+                self.guardian_halted = True
+                gate = label + ('·三才祖巫' if mid == 2080 else '')
             entered=trial.begin(request,send_phase,resources,notice_send=getattr(self.ctx,'notice',send_phase),
-                                record=self.ctx.record, activity_windows=getattr(session,'activity_windows',None),
+                                record=self.ctx.record, strict=getattr(session, 'strict_eligibility', False),
+                                activity_windows=getattr(session,'activity_windows',None),
                                 login_clock=getattr(session,'login_clock',None))
             actual=entered.get('pointsSpent');status=entered.get('pointStatus','free')
             if actual is not None:self.step_points+=actual;self.points+=actual
             if status!='free':self.point_status=status
             if entered['status']!='entered':
+                if guardian and entered.get('guardianCapacity'):
+                    outcome, code, detail = _guardian_failure(gate, entered, failed)
+                    if entered['status']=='uncertain':
+                        self.details.append(detail)
+                        raise Uncertain()
+                    raise Condition(outcome, code, detail)
                 self.details.append(rule['name']+'：进入未确认'+(f'（服务器代码 {failed[-1][1]}，{failed[-1][2]}）' if failed else '（'+entered.get('error','StateUnverified')+'）'))
                 if entered['status']=='uncertain':raise Uncertain()
                 raise Condition('InsufficientResources' if entered.get('error') in ('QuotaExhausted','InsufficientStamina','InsufficientPoints','PointBudgetExceeded','BagSpaceInsufficient') else 'ConditionNotMet',failed[-1][1] if failed else 0)
             time.sleep(max(self.settings.get('settlementDelayMs',1000),rule.get('minimumDelayMs',0))/1000)
             settled=trial.settle(run,send_phase)
             if settled['status']!='confirmed':
+                if guardian and settled.get('guardianCapacity'):
+                    self.details.append(_guardian_failure(gate, settled, failed, settling=True)[2])
+                    raise Uncertain()
                 self.details.append(rule['name']+'：结算未确认'+(f'（服务器代码 {failed[-1][1]}）' if failed else ''))
                 raise Uncertain()
             self.confirmed_parts+=1
-            if settled['drops'] is None or settled.get('partialDropDetails'):self.unknown_rewards+=1
+            if guardian:
+                for drop in settled['drops'] or ():
+                    if drop['itemId'] in FEATHER_IDS:
+                        feather_gains[drop['itemId']] += drop['quantity']
+            if settled['drops'] is None or settled.get('partialDropDetails'):
+                self.unknown_rewards += 1
+                if guardian and settled['drops'] and trial.drop_issues == {'feather-readback'}:
+                    feather_checks.append(rule['name'])
+                elif guardian:
+                    why='羽毛明细与拾取记录不一致' if 'feather-mismatch' in trial.drop_issues else '部分结算明细未能核对'
+                    self.details.append(rule['name']+'：'+why+'，请核对背包。')
             if settled['drops'] is not None:self.reward_parts.append(settled['drops'])
             if self.point_status in ('unknown','mismatch'):raise Uncertain()
-        self.ctx.refresh()
+        refreshed=self.ctx.refresh()
+        if feather_checks:
+            # Reuse the normal post-battle refresh. Don't re-enter or replay a
+            # fight just to fill in the display, and never infer a new reward.
+            after = feather_totals(self.ctx.record)
+            if (record_id and self.ctx.record.get('_id') == record_id and
+                    feather_before is not None and after is not None and
+                    after == feather_before + feather_gains):
+                self.unknown_rewards -= len(feather_checks)
+                self.details.append('已用同一存档的羽毛背包变化核对拾取明细。')
+            else:
+                self.details.append('、'.join(feather_checks)+'：羽毛明细待核，请查看背包。')
+        if guardian:
+            if not isinstance(refreshed,dict) or self.ctx.record.get('_id') != record_id:
+                self.details.append('未能核对同一存档的背包，已停止后续城门和分解。')
+                return
+            self.guardian_halted = False
+            self.guardian_cleared = True
     def prepare(self):
         op=self.definition['operation'];key=self.definition['definitionId']
         if op=='dungeon-recipe':
             target=self.values.get('target',0);mode=self.values.get('mode',0);routes=CASES.get((key,target,mode))
+            # Legacy tier aliases are kept for historical display, never for an implicit downgrade.
+            if key=='RCP-020' and routes and any(
+                    prior and prior[0]['phases']==routes[0]['phases']
+                    for prior in (CASES.get((key,target,level)) for level in range(mode))):
+                routes=None
             if not routes:
-                self.add('原版没有此目标与阶数的执行路线',lambda:(_ for _ in ()).throw(Condition('SelectionUnavailable')));return
+                self.add('此目标没有独立的对应阶数，请重新选择',lambda:(_ for _ in ()).throw(Condition('SelectionUnavailable')));return
             # In fixed combinations each component runs once. A map ID is never a repeat count.
             steps_per_run=2 if key=='RCP-019' and self.options.get('disassembleFeathers') else 1
             counts=[]
@@ -329,9 +493,11 @@ class Job:
             for route,count in zip(routes,counts):
                 for n in range(count):
                     phases=route['phases'];name=' → '.join(RULES[i]['name'] for i in phases)
+                    if key == 'RCP-019':
+                        name = ' → '.join(SPECIAL_ENTRANCES[route['entranceId']]['phaseNames'])
                     self.add(f'{name} · 第{n+1}次',lambda p=phases,e=route['entranceId']:self.battle(p,e))
                     if key=='RCP-019' and self.options.get('disassembleFeathers'):
-                        self.add('分解白蓝紫品质羽毛',lambda:self.act('scene.equipSecondHandler.oneKeyDisassembledFeather',{'qualitys':[1,2,3]}))
+                        self.add('分解雪鸟、蓝凫、紫燕之羽',self.guardian_feathers)
             return
         from daily_operations import build
         build(self,op)
@@ -346,7 +512,10 @@ class Job:
             windows=getattr(getattr(self.ctx,'session',None),'activity_windows',None)
             if windows is not None:
                 from activity_calendar import blocked
-                condition=blocked(windows,self.definition.get('operation'))
+                operation=self.definition.get('operation')
+                if operation=='cloud-ladder':
+                    operation={'BTN-369941437':'spring-ladder','BTN-371026622':'summer-ladder'}[self.definition['definitionId']]
+                condition=blocked(windows,operation)
                 if condition:
                     self.details.append(condition[1])
                     raise Condition(condition[0])
@@ -363,9 +532,16 @@ class Job:
         try:rows=merge(self.reward_parts) if self.reward_parts else [] if self.unknown_rewards==0 and status=='confirmed' else None
         except Uncertain:rows=None;self.unknown_rewards+=1
         if status!='confirmed' and rows:outcome='Partial'
+        # The desktop journal accepts 256 UTF-16 units, without control characters.
+        # Keep a long explanation from invalidating a successful step receipt.
+        detail = '；'.join(self.details[:8])
+        detail = ''.join(c if c.isprintable() else ' ' for c in detail).strip()
+        raw_detail = detail.encode('utf-16-le', errors='replace')
+        if len(raw_detail) > 512:
+            detail = raw_detail[:510].decode('utf-16-le', errors='ignore') + '…'
         return dict(questReceipt=self.quest_receipt if status=='confirmed' and rows is not None else None,runId=run_id,workflow='prepared:'+self.execution_id,step=index,status=status,code=code,rewards=rows,outcome=outcome,
             pointsSpent=self.step_points,pointStatus=self.point_status,unknownRewardParts=self.unknown_rewards,partialDropDetails=bool(rows and self.unknown_rewards),
-            costs=[dict(resource=k,amount=n) for k,n in self.observed_costs.items()],detail='；'.join(self.details[:8]) or None,
+            costs=[dict(resource=k,amount=n) for k,n in self.observed_costs.items()],detail=detail or None,
             gains=[dict(resource=k,amount=n) for k,n in self.gains.items() if n>0])
 
 def validate_request(request):
@@ -385,13 +561,23 @@ def validate_request(request):
         if f['type']=='choice' and not any(o['index']==value and not o['isSeparator'] for o in f['options']):raise ValueError('daily selection')
     # The native boundary is a strict allowlist, independent of the WPF validator.
     allowed={'count','challengeCountMode','day','answerMode','answers','allowItems','itemLimit','allowSouls','soulBudget','allowContribution','contributionBudget','allowCooldownPurchase','disassembleFeathers','upgradeDifficulty','petTeam','taskAction'}
+    if definition['operation'] in DICE_KEYS and 'receiveAlchemyMaterials' in options:
+        allowed.add('receiveAlchemyMaterials')
+    if definition['operation']=='secret-shop':
+        for flag in ('secretShopFixed', 'secretHighStall'):
+            if flag in options:
+                allowed.add(flag)
+        if 'secretPriceLimit' in options:
+            if type(options['secretPriceLimit']) is not int or not 0 <= options['secretPriceLimit'] <= 2147483647:
+                raise ValueError('secret shop price cap')
+            allowed.add('secretPriceLimit')
     if set(options)!=allowed:raise ValueError('daily option keys')
     if type(options['count']) is not int or not 1<=options['count']<=10000 or type(options['day']) is not int or not 0<=options['day']<=7 or options['answerMode'] not in ('optimal','fixed','manual'):raise ValueError('daily count or mode')
     if not isinstance(options['answers'],list) or len(options['answers'])!=10 or any(type(a) is not int or a not in range(1,5) for a in options['answers']):raise ValueError('daily answers')
     if not isinstance(options['petTeam'],list) or len(options['petTeam'])!=3 or any(not isinstance(p,str) or len(p)>96 or any(ord(c)<32 for c in p) for p in options['petTeam']):raise ValueError('daily pet team')
     if options['taskAction'] not in ('complete','accept','claim'):raise ValueError('daily task action')
     if options['challengeCountMode'] not in ('fixed','available'):raise ValueError('daily challenge count mode')
-    for key in allowed-{'count','challengeCountMode','day','answerMode','answers','itemLimit','soulBudget','contributionBudget','petTeam','taskAction'}:
+    for key in allowed-{'secretPriceLimit','count','challengeCountMode','day','answerMode','answers','itemLimit','soulBudget','contributionBudget','petTeam','taskAction'}:
         if type(options[key]) is not bool:raise ValueError('daily permission')
     for key in ('itemLimit','soulBudget','contributionBudget'):
         if type(options[key]) is not int or not 0<=options[key]<=9007199254740991:raise ValueError('daily budget')
@@ -407,6 +593,7 @@ def validate_request(request):
         raise ValueError('event requires a single free claim')
     if definition['operation']=='survival' and (
         options['count']!=1 or options['day']!=0 or options['answerMode']!='optimal'
+        or options['answers'] != [1]*10 or options['allowItems'] or options['itemLimit']!=0 or settings.get('allowActivityItems')
         or settings['allowPointCurrency'] or settings['pointBudget'] or settings.get('repeatCount',1)!=1
         or settings.get('repeatMode','fixed')!='fixed'):
         raise ValueError('survival requires one free run today')

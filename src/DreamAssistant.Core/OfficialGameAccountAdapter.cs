@@ -35,7 +35,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
     private static readonly HashSet<string> SafeBackendErrors = new(StringComparer.Ordinal)
     {
         "GatewayUnreachable", "TlsUnavailable", "CertificatePinMismatch", "HandshakeRejected",
-        "ProtocolInvalid", "TimedOut", "Disconnected", "SessionKicked", "HeartbeatTimeout",
+        "SessionHistoryFull", "ProtocolInvalid", "TimedOut", "Disconnected", "SessionKicked", "HeartbeatTimeout",
         "GameAuthorizationRejected", "GatewayRejected", "RecordsUnavailable", "SaveUnavailable",
         "EntryRejected", "EntryClientVersionRejected", "EntryVersionUnavailable", "SceneRejected", "SceneIdentityUnverified", "EndpointRejected",
         "ResourceUnverified", "RouteRejected", "InvalidRequest", "NotConnected", "InternalError", "ResponseTooLarge", "OperationInProgress"
@@ -59,7 +59,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
     }
 
     private sealed record PublicState(GameAccountIdentity Account,
-        IReadOnlyList<GameSaveDescriptor> Saves, GameSaveDescriptor? Selected,IReadOnlyList<UnavailableSaveSlot> Inactive,IReadOnlyDictionary<int,string> SlotActions);
+        IReadOnlyList<GameSaveDescriptor> Saves, GameSaveDescriptor? Selected,IReadOnlyList<UnavailableSaveSlot> Inactive,IReadOnlyDictionary<int,string> SlotActions, string RecoveryState, string? SlotProtection);
 
     public IReadOnlyList<UnavailableSaveSlot> UnavailableSlots(GameAccountIdentity? account)
     {
@@ -84,6 +84,9 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
     public bool Available => !disposed && File.Exists(pythonExecutable) &&
         File.Exists(Path.Combine(backendDirectory, "official_game_backend.py"));
     public string DisplayName => "官方网页登录 · 独立游戏连接";
+    /// <summary>Latest verified worker state. Only an uncertain result can be unlocked by readback.</summary>
+    public string BackendRecoveryState { get { lock (sync) return state?.RecoveryState ?? "idle"; } }
+
     public OfficialGameConnectionDiagnostics DiagnosticsSnapshot { get { lock (sync) return diagnostics; } }
     public string DiagnosticCode => DiagnosticsSnapshot.Code.ToString();
     public string? BackendErrorCode { get { lock (sync) return backendErrorCode; } }
@@ -324,10 +327,15 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
             }
             var snapshot = new GameResourceReadback(save, observedAt, balances.ToFrozenDictionary(), limits.AsReadOnly())
             {
+                IsOfficialSession = true,
                 PlayerLevel = OptionalCount(resources, "playerLevel", 10000),
                 FreeItemSlots = OptionalCount(resources, "freeItemSlots", 2048),
+                ReceiveAlchemyMaterials = resources.TryGetProperty("receiveAlchemyMaterials", out var receive) &&
+                    receive.ValueKind is JsonValueKind.True or JsonValueKind.False ? receive.GetBoolean() : null,
                 PassedMapIds = ParsePassedMaps(resources),
-                FeatureQuotas = ParseFeatureQuotas(resources)
+                FeatureQuotas = ParseFeatureQuotas(resources),
+                Calendar = result.TryGetProperty("routineCalendar", out var calendar)
+                    ? RoutineCalendar.Parse(calendar) : null
             };
             SetState(current, observed, OfficialGameConnectionCode.SaveEntered);
             return snapshot;
@@ -404,14 +412,23 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
 
     public Task<IReadOnlyList<CurrentEventLiveStatus>> ReadCurrentEventsStatusAsync(
         GameAccountIdentity account, GameSaveKey save, CancellationToken token) =>
-        ReadStatusAsync<IReadOnlyList<CurrentEventLiveStatus>>(account, save, "events-status", result =>
+        ReadEventRowsAsync(account,save,token);
+
+    private async Task<IReadOnlyList<CurrentEventLiveStatus>> ReadEventRowsAsync(
+        GameAccountIdentity account, GameSaveKey save, CancellationToken token) =>
+        (await ReadEventPageAsync(account,save,token).ConfigureAwait(false)).Rows;
+
+    public Task<EventPageReadback> ReadEventPageAsync(
+        GameAccountIdentity account, GameSaveKey save, CancellationToken token) =>
+        ReadStatusAsync<EventPageReadback>(account, save, "events-status", result =>
         {
             if (!result.TryGetProperty("events", out var rows) || rows.ValueKind != JsonValueKind.Array ||
-                rows.GetArrayLength() != CurrentEventsCatalog.Items.Count) throw InvalidResponse();
+                rows.GetArrayLength() != CurrentEventsCatalog.StatusCount) throw InvalidResponse();
             var events = rows.Deserialize<List<CurrentEventLiveStatus>>(JsonFormat.Options)!;
             if (events.Any(e => e == null || !e.Valid()) ||
                 events.Select(e => e.Id).Distinct().Count() != events.Count) throw InvalidResponse();
-            return events;
+            return new(events.AsReadOnly(), result.TryGetProperty("eventInventory",out var extra)
+                ? EventInventory.Read(extra) : null);
         }, token);
 
     private async Task<T> ReadStatusAsync<T>(GameAccountIdentity account, GameSaveKey save, string command,
@@ -586,6 +603,14 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
                 inactive.Add(new(slot,true));
             }
         }
+        string? slotProtection=null;
+        if(value.TryGetProperty("slotProtection",out var protection))
+        {
+            if(protection.ValueKind!=JsonValueKind.String ||
+                protection.GetString() is not ("clear" or "default" or "protected" or "unknown"))
+                throw InvalidResponse();
+            slotProtection=protection.GetString();
+        }
         var actions=new Dictionary<int,string>();
         if(value.TryGetProperty("slotActions",out var links))
         {
@@ -595,11 +620,20 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
             {
                 if(selectedRid!=null || !int.TryParse(link.Name,NumberStyles.None,CultureInfo.InvariantCulture,out int slot) ||
                     !accepted.Any(s=>s.Slot==slot) && !inactive.Any(s=>s.Slot==slot && s.Empty) ||
+                    (slotProtection is "protected" or "unknown" && accepted.Any(s=>s.Slot==slot)) ||
                     link.Value.ValueKind!=JsonValueKind.String || !Guid.TryParseExact(link.Value.GetString(),"N",out var key) ||
                     key==Guid.Empty || !unique.Add(key) || !actions.TryAdd(slot,key.ToString("N")))throw InvalidResponse();
             }
         }
-        return new(identity, accepted.AsReadOnly(), selectedSave,inactive.OrderBy(s=>s.Slot).ToArray(),actions);
+        string recovery = "idle"; // Older workers omit this field.
+        if (value.TryGetProperty("recoveryState", out var rawRecovery))
+        {
+            if (rawRecovery.ValueKind != JsonValueKind.String ||
+                rawRecovery.GetString() is not ("idle" or "entered" or "trial-uncertain" or "daily-uncertain"))
+                throw InvalidResponse();
+            recovery = rawRecovery.GetString()!;
+        }
+        return new(identity, accepted.AsReadOnly(), selectedSave,inactive.OrderBy(s=>s.Slot).ToArray(),actions,recovery,slotProtection);
     }
 
     private static bool Text(JsonElement value, string name, int maximum, out string result)
@@ -615,6 +649,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         // Preserve distinctions useful for manual diagnosis without copying
         // arbitrary response text into the UI, logs or diagnostic files.
         lock (sync) backendErrorCode = code is not null && SafeBackendErrors.Contains(code) ? code : "InvalidBackendReply";
+        if (code == "SessionHistoryFull") throw new SessionHistoryFullException();
         var mapped = code switch
         {
             "CertificatePinMismatch" or "certificate-pin-mismatch" or "tls-pin-mismatch" or "certificate-rejected" => OfficialGameConnectionCode.CertificateRejected,
@@ -661,6 +696,11 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         {
             RequireActive();
             if (!ReferenceEquals(worker, current)) throw new GameAccountSessionExpiredException();
+            if (state?.Selected?.Key != verified.Selected?.Key)
+            {
+                preparedDaily.Clear();
+                activeDailyExecution = null;
+            }
             state = verified;
         }
         SetCode(code);
@@ -676,9 +716,20 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
             worker = null;
             state = null;
             preparedDaily.Clear();
+            activeDailyExecution = null;
         }
         if (stopped is null) return;
-        try { if (!stopped.Process.HasExited) stopped.Process.Kill(entireProcessTree: true); } catch (Exception) { }
+        try
+        {
+            if (!stopped.Process.HasExited)
+            {
+                stopped.Process.Kill(entireProcessTree: true);
+                stopped.Process.WaitForExit(1500);
+            }
+        }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (AggregateException) { }
         stopped.Process.Dispose();
         SetCode(DiagnosticsSnapshot.Code);
     }

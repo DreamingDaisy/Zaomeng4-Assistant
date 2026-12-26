@@ -12,6 +12,20 @@ static class DailyExecutionChecks
     public static void Run(Catalog catalog,Action<string,Action> check,string root)
     {
         void Test(string name,Func<Task> f)=>check(name,()=>f().GetAwaiter().GetResult());
+        Test("history_full_is_a_clean_stop_without_pending_costs",async()=>
+        {
+            foreach(bool dungeon in new[]{false,true})
+            {
+                var backend=new Backend { Full=true };
+                var t=dungeon ? Dungeon(catalog) : Daily(catalog);
+                var journal=new List<MaterialRunRecord>();
+                var result=await new DungeonPlanRunner(backend,journal.Add,_=>{},Delay,backend).RunAsync(new(){Tasks=[t]});
+                Require(result.Status=="stopped" && result.Reason!.Contains("重新登录") &&
+                    result.Tasks[0].UnknownPointCharges==0 && result.Tasks[0].Status=="stopped");
+                if(dungeon)Require(journal.Last().Status=="rejected" && journal.Last().PointStatus=="free");
+                else Require(result.Attempts==0 && result.Tasks[0].DailySteps!.Count==0);
+            }
+        });
         Test("native_competition_defaults_add_no_extra_round_delay",async()=>
         {
             foreach(var id in new[]{"RCP-002","RCP-003","BTN-370062311","BTN-370062317"})
@@ -96,6 +110,45 @@ static class DailyExecutionChecks
                     backend.DailyCalls.Count==1 && backend.Refreshes==(scenario=="points"?0:1));
             }
         });
+        Test("uncertain_league_buff_skips_shared_allowance_but_not_donation",async()=>
+        {
+            string[] buffs=["BTN-370777457","BTN-370777458","BTN-370777459","BTN-370777460"];
+            foreach(var first in buffs)
+            {
+                var backend=new Backend {UnknownAt=0,Recover=true};
+                backend.OnRefresh=()=>backend.UnknownAt=-1;
+                var runner=new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend);
+                var result=await runner.RunAsync(new(){Tasks=[
+                    Daily(catalog,first), Daily(catalog,"BTN-370062312"),
+                    ..buffs.Select(id=>Daily(catalog,id)), Daily(catalog,"BTN-370062317")]});
+                Require(result.Status=="partial" && result.Tasks[0].Status=="uncertain" &&
+                    result.Tasks[1].Status=="completed" && result.Tasks[^1].Status=="completed" &&
+                    result.Tasks.Skip(2).Take(4).All(t=>t.Attempts==0 && t.Status=="not-eligible" &&
+                        t.EndReason?.Contains("跳过其余联盟增益")==true) &&
+                    backend.DailyCalls.Count==3 && backend.Refreshes==1);
+            }
+            var normal=new Backend();
+            var completed=await new DungeonPlanRunner(normal,_=>{},_=>{},Delay,normal)
+                .RunAsync(new(){Tasks=buffs.Select(id=>Daily(catalog,id)).ToList()});
+            Require(completed.Status=="completed" && normal.DailyCalls.Count==4 && normal.Refreshes==0);
+        });
+        Test("maze_stops_on_prize_or_refusal_and_skips_duplicate_entry",async()=>
+        {
+            foreach(var scenario in new[]{"prize","opened","finished","refused","uncertain"})
+            {
+                var backend=new Backend {MazeScenario=scenario,Recover=true};
+                var runner=new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend,
+                    ()=>new RoutineMoment(new DateTimeOffset(2026,12,26,12,0,0,TimeSpan.FromHours(8))));
+                var result=await runner.RunAsync(new(){Tasks=[
+                    Daily(catalog,"RCP-009"),Daily(catalog,"BTN-370062318"),Daily(catalog,"BTN-370062312")]});
+                bool awarded=scenario is "prize" or "opened";
+                Require(result.Tasks[0].Attempts==(scenario=="opened"?2:1) && result.Tasks[1].Attempts==0 &&
+                    result.Tasks[2].Status=="completed" && backend.DailyCalls.Count==(scenario=="opened"?3:2));
+                Require(result.Drops.Any(d=>d.ItemId==197100003 && d.Quantity==1)==awarded &&
+                    result.Status==(scenario is "refused" or "uncertain"?"partial":"completed") &&
+                    backend.Refreshes==(scenario=="uncertain"?1:0));
+            }
+        });
         Test("daily_stop_waits_for_inflight_reply_then_starts_no_more_steps",async()=>
         {
             var backend=new Backend();DungeonPlanRunner? runner=null;backend.BeforeDaily=()=>runner!.RequestStop();
@@ -127,11 +180,23 @@ static class DailyExecutionChecks
             var obj=JsonSerializer.SerializeToNode(good,JsonFormat.Options)!.AsObject();obj.Remove("rewards");
             try{OfficialGameAccountAdapter.ParseDailyReply(JsonSerializer.SerializeToElement(obj),flow,0,id);throw new Exception("missing accepted");}catch(InvalidDataException){}
         });
+        Test("secret_shop_goal_price_or_unknown_quote_does_not_repeat",async()=>
+        {
+            foreach(var outcome in new[]{"AlreadyCompleted","NoAvailableAttempts","StateUnverified"})
+            {
+                var backend=new Backend {ShopSkip=outcome};
+                var run=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(
+                    new(){Tasks=[Daily(catalog,"RCP-005"),Daily(catalog,"RCP-008")]});
+                Require(run.Tasks[0].Attempts==1 && run.Tasks[1].Confirmed==1 &&
+                    run.Tasks[0].Confirmed==0 && run.Tasks[0].Planned==1 && backend.DailyCalls.Count==2);
+                Require(!ExecutionPresentation.TaskState(run.Tasks[0]).Contains("挑战"));
+            }
+        });
         Test("daily_history_roundtrip_interrupted_pending_and_unknown_reward_are_distinct",async()=>
         {
             var journal=new DungeonExecutionJournal(Path.Combine(root,"daily-history-"+Guid.NewGuid().ToString("N")));var backend=new Backend { NoRewards=true };
             var result=await new DungeonPlanRunner(backend,_=>{},journal.Write,Delay,backend).RunAsync(new() { Tasks=[Daily(catalog,"RCP-008")] });
-            Require(result.UnknownDropRounds==1 && journal.Read().Single().Tasks[0].DailySteps!.Single().Rewards is null);
+            Require(result.UnknownDropRounds==0 && result.UnknownDailyParts==1 && journal.Read().Single().Tasks[0].DailySteps!.Single().Rewards is null);
             var task=result.Tasks[0] with { Status="running",Confirmed=0,DailySteps=[new(Guid.NewGuid(),"领取步骤","pending",null,null)] };
             journal.Write(result with { EndedAt=null,Status="running",Tasks=[task] });
             var read=journal.Read().Single();Require(read.Status=="uncertain" && read.Tasks[0].DailySteps!.Single().Status=="uncertain");
@@ -139,6 +204,17 @@ static class DailyExecutionChecks
     }
     sealed class Backend:IDailyStepBackend,IDungeonRoundBackend
     {
+        public bool Full;
+        public string? MazeScenario, ShopSkip;
+        public Task<DailyWorkflow> PrepareAsync(TaskInstance task,Guid executionId,CancellationToken token)
+        {
+            var flow=DailyExecutionCatalog.Find(task)!;
+            if(ShopSkip!=null && DailyExecutionCatalog.Definition(task)?.Operation=="secret-shop")
+                flow=flow with {Key="shop-test",Steps=Enumerable.Repeat(flow.Steps[0],3).ToArray()};
+            if(MazeScenario!=null && DailyExecutionCatalog.Definition(task)?.Operation=="maze")
+                flow=flow with {Key="maze-test",Steps=Enumerable.Repeat(flow.Steps[0],3).ToArray()};
+            return Task.FromResult(flow);
+        }
         public bool Recover;public int Refreshes;public Action? OnRefresh;
         public Task<bool> RefreshSameSaveAsync(CancellationToken token)
         {Refreshes++;OnRefresh?.Invoke();return Task.FromResult(Recover);}
@@ -146,13 +222,28 @@ static class DailyExecutionChecks
         public List<int> DailyCalls=[];public List<string> Order=[];
         public Task<DailyStepReply> ExecuteAsync(DailyWorkflow flow,int step,Guid execution,Guid id,CancellationToken token)
         {
+            if(Full)throw new SessionHistoryFullException();
             DailyCalls.Add(step);if(step==0)Order.Add(flow.Key);BeforeDaily?.Invoke();
+            if(flow.Key=="shop-test")
+                return Task.FromResult(new DailyStepReply(id,flow.Key,step,"rejected",0,null,ShopSkip,Detail:"库存或今日购买条件提示"));
+            if(flow.Key=="maze-test")
+            {
+                DailyStepReply reply=MazeScenario switch
+                {
+                    "opened" when step==0=>new(id,flow.Key,step,"rejected",0,null,"AlreadyCompleted"),
+                    "finished"=>new(id,flow.Key,step,"rejected",0,null,"NoAvailableAttempts"),
+                    "refused"=>new(id,flow.Key,step,"rejected",500,null,"ConditionNotMet"),
+                    "uncertain"=>new(id,flow.Key,step,"uncertain",null,null,"StateUnverified"),
+                    _=>new(id,flow.Key,step,"confirmed",200,[new(197100003,"迷宫宝箱",1)])
+                };
+                return Task.FromResult(reply);
+            }
             if(step==UnknownAt && Throw)throw new IOException("fixture lost reply");
             var status=step==UnknownAt?"uncertain":step==RejectAt?"rejected":"confirmed";
             return Task.FromResult(new DailyStepReply(id,flow.Key,step,status,status=="confirmed"?200:status=="rejected"?500:null,status=="confirmed" && !NoRewards?[new(102000015,"桃木枝",2)]:null));
         }
         public Task<DungeonRoundPermit> PreflightAsync(ExecutableDungeon map,ExecutionSettings settings,CancellationToken token)=>Task.FromResult(DungeonRoundPermit.Free);
-        public Task<MaterialTrialReply> BeginAsync(ExecutableDungeon map,Guid id,CancellationToken token){Entries++;Order.Add("dungeon");return Task.FromResult(new MaterialTrialReply(id,"entered",null,null));}
+        public Task<MaterialTrialReply> BeginAsync(ExecutableDungeon map,Guid id,CancellationToken token){if(Full)throw new SessionHistoryFullException();Entries++;Order.Add("dungeon");return Task.FromResult(new MaterialTrialReply(id,"entered",null,null));}
         public Task<MaterialTrialReply> SettleAsync(ExecutableDungeon map,Guid id,CancellationToken token)=>Task.FromResult(new MaterialTrialReply(id,"confirmed",null,1,[new(102000015,"桃木枝",2)]));
     }
 }

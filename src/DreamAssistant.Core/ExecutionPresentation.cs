@@ -4,6 +4,10 @@ public static class ExecutionPresentation
 {
     public static string Progress(DungeonExecutionRecord run)
     {
+        if(run.Status!="running" && run.Tasks.All(IsSkipped) && run.Tasks.Any(HasLockedGate))
+            return "本次没有可挑战的目标，部分城门尚未解锁";
+        if(run.Status!="running" && run.Tasks.Count>0 && run.Tasks.All(IsSkipped) && run.Tasks.All(t=>t.Name.Contains("神秘商店")))
+            return TaskState(run.Tasks[0]);
         if(run.Status!="running")return run.Tasks.All(IsSkipped)?(run.Tasks.SelectMany(t=>t.DailySteps??[]).Any(s=>s.Outcome=="NoAvailableAttempts")?"免费挑战次数已用完":"本次无需重复执行"):run.Stage;
         var task=run.Tasks[run.TaskIndex];
         return task.Name+(run.Round>0?$" · {run.Round:N0}"+(task.Planned>0?$" / {task.Planned:N0}":" 轮"):" · 准备中");
@@ -11,9 +15,19 @@ public static class ExecutionPresentation
     public static string GainName(string resource)=>resource switch { "arena-coins"=>"竞技币","pet-arena-points"=>"斗宠积分",_=>resource };
     public static bool IsSkipped(DungeonTaskProgress task)=>task.Status=="completed" && task.DailySteps is {Count:>0} steps &&
         steps.All(s=>s.Status=="rejected" && s.Outcome is "AlreadyCompleted" or "NoAvailableAttempts");
+    private static bool HasLockedGate(DungeonTaskProgress task) =>
+        task.DailySteps?.Any(s=>s.Outcome=="NoAvailableAttempts" && s.Detail?.Contains("尚未解锁")==true)==true;
     public static string TaskState(DungeonTaskProgress task)
     {
+        if(task.Status=="completed" && HasLockedGate(task))
+            return IsSkipped(task) ? "已跳过 · 部分城门尚未解锁" : "已完成可挑战城门，部分城门尚未解锁";
         if(task.DailySteps is {Count:>0} closed && closed.All(s=>s.Status=="rejected" && s.Outcome=="NotOpen"))return "未开放，已跳过";
+        if(task.Status=="completed" && task.Name.Contains("神秘商店") && task.DailySteps is {Count:>0} shop)
+        {
+            if(shop.Any(s=>s.Outcome=="NoAvailableAttempts"))return task.Confirmed==0 ? "已跳过 · 暂无可购买商品或次数" : "其余商品或次数不可用";
+            if(shop.Any(s=>s.Outcome=="AlreadyCompleted"))return task.Confirmed==0 ? "已跳过 · 今日购买已达标":"已补足今日购买次数";
+        }
+        if(IsSkipped(task) && task.Name.Contains("群组"))return "已签到 · 无需重复执行";
         if(IsSkipped(task))return task.DailySteps!.Any(s=>s.Outcome=="NoAvailableAttempts") ? "已跳过 · 免费次数已用完" : "已跳过 · 无需重复执行";
         if(task.Status=="completed" && task.Planned>task.Confirmed)
         {
@@ -28,6 +42,11 @@ public static class ExecutionPresentation
             "insufficient"=>"资源不足，剩余未执行","rejected"=>"未获接受","uncertain"=>"结果未确认",_=>"需要核对"
         };
     }
+    public const string WestRewardNote="城西主关已结算。两仪祖巫的每周宝箱需另行核对，未计入本次收益。";
+    public static bool WestSettled(DungeonTaskProgress task) =>
+        task.Kind=="dungeon" ? task.Name=="守卫须弥山·城西" && task.Confirmed>0 :
+        task.DailySteps?.Any(s=>s.Status=="confirmed" && s.Name.StartsWith("守卫须弥山·城西",StringComparison.Ordinal))==true;
+
     public static string TaskLine(DungeonTaskProgress task)
     {
         string planned=task.Planned==0 ? task.RepeatMode=="available" ? "按可用资源/次数" : "手动停止" : task.Planned.ToString("N0");
@@ -45,7 +64,8 @@ public static class ExecutionPresentation
     {
         var parts=new List<string>{step.Name+" · "+DailyHistory.Status(step)};
         if (!string.IsNullOrWhiteSpace(step.Detail))parts.Add(step.Detail);
-        if (step.Rewards is {Count:>0})parts.Add(string.Join("、",step.Rewards.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}")));
+        if (step.HistorySummarized)parts.Add("物品明细已精简，请查看批次合计");
+        else if (step.Rewards is {Count:>0})parts.Add(string.Join("、",step.Rewards.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}")));
         else if (step.Status=="confirmed" && step.Rewards==null)parts.Add("物品奖励明细未读取");
         if(step.Gains is {Count:>0})parts.Add(string.Join("、",step.Gains.Select(g=>$"{GainName(g.Resource)} +{g.Amount:N0}")));
         if(step.PointStatus is "unknown" or "pending")parts.Add("点券支出未确认");
@@ -53,7 +73,7 @@ public static class ExecutionPresentation
             parts.Add($"点券支出 {step.PointsSpent:N0}"+(step.PointStatus=="mismatch"?"（与预计费用不一致）":""));
         if(step.Costs is {Count:>0})parts.Add(string.Join("、",step.Costs.Select(c=>
             (c.Resource switch {"souls"=>"灵魂","contribution"=>"贡献",_=>"道具"})+$"支出 {c.Amount:N0}")));
-        if(step.UnknownRewardParts>0)parts.Add($"另有 {step.UnknownRewardParts} 份奖励缺少明细");
+        if(step.UnknownRewardParts>0)parts.Add($"有 {step.UnknownRewardParts} 处结算明细待核");
         return string.Join("\n",parts);
     }
     public static IReadOnlyList<DailyStepRecord> VisibleDailySteps(DungeonTaskProgress task)
@@ -72,14 +92,16 @@ public static class ExecutionPresentation
 }
 
 public sealed record TaskRewardSummary(string Name,string Status,int Confirmed,int Planned,
-    IReadOnlyList<MaterialDrop> Drops,IReadOnlyList<DailyResourceGain> Gains,int UnknownParts,string? Reason=null,bool Skipped=false,string? StateLabel=null)
+    IReadOnlyList<MaterialDrop> Drops,IReadOnlyList<DailyResourceGain> Gains,int UnknownParts,string? Reason=null,bool Skipped=false,string? StateLabel=null,int MissingRounds=0,bool WestMain=false)
 {
     public string Text => Name+" · "+(Skipped?"已跳过":StateLabel??Status switch { "completed"=>"已完成","exhausted"=>"已结束","stopped"=>"已停止","partial"=>"部分完成","uncertain"=>"结果未确认",_=>"未完成" })+
         (Skipped?"":$"（{Confirmed:N0}"+(Planned>0?$" / {Planned:N0}":"")+"）")+
         (Reason is null?"":"\n"+Reason)+(Skipped?"":"\n本项累计收益："+
         (Drops.Count+Gains.Count==0?(UnknownParts>0?"明细未读取":Confirmed==0 || Status is not ("completed" or "exhausted")?"奖励未确认":"已结算，本次无物品或积分奖励"):
             string.Join("、",Drops.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}").Concat(Gains.Select(g=>$"{ExecutionPresentation.GainName(g.Resource)} +{g.Amount:N0}"))))+
-        (UnknownParts>0?$"。另有 {UnknownParts:N0} 份物品缺少明细":""));
+        (MissingRounds>0?$"。{MissingRounds:N0} 轮、共 {UnknownParts:N0} 个阶段缺少明细" :
+            UnknownParts>0?$"\n有 {UnknownParts:N0} 处结算缺少明细，合计只含已读取的数量。":"")+
+        (WestMain?"\n"+ExecutionPresentation.WestRewardNote:""));
 }
 
 // Snapshots of the full execution totals avoid depending on the 100-round
@@ -87,13 +109,15 @@ public sealed record TaskRewardSummary(string Name,string Status,int Confirmed,i
 public sealed class TaskRewardTracker
 {
     private Guid batch;
-    private readonly Dictionary<Guid,(Dictionary<uint,int> Drops,int Unknown)> starts=[];
+    private readonly Dictionary<Guid,(Dictionary<uint,int> Drops,int Unknown,int Rounds)> starts=[];
     private readonly HashSet<Guid> finished=[];
     public TaskRewardSummary? Observe(DungeonExecutionRecord run)
     {
         if(batch!=run.BatchId){batch=run.BatchId;starts.Clear();finished.Clear();}
         var task=run.Tasks[run.TaskIndex];
-        if(!starts.ContainsKey(task.TaskId))starts[task.TaskId]=(run.Drops.ToDictionary(d=>d.ItemId,d=>d.Quantity),run.UnknownDropRounds);
+        int unread=run.ExecutionFlowVersion<3 ? run.UnknownDropRounds :
+            task.Kind=="daily" ? run.UnknownDailyParts : run.UnknownDropPhases;
+        if(!starts.ContainsKey(task.TaskId))starts[task.TaskId]=(run.Drops.ToDictionary(d=>d.ItemId,d=>d.Quantity),unread,run.UnknownDropRounds);
         if(task.Status is "waiting" or "running" || !finished.Add(task.TaskId))return null;
         var baseline=starts[task.TaskId];
         var drops=run.Drops.Select(d=>d with { Quantity=d.Quantity-baseline.Drops.GetValueOrDefault(d.ItemId) }).Where(d=>d.Quantity>0).ToArray();
@@ -104,6 +128,8 @@ public sealed class TaskRewardTracker
             s.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts")) ??
             visible.LastOrDefault(s=>s.Status=="rejected");
         var reason=failed is null?null:DailyHistory.Status(failed)+(failed.Detail is null?"":"；"+failed.Detail);
-        return new(task.Name,task.Status,task.Confirmed,task.Planned,drops,ExecutionPresentation.Gains(steps),Math.Max(0,run.UnknownDropRounds-baseline.Unknown),reason??task.EndReason??(run.Status!="running"?run.Reason:null),skipped,ExecutionPresentation.TaskState(task));
+        return new(task.Name,task.Status,task.Confirmed,task.Planned,drops,ExecutionPresentation.Gains(steps),Math.Max(0,unread-baseline.Unknown),reason??task.EndReason??(run.Status!="running"?run.Reason:null),skipped,ExecutionPresentation.TaskState(task),
+            run.ExecutionFlowVersion>=3 && task.Kind=="dungeon" ? Math.Max(0,run.UnknownDropRounds-baseline.Rounds) : 0,
+            ExecutionPresentation.WestSettled(task));
     }
 }

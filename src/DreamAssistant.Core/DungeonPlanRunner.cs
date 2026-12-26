@@ -270,6 +270,8 @@ public static class DungeonExecutionCatalog
     public static string? Blocker(TaskInstance task)
     {
         if (Find(task) is not { } map) return "此关卡无法在助手中刷取。请选择其他关卡。";
+        if (map.MapId == 2173 && task.Settings.RepeatMode == "available" && task.Settings.DoNotClear)
+            return "极乐试炼按剩余奖励次数刷取需开启正常通关模式，不通关请改为固定次数";
         if (map.ActivityOperation=="zhu-xie" && task.Settings.DoNotClear) return "魔渊诛邪按独立挑战流程完成，请关闭不通关；最多完成前八关。";
         if (task.Settings.AllowActivityItems && map.MapId!=2139) return "只有仙境危机可配置蟠桃篮。";
         if (task.Settings.RepeatMode is not ("fixed" or "manual" or "available")) return "重复方式无效。";
@@ -282,12 +284,21 @@ public static class DungeonExecutionCatalog
         if (task.Settings.SettlementDelayMs is < 1 or > 60000 || task.Settings.BetweenRoundsMs is < 0 or > 60000) return "结算间隔需为 1～60000 毫秒，轮间等待需为 0～60000 毫秒。";
         return null;
     }
-    public static string? PlanBlocker(RoutinePlan plan)
+    public static string? PlanBlocker(RoutinePlan plan, RoutineMoment? now = null)
+    {
+        var at = now ?? DateTimeOffset.UtcNow;
+        return CheckPlan(plan, t => VisibleRoutineCatalog.InactiveReason(t, at));
+    }
+
+    internal static string? CheckPlan(RoutinePlan plan, Func<TaskInstance, string?> activityBlocker)
     {
         var enabled = plan.Tasks.Where(t => t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)).ToList();
         if (enabled.Count == 0) return "请先勾选要执行的任务。";
         foreach (var task in enabled)
+        {
+            if (task.Dungeon != null && activityBlocker(task) is { } closed) return closed;
             if (Blocker(task) is { } reason) return $"第 {plan.Tasks.IndexOf(task)+1} 项：{reason}";
+        }
         return ExecutionCapacity.Check(enabled);
     }
 }
@@ -319,6 +330,7 @@ public static class ExecutionCapacity
 
 public interface IDungeonRoundBackend
 {
+    string? ActivityBlocker(uint id) => VisibleRoutineCatalog.ActivityBlocker(id, DateTimeOffset.UtcNow);
     Task<DungeonRoundPermit> PreflightAsync(ExecutableDungeon map, ExecutionSettings settings, CancellationToken token)
         => Task.FromResult(map.StaminaCost == 0 && map.QuotaLimit == 0 && map.ActivityOperation=="" ? DungeonRoundPermit.Free : new(false,"unknown","体力未读取，已停止刷取。"));
     Task<MaterialTrialReply> BeginAsync(ExecutableDungeon map, Guid runId, CancellationToken token);
@@ -326,12 +338,15 @@ public interface IDungeonRoundBackend
 }
 public sealed record DungeonRoundPermit(bool Allowed, string Status, string? Reason = null, ExecutableDungeon? ResolvedMap = null, IReadOnlyList<DungeonPointCharge>? PointCharges = null)
 {
+    // Comparable within one task. Only the next verified preflight proves
+    // consumption. A confirmed settlement alone does not imply a reward.
+    public long? RemainingProgress { get; init; }
     public int PlannedPointCost => PointCharges?.Sum(c=>c.Cost)??0;
     public static readonly DungeonRoundPermit Free = new(true,"ready");
     public static DungeonRoundPermit Check(ExecutableDungeon map, ExecutionSettings settings, GameResourceReadback? resources, DateTimeOffset now)
     {
         var eligibility = MapEligibilityCatalog.Check(map.MapId, resources);
-        if (!eligibility.Allowed) return new(false, "insufficient", eligibility.Detail);
+        if (!eligibility.Allowed) return new(false, eligibility.Verified ? "insufficient" : "unknown", eligibility.Detail);
         if (map.StaminaCost == 0 && map.QuotaLimit == 0 && map.ActivityOperation=="") return Free;
         if (resources is null || now-resources.ObservedAt > TimeSpan.FromMinutes(2) || resources.ObservedAt > now.AddSeconds(5))
             return new(false,"unknown","未能核对当前资源，已停止。");
@@ -339,8 +354,9 @@ public sealed record DungeonRoundPermit(bool Allowed, string Status, string? Rea
         {
             if (!resources.Values.TryGetValue("zhu-xie-current",out var progress) || !progress.Confirmed || progress.Available<0 || now-progress.ObservedAt>TimeSpan.FromMinutes(2) || progress.ObservedAt>now.AddSeconds(5))
                 return new(false,"unknown","未能核对魔渊诛邪进度，已停止。");
-            return progress.Available>=8 ? new(false,"insufficient","魔渊诛邪前八关已完成；第九关请在游戏中自行挑战。") : Free;
+            return progress.Available>=8 ? new(false,"insufficient","魔渊诛邪前八关已完成；第九关请在游戏中自行挑战。") : Free with { RemainingProgress = 8 - progress.Available };
         }
+        long remainingQuota = 0;
         var charges=new List<DungeonPointCharge>();
         if (map.QuotaLimit>0)
         {
@@ -350,7 +366,10 @@ public sealed record DungeonRoundPermit(bool Allowed, string Status, string? Rea
             {
                 var quota=resources.Quotas.SingleOrDefault(q=>q.GameId==rule.Id);
                 if (quota is null || quota.PoolId!=rule.Pool || quota.Limit!=rule.Limit || quota.Period!=rule.Period || quota.Used<0 || quota.Remaining!=Math.Max(0,quota.Limit-quota.Used))
-                    return new(false,"unknown","未能核对本组共用次数，已停止。");
+                    return new(false,"unknown",map.MapId == 2173
+                        ? "极乐试炼本周奖励次数未核实或与已确认领奖记录冲突，请同步后再试。"
+                        : "未能核对本组共用次数，已停止。");
+                remainingQuota += quota.Remaining;
                 if(quota.Remaining<=0)
                 {
                     var price=DungeonPointCosts.Find(rule.Id,rule.Pool,rule.Limit,rule.Period);
@@ -368,19 +387,20 @@ public sealed record DungeonRoundPermit(bool Allowed, string Status, string? Rea
                 return new(false,"unknown","点券余额未读取，已停止刷取。");
             if(points.Available<cost) return new(false,"insufficient",$"点券余额不足：当前 {points.Available}，本轮需要 {cost}。");
         }
-        var ready=new DungeonRoundPermit(true,"ready",PointCharges:charges);
+        var ready=new DungeonRoundPermit(true,"ready",PointCharges:charges) { RemainingProgress = remainingQuota };
         if(map.StaminaCost==0) return ready;
         if (!resources.Values.TryGetValue("stamina",out var stamina) || !stamina.Confirmed || stamina.Available < 0 ||
             now-stamina.ObservedAt > TimeSpan.FromMinutes(2) || stamina.ObservedAt > now.AddSeconds(5))
             return new(false,"unknown","体力未读取，已停止刷取。");
-        return stamina.Available-(long)settings.ReserveStamina >= map.StaminaCost ? ready :
+        return stamina.Available-(long)settings.ReserveStamina >= map.StaminaCost ? ready with { RemainingProgress = stamina.Available } :
             new(false,"insufficient",$"体力不足：当前 {stamina.Available}，保留 {settings.ReserveStamina}，本轮需要 {map.StaminaCost}。");
     }
 }
 public sealed record DungeonTaskProgress(Guid TaskId, string Name, int Planned, int Attempts, int Confirmed, string Status, string RepeatMode = "fixed", int PointBudget = 0, long PointsSpent = 0, int UnknownPointCharges = 0, string Kind = "dungeon", IReadOnlyList<DailyStepRecord>? DailySteps = null, string? EndReason=null);
 public sealed record DungeonExecutionRecord(Guid BatchId, string Name, DateTimeOffset StartedAt, DateTimeOffset? EndedAt,
     string Status, string Stage, int TaskIndex, int Round, IReadOnlyList<DungeonTaskProgress> Tasks,
-    IReadOnlyList<MaterialDrop> Drops, int UnknownDropRounds, string? Reason = null, int ExecutionFlowVersion = 0, QuickOrigin? QuickSource=null,string? QuestScope=null)
+    IReadOnlyList<MaterialDrop> Drops, int UnknownDropRounds, string? Reason = null, int ExecutionFlowVersion = 0, QuickOrigin? QuickSource=null,string? QuestScope=null,
+    int UnknownDropPhases=0, int UnknownDailyParts=0)
 {
     public int Attempts => Tasks.Sum(t => t.Attempts);
     public int Confirmed => Tasks.Sum(t => t.Confirmed);
@@ -390,15 +410,18 @@ public sealed record DungeonExecutionRecord(Guid BatchId, string Name, DateTimeO
 public sealed class DungeonExecutionJournal(string directory)
 {
     private readonly string path = Path.Combine(directory,"execution-runs.json");
+    private static bool Invalid(DungeonExecutionRecord r) => r is null || r.BatchId == Guid.Empty || r.Tasks is null || r.Drops is null || r.Tasks.Count is < 1 or > 500 || r.Drops.Count > 16384 ||
+            r.Status is not ("running" or "completed" or "partial" or "stopped" or "rejected" or "uncertain") || r.UnknownDropRounds is < 0 or > 100000000 ||
+            r.UnknownDropPhases is <0 or >1280000 || r.UnknownDailyParts is <0 or >100000000 ||
+            r.ExecutionFlowVersion>=3 && (r.UnknownDropRounds>r.UnknownDropPhases || r.UnknownDropRounds>10000) ||
+            r.Tasks.Any(t => t is null || !DailyHistory.Valid(t) || t.Attempts is < 0 or > 10000 || t.Planned is < 0 or > 10000 || t.Confirmed < 0 || t.Confirmed > t.Attempts || t.PointBudget<0 || t.PointsSpent<0 || t.PointsSpent>9007199254740991L || t.UnknownPointCharges<0 || t.UnknownPointCharges>t.Attempts) ||
+            r.Drops.Any(d => d is null || d.ItemId==0 || string.IsNullOrWhiteSpace(d.Name) || d.Name.Length>96 || d.Name.Any(char.IsControl) || d.Quantity<=0);
     public IReadOnlyList<DungeonExecutionRecord> Read()
     {
         if (!File.Exists(path)) return [];
-        if (new FileInfo(path).Length > 32*1024*1024) throw new InvalidDataException("执行记录过大。");
+        if (new FileInfo(path).Length > RunJournalFile.ExecutionLimit) throw new InvalidDataException("执行记录过大。");
         var rows = JsonSerializer.Deserialize<List<DungeonExecutionRecord>>(File.ReadAllText(path),JsonFormat.Options) ?? throw new InvalidDataException("执行记录无效。");
-        if (rows.Count > 100 || rows.Any(r => r is null || r.BatchId == Guid.Empty || r.Tasks is null || r.Drops is null || r.Tasks.Count is < 1 or > 500 || r.Drops.Count > 512 ||
-            r.Status is not ("running" or "completed" or "partial" or "stopped" or "rejected" or "uncertain") || r.UnknownDropRounds is < 0 or > 20000 ||
-            r.Tasks.Any(t => t is null || !DailyHistory.Valid(t) || t.Attempts is < 0 or > 10000 || t.Planned is < 0 or > 10000 || t.Confirmed < 0 || t.Confirmed > t.Attempts || t.PointBudget<0 || t.PointsSpent<0 || t.PointsSpent>9007199254740991L || t.UnknownPointCharges<0 || t.UnknownPointCharges>t.Attempts) ||
-            r.Drops.Any(d => d is null || d.ItemId==0 || string.IsNullOrWhiteSpace(d.Name) || d.Name.Length>96 || d.Name.Any(char.IsControl) || d.Quantity<=0))) throw new InvalidDataException("执行记录无效。");
+        if (rows.Count > 100 || rows.Any(r => Invalid(r))) throw new InvalidDataException("执行记录无效。");
         return rows.Select(r => r.EndedAt is not null && r.ExecutionFlowVersion==0 && r.Tasks.Any(t=>t.Attempts>0 && DungeonExecutionCatalog.HadMissingBossPhase(t.Name)) ? r with {
             ExecutionFlowVersion=1, Status="partial", Stage="旧版流程不完整",
             Tasks=r.Tasks.Select(t=>t.Attempts>0 && DungeonExecutionCatalog.HadMissingBossPhase(t.Name)?t with { Confirmed=0,Status="incomplete" }:t).ToArray(),
@@ -407,19 +430,21 @@ public sealed class DungeonExecutionJournal(string directory)
     }
     public void Write(DungeonExecutionRecord record)
     {
-        if(record.Tasks.Any(t=>!DailyHistory.Valid(t)))throw new InvalidDataException("日常步骤记录无效。");
+        if(Invalid(record))throw new InvalidDataException("执行记录无效。");
         Directory.CreateDirectory(directory);
         var rows = Read().Where(r => r.BatchId != record.BatchId).Prepend(record).Take(100).ToList();
-        File.WriteAllText(path+".tmp",JsonSerializer.Serialize(rows,JsonFormat.Options));
-        File.Move(path+".tmp",path,true);
+        RunJournalFile.Write(path,rows,RunJournalFile.ExecutionLimit,RunJournalFile.Summarize);
     }
 }
 
 // One serialized runner owns an immutable snapshot. Stopping cancels only the
 // between-round wait; an entered round is settled once before stopping.
+public sealed class SessionHistoryFullException() : InvalidOperationException(
+    "本次连接的操作记录已满，本步骤尚未提交。请断开并重新登录，核对已完成的步骤后再继续。");
+
 public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
     Action<MaterialRunRecord> storeRound, Action<DungeonExecutionRecord> storeExecution,
-    Func<int,CancellationToken,Task>? delay = null, IDailyStepBackend? dailyBackend = null)
+    Func<int,CancellationToken,Task>? delay = null, IDailyStepBackend? dailyBackend = null, Func<RoutineMoment>? clock = null)
 {
     private readonly CancellationTokenSource stopWait = new();
     private int stop, started;
@@ -430,10 +455,10 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
     {
         if (Interlocked.Exchange(ref started,1) != 0) throw new InvalidOperationException("方案已启动。");
         var plan = JsonSerializer.Deserialize<RoutinePlan>(JsonSerializer.Serialize(source,JsonFormat.Options),JsonFormat.Options)!;
-        if ((dailyBackend is null?DungeonExecutionCatalog.PlanBlocker(plan):DailyExecutionCatalog.PlanBlocker(plan)) is { } blocker) throw new InvalidOperationException(blocker);
+        if ((dailyBackend is null?DungeonExecutionCatalog.CheckPlan(plan,t=>backend.ActivityBlocker(t.Dungeon!.StageId)):DailyExecutionCatalog.PlanBlocker(plan,clock?.Invoke())) is { } blocker) throw new InvalidOperationException(blocker);
         var tasks = plan.Tasks.Where(t => t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)).ToList();
         var state = new DungeonExecutionRecord(Guid.NewGuid(),plan.Name,DateTimeOffset.UtcNow,null,"running","准备执行",0,0,
-            tasks.Select(t => DailyExecutionCatalog.Find(t) is { } flow ? new DungeonTaskProgress(t.InstanceId,flow.Name,flow.Steps.Count,0,0,"waiting",PointBudget:t.Settings.AllowPointCurrency?t.Settings.PointBudget:0,Kind:"daily",DailySteps:[]) : new DungeonTaskProgress(t.InstanceId,DungeonExecutionCatalog.Find(t)!.Name,t.Settings.RepeatMode=="fixed" ? t.Settings.RepeatCount : 0,0,0,"waiting",t.Settings.RepeatMode,t.Settings.AllowPointCurrency?t.Settings.PointBudget:0)).ToArray(),[],0,ExecutionFlowVersion:2);
+            tasks.Select(t => DailyExecutionCatalog.Find(t) is { } flow ? new DungeonTaskProgress(t.InstanceId,flow.Name,flow.Steps.Count,0,0,"waiting",PointBudget:t.Settings.AllowPointCurrency?t.Settings.PointBudget:0,Kind:"daily",DailySteps:[]) : new DungeonTaskProgress(t.InstanceId,DungeonExecutionCatalog.Find(t)!.Name,t.Settings.RepeatMode=="fixed" ? t.Settings.RepeatCount : 0,0,0,"waiting",t.Settings.RepeatMode,t.Settings.AllowPointCurrency?t.Settings.PointBudget:0)).ToArray(),[],0,ExecutionFlowVersion:4);
         var totals = new Dictionary<uint,MaterialDrop>();
         void Publish()
         {
@@ -447,8 +472,16 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
         bool feeReserved=false,beginSent=false;
         bool incomplete = false;
         var unresolved=new HashSet<string>();
-        static string ActionKey(TaskInstance task)=>DailyExecutionCatalog.Definition(task)?.Operation ??
-            DailyExecutionCatalog.Find(task)?.Key ?? task.DefinitionId;
+        bool mazeFinished=false;
+        static string ActionKey(TaskInstance task)
+        {
+            var operation=DailyExecutionCatalog.Definition(task)?.Operation ??
+                DailyExecutionCatalog.Find(task)?.Key ?? task.DefinitionId;
+            // These four choices share a daily allowance and contribution
+            // balance. A donation uses a different operation and can proceed.
+            return operation is "league-health" or "league-magic" or "league-drop" or "league-attack"
+                ? "league-buff" : operation;
+        }
         void StopAtLimit()
         {
             state=state with {Reason=ExecutionCapacity.LimitReason};
@@ -465,11 +498,29 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                 if(DailyExecutionCatalog.Find(tasks[index]) is { } flow)
                 {
                     var operation=ActionKey(tasks[index]);
+                    if(operation=="maze" && mazeFinished)
+                    {
+                        UpdateTask(index,t=>t with {Status="completed",EndReason="迷宫已出奖或没有可开格，已跳过重复入口。"});
+                        state=state with {TaskIndex=index,Round=0,Stage="跳过重复迷宫入口"};Publish();continue;
+                    }
                     if(unresolved.Contains(operation))
                     {
-                        UpdateTask(index,t=>t with {Status="not-eligible",EndReason="本批同一操作先前结果未确认，已跳过，未重复提交。"});
+                        UpdateTask(index,t=>t with {Status="not-eligible",EndReason=operation=="league-buff"
+                            ? "本批联盟增益的免费次数与贡献支出尚未核实，已跳过其余联盟增益。"
+                            : "本批同一操作先前结果未确认，已跳过，未重复提交。"});
                         state=state with {TaskIndex=index,Round=0,Stage="跳过重复操作"};Publish();continue;
                     }
+                    bool Expired()
+                    {
+                        if (clock==null || VisibleRoutineCatalog.InactiveReason(tasks[index],clock()) is not { } reason)
+                            return false;
+                        incomplete=true;
+                        UpdateTask(index,t=>t with {Status=t.Attempts>0?"partial":"not-eligible",EndReason=reason});
+                        state=state with {TaskIndex=index,Round=state.Tasks[index].Attempts,Stage="日常档期变化，未提交余下步骤"};
+                        Publish();
+                        return true;
+                    }
+                    if(Expired())continue;
                     var invocation=Guid.NewGuid();
                     state=state with { TaskIndex=index,Round=0,Stage="正在读取日常条件 · "+flow.Name };Publish();
                     using(var preparationTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(120)))
@@ -480,6 +531,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                     {
                         if(StopRequested)break;
                         if(state.Attempts>=ExecutionCapacity.Limit){StopAtLimit();break;}
+                        if(Expired())break;
                         var spec=flow.Steps[step];var id=Guid.NewGuid();
                         bool reserveFee=tasks[index].Settings.AllowPointCurrency;
                         var pending=new DailyStepRecord(id,spec.Name,"pending",null,null,PointsSpent:reserveFee?null:0,PointStatus:reserveFee?"pending":"free");
@@ -491,14 +543,22 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                             UpdateTask(index,t=>t with { Attempts=t.Attempts-1,UnknownPointCharges=t.UnknownPointCharges-(reserveFee?1:0),DailySteps=t.DailySteps!.Where(r=>r.RunId!=id).ToArray() });
                             break;
                         }
-                        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(operation=="forum"?300:120));
                         var reply=await dailyBackend!.ExecuteAsync(flow,step,invocation,id,timeout.Token);
                         if(reply.RunId!=id || reply.Workflow!=flow.Key || reply.Step!=step || reply.Status is not ("confirmed" or "rejected" or "uncertain") || !DailyHistory.Valid(new(id,flow.Name,1,1,reply.Status=="confirmed"?1:0,"running",Kind:"daily",DailySteps:[new(id,spec.Name,reply.Status,reply.Code,reply.Rewards,reply.Outcome,reply.PointsSpent,reply.PointStatus,reply.UnknownRewardParts,reply.Costs,reply.Detail,reply.Gains,reply.QuestReceipt)])))throw new InvalidDataException("日常回复未能核对。");
                         UpdateTask(index,t=>t with { Confirmed=t.Confirmed+(reply.Status=="confirmed"?1:0),PointsSpent=checked(t.PointsSpent+(reply.PointsSpent??0)),UnknownPointCharges=t.UnknownPointCharges-(reserveFee?1:0)+(reply.PointStatus is "unknown" or "pending"?1:0),DailySteps=t.DailySteps!.Select(r=>r.RunId==id?r with { Status=reply.Status,Code=reply.Code,Rewards=reply.Rewards,Outcome=reply.Outcome,PointsSpent=reply.PointsSpent,PointStatus=reply.PointStatus,UnknownRewardParts=reply.UnknownRewardParts,Costs=reply.Costs,Detail=reply.Detail,Gains=reply.Gains,QuestReceipt=reply.QuestReceipt }:r).ToArray() });
                         if(reply.Status=="confirmed" || reply.Outcome=="Partial")
                         {
                             foreach(var d in reply.Rewards??[])totals[d.ItemId]=d with { Quantity=checked(d.Quantity+(totals.TryGetValue(d.ItemId,out var old)?old.Quantity:0)) };
-                            state=state with { Drops=totals.Values.ToArray(),UnknownDropRounds=state.UnknownDropRounds+(reply.Rewards is null && reply.UnknownRewardParts==0?1:0)+reply.UnknownRewardParts };
+                            state=state with { Drops=totals.Values.ToArray(),UnknownDailyParts=state.UnknownDailyParts+Math.Max(reply.Rewards is null ? 1 : 0, reply.UnknownRewardParts) };
+                        }
+                        if(operation=="secret-shop" && reply.Status=="confirmed" && reply.Rewards is not {Count:>0})
+                        {
+                            incomplete=true;
+                            unresolved.Add(operation);
+                            UpdateTask(index,t=>t with { Status="partial", EndReason="购买已受理，到账待核，已跳过本批剩余神秘商店购买。" });
+                            Publish();
+                            break;
                         }
                         if(reply.Status=="uncertain")
                         {
@@ -527,11 +587,44 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         if(reply.Status=="rejected" && reply.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts"))incomplete=true;
                         if(reply.PointStatus is "unknown" or "mismatch")
                         { UpdateTask(index,t=>t with { Status="uncertain" });state=state with { Status="uncertain",Reason="点券支出未确认，已停止后续任务。" };goto End; }
+                        if(operation=="secret-shop" && reply.Status=="rejected")
+                        {
+                            // A rejected quote never authorizes a retry. An already reached
+                            // daily target is a normal completion, not another purchase.
+                            UpdateTask(index,t=>t with { Planned=t.Attempts, EndReason=reply.Detail ??
+                                (reply.Outcome=="AlreadyCompleted" ? "今日购买任务已完成。" : "该笔未购买，停止本项。") });
+                            if(reply.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts"))
+                                unresolved.Add(operation);
+                            if(reply.Outcome is not ("InsufficientResources" or "PermissionRequired"))
+                            { Publish();break; }
+                        }
+                        if(operation=="maze")
+                        {
+                            // A known, already-open position is a local skip. A refused
+                            // attempt must not lead into a paid cooldown or an alias.
+                            if(reply.Status=="confirmed" && reply.Rewards?.Any(r=>r.ItemId==197100003)==true ||
+                               reply.Status=="rejected" && reply.Outcome=="NoAvailableAttempts")
+                            {
+                                mazeFinished=true;
+                                UpdateTask(index,t=>t with {Planned=t.Attempts,EndReason=reply.Detail??"迷宫已出奖或没有可开格。"});
+                                Publish();break;
+                            }
+                            if(reply.Status=="rejected" && !(reply.Code==0 && reply.Outcome=="AlreadyCompleted") &&
+                                reply.Outcome is not ("InsufficientResources" or "PermissionRequired"))
+                            {
+                                incomplete=true;
+                                unresolved.Add(operation);
+                                UpdateTask(index,t=>t with {Status=t.Confirmed>0?"partial":"not-eligible",
+                                    EndReason=reply.Detail??"迷宫步骤未成功，已停止本批寻宝。"});
+                                Publish();break;
+                            }
+                        }
                         // Each star has its own free attempt. Exhausting one does not exhaust the others.
-                        bool independentStars=tasks[index].DefinitionId=="RCP-001" ||
+                        bool independentTargets=DailyExecutionCatalog.IsAllGuardian(tasks[index]) ||
+                            tasks[index].DefinitionId=="RCP-001" ||
                             DailyExecutionCatalog.Definition(tasks[index])?.Operation=="three-stars";
                         if(reply.Status=="rejected" && (operation=="survival" || reply.Outcome is "PetTeamRequired" or "PetTeamInvalid" or "Partial" or "StateUnverified" or "SelectionUnavailable" or "NotOpen" ||
-                            reply.Outcome=="NoAvailableAttempts" && !independentStars))
+                            reply.Outcome=="NoAvailableAttempts" && !independentTargets))
                         { Publish();break; }
                         if(reply.Status=="rejected" && reply.Outcome is "InsufficientResources" or "PermissionRequired")
                         {
@@ -545,7 +638,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         if(wait>0 && !StopRequested && state.Attempts<ExecutionCapacity.Limit && (step+1<flow.Steps.Count || index+1<tasks.Count))
                         {try{await Wait(wait,stopWait.Token);}catch(OperationCanceledException)when(StopRequested){break;}}
                     }
-                    if(state.Tasks[index].Status=="uncertain")continue;
+                    if(state.Tasks[index].Status is "uncertain" or "partial" or "not-eligible")continue;
                     UpdateTask(index,t=>t with { Status=StopRequested?"stopped":t.DailySteps!.All(s=>s.Status=="confirmed" || s.Outcome is "AlreadyCompleted" or "NoAvailableAttempts")?"completed":t.Confirmed>0?"partial":"not-eligible" });
                     Publish();if(StopRequested)break;continue;
                 }
@@ -560,6 +653,9 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                 int remaining=ExecutionCapacity.Limit-state.Attempts;
                 int count=task.Settings.RepeatMode!="fixed" ? remaining : Math.Min(task.Settings.RepeatCount,remaining);
                 bool truncated=task.Settings.RepeatMode!="fixed" || count<task.Settings.RepeatCount;
+                long? previousProgress = null;
+                long previousSpent = 0;
+                int stagnantRounds = 0;
                 for (int round=1;round<=count;round++)
                 {
                     if (StopRequested) break;
@@ -571,6 +667,14 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                     if (StopRequested) break;
                     if (!permit.Allowed)
                     {
+                        if (map.MapId == 2173 && permit.Status == "unknown")
+                        {
+                            // This preflight sent no entry. Preserve the reason
+                            // without labelling a missing weekly ledger as a lost settlement.
+                            UpdateTask(index, t => t with { Status="rejected", EndReason=permit.Reason });
+                            state = state with { Status="rejected", Reason=permit.Reason };
+                            goto End;
+                        }
                         if (permit.Status!="insufficient")
                         { UpdateTask(index,t=>t with { Status="uncertain" });state=state with { Status="uncertain",Reason=permit.Reason };goto End; }
                         bool expected=task.Settings.RepeatMode=="available";
@@ -580,18 +684,39 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         if (task.Settings.OnInsufficient=="stop") { state=state with { Status=expected && !incomplete && index==tasks.Count-1?"completed":expected && !incomplete?"stopped":"partial" };goto End; }
                         break;
                     }
+                    if (task.Settings.RepeatMode == "available")
+                    {
+                        long spent = state.Tasks[index].PointsSpent;
+                        // Reaching the next preflight requires every phase of
+                        // the previous round to have settled successfully.
+                        if (round > 1)
+                        {
+                            bool progressed = permit.RemainingProgress < previousProgress || spent > previousSpent;
+                            stagnantRounds = progressed ? 0 : stagnantRounds + 1;
+                            if (stagnantRounds >= 2)
+                            {
+                                string reason = $"「{map.Name}」连续 2 轮结算已确认，但未核实到可用次数、体力或剩余进度减少，已停止刷取。";
+                                UpdateTask(index, t => t with { Status="stopped", EndReason=reason });
+                                state = state with { Status="stopped", Reason=reason, Round=round-1 };
+                                goto End;
+                            }
+                        }
+                        previousProgress = permit.RemainingProgress;
+                        previousSpent = spent;
+                    }
                     var roundMap=(permit.ResolvedMap??map) with { AllowPointCurrency=task.Settings.AllowPointCurrency,PointBudgetRemaining=roundSettings.PointBudget };
                     if (permit.ResolvedMap is not null && !ActivityExecutionCatalog.AcceptResolved(map,roundMap)) throw new InvalidDataException("活动场景核对失败。");
                     if(!DungeonPointCosts.ValidQuote(roundMap,roundSettings,permit.PointCharges)) throw new InvalidDataException("点券费用核对失败。");
                     UpdateTask(index,t=>t with { Attempts=t.Attempts+1,Status="running" });
                     var phases=(roundMap.PreparationMaps??[]).Concat(new[]{roundMap.MapId}).Concat(roundMap.ContinuationMaps??[]).ToArray();
                     var phaseNames=map.RouteLabel?.Split(" → ");
+                    bool missingThisRound=false;
                     for (int phase=0;phase<phases.Length;phase++)
                     {
                         var phaseMap=roundMap with { MapId=phases[phase],ExpectedPointCost=permit.PointCharges?.SingleOrDefault(c=>c.MapId==phases[phase])?.Cost??0,PointBudgetRemaining=(int)Math.Max(0,task.Settings.PointBudget-state.Tasks[index].PointsSpent),StaminaCost=phase==0?map.StaminaCost:0,ContinuationMaps=null,
                             Name=phases.Length==1?map.Name:$"{map.Name} · 阶段 {phase+1}/{phases.Length}"+(phaseNames?.Length==phases.Length?" · "+phaseNames[phase]:map.StaminaCost>0 && phases[phase]>=10000?" · BOSS 关":"") };
                         state=state with { TaskIndex=index,Round=round,Stage="正在进入 · "+map.Name };
-                        current=new(Guid.NewGuid(),DateTimeOffset.UtcNow,null,"running","entering",true,false,null,null,null,phaseMap.Name,state.BatchId,round,phaseMap.DoNotClear,task.InstanceId,2,phaseMap.ExpectedPointCost,phaseMap.ExpectedPointCost>0?null:0,phaseMap.ExpectedPointCost>0?"pending":"free");
+                        current=new(Guid.NewGuid(),DateTimeOffset.UtcNow,null,"running","entering",true,false,null,null,null,phaseMap.Name,state.BatchId,round,phaseMap.DoNotClear,task.InstanceId,2,phaseMap.ExpectedPointCost,phaseMap.ExpectedPointCost>0?null:0,phaseMap.ExpectedPointCost>0?"pending":"free",PhaseIndex:phase+1,PhaseCount:phases.Length);
                         beginSent=false;feeReserved=false;
                         storeRound(current);
                         if(phaseMap.ExpectedPointCost>0) { UpdateTask(index,t=>t with { UnknownPointCharges=t.UnknownPointCharges+1 });feeReserved=true; }
@@ -609,16 +734,21 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         {
                             var reason = entered.Error switch
                             {
+                                "ResourceUnverified" => "入场条件或剩余次数未核实，未进入副本。",
+                                "BagSpaceInsufficient" when entered.Status == "uncertain" => "前置入场已成功，后续背包空间不足，请先同步存档。",
                                 "BagSpaceInsufficient" => "背包空间不足，已停止方案。请腾出格子后再试。",
-                                "EventClosed" when phaseMap.ActivityOperation == "zhu-xie" => "魔渊诛邪挑战期已结束，仅保留游戏内领奖。",
+                                "EventClosed" when phaseMap.ActivityOperation == "zhu-xie" => "魔渊诛邪挑战已结束。回放期限和结算安排见当期活动指南。",
                                 "EventClosed" => $"「{phaseMap.Name}」不在活动开放期内，未进入副本。",
                                 "NotOpen" => "当前活动尚未开放。",
                                 "LevelNotMet" => "当前角色等级未达到关卡要求。",
                                 "PrerequisiteNotMet" => "尚未通关前置关卡。",
                                 _ => "游戏未确认进入副本，已停止方案。"
                             };
+                            if(entered.GuardianCapacity is {} capacity && entered.Error is "BagSpaceInsufficient" or "ResourceUnverified")
+                                reason=$"{phaseMap.Name} · {capacity.Describe()}"+(entered.Status=="rejected"
+                                    ? "本次未入场，请整理或刷新背包后再试。" : "请先核对本次入场和背包状态。");
                             current=current with { EndedAt=DateTimeOffset.UtcNow,Status=entered.Status=="rejected" ? "rejected":"uncertain",Stage="ended",Reason=reason };
-                            storeRound(current);UpdateTask(index,t => t with { Status=current.Status });
+                            storeRound(current);UpdateTask(index,t => t with { Status=current.Status,EndReason=reason });
                             state=state with { Status=current.Status,Reason=current.Reason };current=null;goto End;
                         }
                         state=state with { Stage=(pointIssue?"点券需核对 · 等待当前轮结算 · ":"等待结算 · ")+phaseMap.Name };Publish();
@@ -628,16 +758,27 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         if (result.RunId != current.RunId) throw new InvalidDataException("结算标识不匹配。");
                         if(result.PointsSpent!=entered.PointsSpent || result.PointStatus!=entered.PointStatus) throw new InvalidDataException("两次读取的点券扣费不同。");
                         bool confirmed=result.Status=="confirmed";
+                        var failure="副本结算未确认，已停止方案。";
+                        if(!confirmed && phaseMap.MapId is 2034 or 2054 or 2067 or 2080 or 2126)
+                        {
+                            string? snapshot=(result.GuardianCapacity??entered.GuardianCapacity)?.Describe();
+                            failure=$"{phaseMap.Name} · "+(result.Error=="BagSpaceInsufficient" ?
+                                "游戏提示背包空间不足，结算未确认。" : "结算未确认，无法确定是否因背包空间不足。")+
+                                snapshot+"请核对背包和本门剩余次数，勿重复提交。";
+                        }
                         current=current with { EndedAt=DateTimeOffset.UtcNow,Stage="ended",Status=confirmed?"completed":"uncertain",Confirmed=confirmed,
-                            Reason=confirmed?null:"副本结算未确认，已停止方案。",RewardRows=result.RewardRows,Drops=confirmed?result.Drops:null,
+                            Reason=confirmed?null:failure,RewardRows=result.RewardRows,Drops=confirmed?result.Drops:null,
                             PartialDropDetails=confirmed && result.PartialDropDetails };
                         storeRound(current);
                         if (!confirmed)
-                        { UpdateTask(index,t => t with { Status="uncertain" });state=state with { Status="uncertain",Reason=current.Reason };current=null;goto End; }
+                        { UpdateTask(index,t => t with { Status="uncertain",EndReason=current.Reason });state=state with { Status="uncertain",Reason=current.Reason };current=null;goto End; }
                         foreach (var drop in current.Drops ?? [])
                             totals[drop.ItemId]=drop with { Quantity=checked(drop.Quantity+(totals.TryGetValue(drop.ItemId,out var old)?old.Quantity:0)) };
                         bool unreadDrops=current.Drops is null || current.PartialDropDetails;
-                        state=state with { Drops=totals.Values.ToArray(),UnknownDropRounds=state.UnknownDropRounds+(unreadDrops?1:0),Stage="结算已确认 · "+map.Name };
+                        state=state with { Drops=totals.Values.ToArray(),
+                            UnknownDropRounds=state.UnknownDropRounds+(unreadDrops && !missingThisRound ? 1 : 0),
+                            UnknownDropPhases=state.UnknownDropPhases+(unreadDrops ? 1 : 0),Stage="结算已确认 · "+map.Name };
+                        missingThisRound |= unreadDrops;
                         if (phase==phases.Length-1) UpdateTask(index,t => t with { Confirmed=t.Confirmed+1,Status=round==count && !truncated?"completed":"running" });
                         if(pointIssue)
                         {
@@ -663,6 +804,25 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                 state=state with {Reason="部分任务回执未确认，已跳过对应余下步骤，请勿直接重跑整套方案。"};
             if (StopRequested && state.Reason!=ExecutionCapacity.LimitReason)
                 state=state with {Reason="已按请求停止，未继续后续操作。"};
+        }
+        catch (SessionHistoryFullException ex)
+        {
+            // Only the explicit pre-submission refusal can release a pending reservation.
+            if (current is { EndedAt:null })
+            {
+                current=current with { EndedAt=DateTimeOffset.UtcNow, Status="rejected", Stage="ended",
+                    Reason=ex.Message, PointStatus="free", PointsSpent=0 };
+                storeRound(current);
+            }
+            UpdateTask(state.TaskIndex,t =>
+            {
+                var pending=t.DailySteps?.LastOrDefault() is { Status:"pending" } step ? step : null;
+                return t with { Status="stopped", EndReason=ex.Message,
+                    Attempts=t.Attempts-(pending==null ? 0 : 1),
+                    DailySteps=pending==null ? t.DailySteps : t.DailySteps!.SkipLast(1).ToArray(),
+                    UnknownPointCharges=t.UnknownPointCharges-(feeReserved || pending?.PointStatus=="pending" ? 1 : 0) };
+            });
+            state=state with { Status="stopped", Reason=ex.Message };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or JsonException or OperationCanceledException or TimeoutException or GameAccountSessionExpiredException)
         {

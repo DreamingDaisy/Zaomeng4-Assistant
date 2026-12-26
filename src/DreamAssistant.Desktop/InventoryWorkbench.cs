@@ -10,7 +10,17 @@ namespace DreamAssistant.Desktop;
 
 public partial class MainWindow
 {
-    private GameInventoryReadback? inventoryReadback;
+    private GameInventoryReadback? inventoryReadback
+    {
+        get;
+        set
+        {
+            field = value;
+            if (value is not { DisposalBlocked:true }) return;
+            foreach (var baseline in captureBaselines.Values)
+                baseline.ObserveProtection(value);
+        }
+    }
     private GameResourceContext? inventoryContext;
     private GameResourceContext? inventoryPageContext;
     private Button? inventoryRefreshButton;
@@ -23,7 +33,7 @@ public partial class MainWindow
     private string inventoryCategory = "全部类型";
     private bool CanReadInventory => !accountUiClosed && !readingResources && !materialTrialActive
         && !AccountState.Busy && AccountState.ResourceContext is not null;
-    private bool CanActInventory => !readOnlyUseBuild && CanReadInventory && !inventoryRefreshNeeded && !materialTrialNeedsReconnect
+    private bool CanActInventory => !readOnlyUseBuild && CanReadInventory && !inventoryRefreshNeeded && !RecoveryBlockingActions
         && inventoryReadback is not null && inventoryContext == AccountState.ResourceContext;
     private bool IsInventoryReadbackPage => page == "inventory" ||
         page == "companions" && companionGroup is ("宠物背包" or "坐骑背包");
@@ -58,10 +68,10 @@ public partial class MainWindow
         inventoryError = null;
         inventoryMessage = null;
         readingResources = true;
-        RefreshMaterialIndicators();
-        if (IsInventoryReadbackPage) RenderPage();
         try
         {
+            RefreshMaterialIndicators();
+            if (IsInventoryReadbackPage) RenderPage();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var result = await accountAdapter.ReadInventoryAsync(account, context.Save, timeout.Token);
             if (accountUiClosed || AccountState.ResourceContext != context) return;
@@ -96,11 +106,12 @@ public partial class MainWindow
     private async Task SellSelectedAsync(GameInventoryBag bag, GameInventoryItem[] items)
     {
         if (!CanActInventory || items.Length == 0 || AccountState.Account is not { } account ||
-            AccountState.ResourceContext is not { } context || CurrentInventoryView is not { SaleProtected: false } snapshot ||
+            AccountState.ResourceContext is not { } context || CurrentInventoryView is not { DisposalBlocked: false } snapshot ||
             !ReferenceEquals(snapshot.Equipment, bag) || items.Any(i => i.InstanceToken == null ||
             i.ActionKey == null || i.Locked != false || i.Quantity != 1 || !bag.Rows.Any(r => ReferenceEquals(r, i))) ||
             items.Select(i => i.InstanceToken).Distinct().Count() != items.Length) return;
         var dialog = new AppDialog(this, $"出售 {items.Length} 件装备");
+        dialog.Body.Children.Add(AppDialog.Label(SaveCaption(context.Save.SaveId)));
         dialog.Body.Children.Add(Text(items.Length==1 ? "仅出售以下一件装备，无法撤销。请核对背包序号和属性。" :
             "包含筛选后隐藏的勾选项。出售后无法撤销，请逐件核对。", 13, true));
         var review = Scroll(Text(string.Join("\n", items.Select(i =>
@@ -126,7 +137,7 @@ public partial class MainWindow
                 if (stopBatch || accountUiClosed || AccountState.ResourceContext != context) break;
                 var matches = inventoryReadback?.Equipment?.Rows.Where(r => r.InstanceToken == item.InstanceToken).ToArray();
                 if (matches is not [{ ActionKey: { } key, Locked: false, Quantity: 1 }] ||
-                    matches[0].ItemId != item.ItemId || inventoryReadback?.SaleProtected != false ||
+                    matches[0].ItemId != item.ItemId || inventoryReadback?.DisposalBlocked != false ||
                     inventoryReadback.Save != context.Save)
                 { reason = "装备状态已变更，停止出售"; break; }
                 batchProgress = $"已售 {done}/{items.Length} · 正在核对 {item.Name}";
@@ -138,7 +149,7 @@ public partial class MainWindow
                 if (result.Status != "completed" || result.Inventory?.Equipment == null ||
                     result.Inventory.Save != context.Save || result.Inventory.Equipment.Rows.Any(r => r.InstanceToken == item.InstanceToken))
                 {
-                    reason = result.Status switch { "rejected" => "游戏拒绝出售", "stale" => "装备状态已变更",
+                    reason = result.Status switch { "rejected" => "游戏拒绝出售", "stale" => result.Inventory?.SaleHint ?? "装备状态已变更",
                         _ => "当前件结果未确认，请刷新背包" };
                     inventoryRefreshNeeded = true;
                     break;
@@ -188,6 +199,8 @@ public partial class MainWindow
     private AppDialog UseItemsDialog(GameInventoryItem item,long stock,int? preferredRole,Action<int,int> update)
     {
         var dialog=new AppDialog(this,"使用道具");
+        if (AccountState.ResourceContext is { } context)
+            dialog.Body.Children.Add(AppDialog.Label(SaveCaption(context.Save.SaveId)));
         dialog.Body.Children.Add(AppDialog.Label($"{item.Name} · #{item.ItemId} · 持有 {stock:N0} 个",15));
         var players=UsePlayerSelector(item,preferredRole);
         dialog.Body.Children.Add(Field("道具使用人物",players));
@@ -261,70 +274,52 @@ public partial class MainWindow
         }
     }
 
-    private async Task ApplyInventoryActionAsync(GameInventoryItem item, bool equipment, GameInventoryItem[]? feathers = null,int? preferredRole=null)
+    private async Task ApplyFeatherDisassemblyAsync(FeatherDisassembly disassembly, GameInventoryReadback preview, bool skipConfirm = false)
     {
-        if (!CanActInventory || item.ActionKey is not { } key || AccountState.Account is not { } account ||
-            AccountState.ResourceContext is not { } context || inventoryReadback is not { } preview) return;
-        if(!equipment && feathers==null && (!CurrentBagItem(item) ||
-            preferredRole==2 && item.SecondActionKey==null))return;
-        if(!equipment && feathers==null)
+        if (!CanActInventory || AccountState.Account is not { } account ||
+            AccountState.ResourceContext is not { } context || !ReferenceEquals(inventoryReadback, preview)) return;
+        if (preview.Save!=context.Save || !disassembly.Matches(preview) || captureDirectory!=null) return;
+        string qualityNames = string.Join("、", disassembly.Qualities.Select(q => EquipmentOrganization.FeatherQualityName(q)));
+        bool hasGold = disassembly.Rows.Any(r=>r.QualityCode==4);
+        if (!skipConfirm || hasGold)
         {
-            await UseItemsAsync(item,preview,account,context,preferredRole);
-            return;
-        }
-        var dialog = new AppDialog(this, feathers != null ? "分解全部白、蓝、紫羽毛" : "出售单件装备");
-        if (feathers != null)
-        {
-            if (preview.Feathers == null || !preview.Feathers.Rows.Where(i => i.QualityCode is 1 or 2 or 3)
-                .SequenceEqual(feathers) || feathers.Any(i => i.Locked != false || i.ActionKey != key)) return;
-            dialog.Body.Children.Add(Text($"全部 {feathers.Length} 格，共 {feathers.Sum(i => (long)i.Quantity)} 件。分解后无法撤销。", 13, true));
-            var list = Scroll(Text(string.Join("\n", feathers.Select(i => $"{FeatherQualityName(i.QualityCode)} · {i.Name} × {i.Quantity}")), 12));
+            var dialog = new AppDialog(this, "一键分解羽毛", 560);
+            dialog.Body.Children.Add(AppDialog.Label($"{SaveCaption(context.Save.SaveId)} · 按所选品质整组处理，包含筛选隐藏的同品质羽毛。"));
+            dialog.Body.Children.Add(Text($"将分解 {qualityNames}，共 {disassembly.Rows.Count} 格 / {disassembly.Rows.Sum(i => (long)i.Quantity):N0} 件。分解后无法撤销" +
+                (hasGold ? "，包含传说品质「金鹏之羽」，请核对属性！" : "。"), 13, true));
+            var list = Scroll(Text(FormatFeatherDisassemblyLines(disassembly.Rows), 12));
             list.MaxHeight = 240;
             dialog.Body.Children.Add(list);
+            dialog.AddAction("取消", DialogChoice.Cancel, isDefault: true);
+            dialog.AddAction(hasGold ? "确认含金鹏的整组分解" : "确认分解", DialogChoice.Primary, primary: true);
+            dialog.ShowDialog();
+            if (dialog.Choice != DialogChoice.Primary || !CanActInventory ||
+                AccountState.ResourceContext != context || !ReferenceEquals(inventoryReadback, preview)) return;
         }
-        else
-        {
-        dialog.Body.Children.Add(Text(item.Name, 16, true));
-        var details = Text($"#{item.ItemId} · {item.Category} · 数量 1" +
-            (equipment ? "\n出售后无法撤销，所得灵魂以游戏结算为准。" : ""), 13);
-        details.Margin = new Thickness(0, 10, 0, 0);
-        dialog.Body.Children.Add(details);
-        if (equipment && item.Attributes.Count > 0)
-        {
-            var attrs = GameInventoryItem.AttributeNames.Where(pair => item.Attributes.ContainsKey(pair.Key))
-                .Select(pair => $"{pair.Value} {item.Attributes[pair.Key]:G}");
-            dialog.Body.Children.Add(Text(string.Join(" · ", attrs), 12, false, "MutedBrush"));
-        }
-        }
-        dialog.AddAction("取消", DialogChoice.Cancel, isDefault: true);
-        dialog.AddAction(feathers != null ? "确认分解" : "确认出售", DialogChoice.Primary, primary: true);
-        dialog.ShowDialog();
-        if (dialog.Choice != DialogChoice.Primary || !CanActInventory ||
-            AccountState.ResourceContext != context || !ReferenceEquals(inventoryReadback, preview)) return;
         readingResources = true;
         inventoryOperationPending = true;
-        inventoryError = null;
-        inventoryMessage = null;
-        RefreshMaterialIndicators();
-        if (IsInventoryReadbackPage) RenderPage();
         try
         {
+            inventoryError = null;
+            inventoryMessage = null;
+            RefreshMaterialIndicators();
+            if (IsInventoryReadbackPage) RenderPage();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-            var result = await accountAdapter.ApplyInventoryActionAsync(account, context.Save, key, timeout.Token);
+            var result = await accountAdapter.ApplyInventoryActionAsync(account, context.Save, disassembly.ActionKey, timeout.Token);
             if (accountUiClosed || AccountState.ResourceContext != context) return;
             inventoryReadback = result.Inventory;
-            inventoryRefreshNeeded = result.Status != "completed" && result.Status != "stale";
-            if (result.Status == "completed")
-                inventoryMessage = feathers != null ? $"已分解 {feathers.Length} 格羽毛，背包已更新。" :
-                    "已出售 1 件装备，背包已更新。";
+            bool confirmed=disassembly.Confirmed(preview,result);
+            inventoryRefreshNeeded = !confirmed && result.Status != "stale";
+            if (confirmed)
+                inventoryMessage = $"已分解 {disassembly.Rows.Count} 格羽毛（{qualityNames}），背包已更新。";
             else
                 inventoryError = result.Status switch
                 {
-                    "stale" => "物品或存档已变更，请核对背包后重新选择。",
+                    "stale" => result.Inventory?.FeatherProtectionHint ?? "羽毛背包或存档已变更，请核对背包后重新选择。",
                     "not-sent" => "请重新进入存档后再试。",
-                    "rejected" => "游戏拒绝了这次操作，请刷新背包或在游戏内查看使用条件。",
-                    "accepted" => "游戏已接受操作，请刷新背包核对结果。",
-                    _ => "结果未确认。请先刷新背包查看变化。"
+                    "rejected" => "游戏拒绝了这次分解操作，请刷新背包或在游戏内查看。",
+                    "accepted" => "游戏已接受分解操作，请刷新背包核对结果。",
+                    _ => "分解结果未确认。请先刷新背包查看变化。"
                 };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
@@ -334,7 +329,7 @@ public partial class MainWindow
             {
                 inventoryReadback = null;
                 inventoryRefreshNeeded = true;
-                inventoryError = "结果未确认。请先刷新背包查看变化。";
+                inventoryError = "分解结果未确认。请先刷新背包查看变化。";
             }
         }
         finally
@@ -348,6 +343,20 @@ public partial class MainWindow
                 if (IsInventoryReadbackPage) RenderPage();
             }
         }
+    }
+
+    private async Task ApplyInventoryActionAsync(GameInventoryItem item, bool equipment, int? preferredRole=null)
+    {
+        if (captureDirectory!=null || !CanActInventory || item.ActionKey==null || item.Locked==true ||
+            AccountState.Account is not { } account || AccountState.ResourceContext is not { } context ||
+            CurrentInventoryView is not { } preview || preview.Save!=context.Save) return;
+        if(equipment)
+        {
+            if (preview.Equipment is { } bag) await SellSelectedAsync(bag,[item]);
+            return;
+        }
+        if(!CurrentBagItem(item) || preferredRole==2 && item.SecondActionKey==null)return;
+        await UseItemsAsync(item,preview,account,context,preferredRole);
     }
 
     private UIElement BuildInventoryPane(bool equipment, bool feathers = false)
@@ -367,8 +376,8 @@ public partial class MainWindow
         var statusLine = MonoText(status, brush: inventoryError is null ? "MutedBrush" : "ErrorBrush");
         if (bag is null) return EmptyBag(statusLine);
         var header = BagHeader(bag.Used, bag.Capacity, statusLine, out var updateFreed);
-        if (equipment && snapshot?.SaleProtected == true)
-            header.Children.Add(Text("该存档的装备出售请在官方客户端验证二级密码后处理。", 12, false, "MutedBrush"));
+        if ((feathers ? snapshot?.FeatherProtectionHint : snapshot?.SaleHint) is { } protectionHint)
+            header.Children.Add(Text(protectionHint, 12, false, "WarningBrush"));
         var currentBag = feathers ? CurrentInventoryView?.Feathers : CurrentInventoryView?.Equipment;
         return InventorySurface(header, equipment || feathers
             ? BuildEquipmentOrganizer(bag, ReferenceEquals(currentBag, bag), feathers, updateFreed)
@@ -528,7 +537,7 @@ public partial class MainWindow
         dialog.Body.Children.Add(AppDialog.Label($"{SaveCaption(sale.Before.Save.SaveId)} · {item.Name} · #{item.ItemId}",15));
         dialog.Body.Children.Add(AppDialog.Label($"将出售本组全部 {item.Quantity:N0} 个，无法撤销。每个配置售价 {item.SalePrice:N0} 灵魂，预计合计 {sale.Expected:N0} 灵魂。"));
         string phrase="出售"+item.Quantity.ToString(System.Globalization.CultureInfo.InvariantCulture)+"个";
-        dialog.Body.Children.Add(AppDialog.Label($"请核对整组数量，输入「{phrase}」确认。"));
+        dialog.Body.Children.Add(AppDialog.Label($"此操作只支持整组出售，不能指定数量。请核对库存后输入「{phrase}」确认。"));
         var input=new TextBox {MaxLength=phrase.Length};
         dialog.Body.Children.Add(input);
         dialog.AddAction("取消",DialogChoice.Cancel,isDefault:true);
@@ -549,11 +558,11 @@ public partial class MainWindow
         if(dialog.Choice!=DialogChoice.Primary || !CurrentBagItem(item) || !ReferenceEquals(CurrentInventoryView,snapshot) ||
             AccountState.ResourceContext!=context || !sale.Available)return;
         readingResources=inventoryOperationPending=true;
-        inventoryError=inventoryMessage=null;
-        RefreshMaterialIndicators();
-        if(IsInventoryReadbackPage)RenderPage();
         try
         {
+            inventoryError=inventoryMessage=null;
+            RefreshMaterialIndicators();
+            if(IsInventoryReadbackPage)RenderPage();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var reply=await accountAdapter.ApplyInventoryActionAsync(account,context.Save,item.SaleKey!,timeout.Token);
             if(accountUiClosed || AccountState.ResourceContext!=context)return;
@@ -562,7 +571,7 @@ public partial class MainWindow
             if(!inventoryRefreshNeeded)
                 inventoryMessage=$"已核对出售 {item.Name} × {item.Quantity:N0}，灵魂增加 {sale.Expected:N0}。";
             else inventoryError=reply.Status switch {
-                "stale" or "not-sent"=>"库存、余额或存档已变化，未提交，请刷新背包。",
+                "stale" or "not-sent"=>reply.Inventory?.SaleHint ?? "库存、余额或存档已变化，未提交，请刷新背包。",
                 "rejected"=>"出售被拒绝，请刷新背包。",
                 _=>"出售数量或灵魂到账未确认，请刷新核对，勿重复提交。"};
         }
@@ -654,10 +663,14 @@ public partial class MainWindow
         details.Children.Add(info);
         if (!string.IsNullOrWhiteSpace(item.Description))
             details.Children.Add(Text(item.Description, 12));
+        if (!equipment && !feathers && item.SaleKey!=null && item.ValidPropSale("items"))
+            details.Children.Add(Text($"右键可出售本组全部 {item.Quantity:N0} 个，不支持部分出售。",12,false,"MutedBrush"));
         if (item.ActionKey is not null && !feathers)
         {
             var action = Button(equipment ? "出售这件装备…" : "使用…", () => { });
-            action.IsEnabled = CanActInventory;
+            action.IsEnabled = CanActInventory && (!equipment ||
+                CurrentInventoryView is {DisposalBlocked:false} current && item.Locked==false &&
+                item.InstanceToken!=null && item.Quantity==1 && current.Equipment?.Rows.Any(r=>ReferenceEquals(r,item))==true);
             action.Margin = new Thickness(0, 10, 0, 0);
             action.HorizontalAlignment = HorizontalAlignment.Left;
             action.Click += async (_, _) => await ApplyInventoryActionAsync(item, equipment);

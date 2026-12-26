@@ -10,6 +10,7 @@ import random
 import time
 import json
 from pathlib import Path
+import west_reward
 from collections import Counter
 from point_costs import price_for,observe_charge
 from datetime import datetime
@@ -17,6 +18,7 @@ from activity_calendar import CHINA, activity_dungeon_blocked, challenge_blocked
 from eligibility import check_map_eligibility, check_projected_map
 from resource_projection import JILE_LIMIT, wire_uint
 from reward_decoding import ITEM_NAMES, decode_rewards
+from inventory_projection import CATALOG, bag_rows, uint
 
 CREATE = 'scene.copyHandler.createSinglePlayerCopy'
 SETTLE = 'scene.copyHandler.syncDropInfoNew'
@@ -58,6 +60,45 @@ def is_bag_space_rejection(reply):
     # The legacy linked-copy wrapper displays the server's error on code 500.
     # Recognize the observed reason without returning arbitrary server text.
     return isinstance(reply,dict) and reply.get('code')==500 and reply.get('error')=='背包空间不足'
+
+# V59.6 Sweep.featherCount is a conservative reserve, not an assertion about
+# ordinary drops. The two Prop materials stack. West's DungeonTreasure 2127
+# instead checks three free item slots in ZhuwuView before entering 2126.
+_GUARDIAN_RESERVES = {2034:(11, ()), 2054:(10, (105000008,)),
+                      2067:(5, (105000008, 105300013)), 2126:(0, ())}
+
+def _guardian_slots(bag, fallback=None):
+    capacity = fallback
+    if isinstance(bag, dict):
+        capacity = bag.get('itemCount', bag.get('bagNum', fallback))
+        rows = bag.get('items', [] if 'itemCount' in bag else None)
+    else:
+        rows = bag
+    capacity = wire_uint(capacity, 2048)
+    if capacity is None or not isinstance(rows, (list, dict)) or len(rows) > capacity:
+        return None, ()
+    if isinstance(rows, dict):
+        rows = rows.values()
+    if not all(isinstance(row, dict) for row in rows):
+        return None, ()
+    return capacity - len(rows), rows
+
+def _guardian_capacity(mid, record):
+    record = record if isinstance(record, dict) else {}
+    feather_required, materials = _GUARDIAN_RESERVES[mid]
+    feather_free, _ = _guardian_slots(record.get('featherBag'))
+    item_free, rows = _guardian_slots(record.get('itemsBag', record.get('itemBag')), record.get('bagNum'))
+    existing = {wire_uint(row.get('id')) for row in rows if wire_uint(row.get('count'))}
+    item_required = 3 if mid == 2126 else sum(item not in existing for item in materials)
+    return dict(featherRequired=feather_required, featherFree=feather_free,
+                itemRequired=item_required, itemFree=item_free)
+
+def _guardian_bag_rejection(reply):
+    # A bare 500 does not identify a full bag.
+    return (isinstance(reply, dict) and reply.get('code') == 500 and
+            any(reply.get(key) in ('背包空间不足','羽毛背包空间不足','道具背包空间不足','物品背包空间不足',
+                                   '背包已满','羽毛背包已满','道具背包已满','物品背包已满')
+                for key in ('error','message','msg')))
 
 def legacy_uint(value):
     """The EXE's JSON accessors accept numeric text as well as JSON numbers.
@@ -190,7 +231,53 @@ def picked_materials(reply, payload):
                 for item,quantity in totals.items()]
     except (ValueError,KeyError,TypeError):return None
 
-def settled_materials(reply, pending, picked_ids):
+FEATHER_IDS = frozenset(map(int, CATALOG["featherDetails"]))
+
+
+def feather_totals(record):
+    """Read one unit per feather slot, only from a complete, coherent bag."""
+    bag = record.get("featherBag") if isinstance(record, dict) else None
+    rows = bag_rows(bag)
+    if rows is None or (size := uint(bag.get("itemCount"), 2048)) is None or size < len(rows):
+        return None
+    return feather_details(rows)[0]
+
+
+def feather_details(rows):
+    """Return a quality multiset and whether the list was merely incomplete.
+
+    Some scenes supply itemId, others use id. A conflicting identity, duplicated
+    entity or impossible unit count must never be reconciled from lengths alone.
+    """
+    if not isinstance(rows,list) or len(rows)>10000:
+        return None, False
+    totals, entities = Counter(), set()
+    opaque = False
+    for row in rows:
+        if not isinstance(row,dict) or uint(row.get("count",1)) != 1:
+            return None, False
+        ids = {uint(row.get(k)) for k in ("itemId","id")} & FEATHER_IDS
+        if len(ids)>1:
+            return None, False
+        if "entityId" in row:
+            try:
+                entity = scalar(row["entityId"])
+            except (TypeError,ValueError):
+                return None, False
+            if entity in entities:
+                return None, False
+            entities.add(entity)
+        if ids:
+            totals[ids.pop()] += 1
+        elif "itemId" in row or "id" in row:
+            return None, False
+        else:
+            opaque = True
+    # A mix of known and unidentified rows may conceal an actual conflict.
+    return (None, not totals) if opaque else (totals, False)
+
+
+def settled_materials(reply, pending, picked_ids, *, issues=None):
     """Original 0x438e0e/0x438ed1/0x438fe4 reads add.newEquips.
 
     Equipment rows carry a unique entityId and a configuration id. Count
@@ -219,7 +306,7 @@ def settled_materials(reply, pending, picked_ids):
         if pending is None or len(totals)>128 or sum(totals.values())>10000:return None, True
     except (ValueError,KeyError,TypeError):return None, True
 
-    unread = any(add.get(key) for key in ('newItems','items','newSouls','newFeatherInfo','newPetCrystal'))
+    unread = any(add.get(key) for key in ('newItems','items','newSouls','newPetCrystal'))
     # A replacement stack for an assigned item supplies no additional quantity.
     # Changes for other items show that the verified list may be incomplete.
     stacks = add.get('newItem')
@@ -227,6 +314,20 @@ def settled_materials(reply, pending, picked_ids):
         try:
             unread = unread or not isinstance(stacks, list) or any(legacy_uint(row['id']) not in totals for row in stacks)
         except (ValueError, KeyError, TypeError):
+            unread = True
+    if issues is None:
+        issues = set()
+    if unread:
+        issues.add('other')
+    feathers = add.get('newFeatherInfo')
+    expected = Counter({k:v for k,v in totals.items() if k in FEATHER_IDS})
+    if feathers is not None and (expected or feathers != []):
+        # Sync returns individual feather records for the very same assigned
+        # picks. Reconcile by item and units without adding them a second time.
+        observed, opaque = feather_details(feathers)
+        if not expected or observed != expected:
+            can_read_back = opaque and len(feathers)==sum(expected.values()) and bool(expected)
+            issues.add('feather-readback' if can_read_back else 'feather-mismatch')
             unread = True
     if unread and not totals:
         return None, True
@@ -245,18 +346,45 @@ def training_materials(base, reply):
     return decode_rewards(reply, base=base)[0]
 
 
+from collections import OrderedDict
+from daily_tasks import SessionHistoryFull, MAX_IDENTITIES
+
+MAX_COMPLETED = 10000
+
+
 class MaterialTrial:
     def __init__(self,trace=lambda *_args,**_kwargs:None,rules=None):
         self.rules = MAP_RULES if rules is None else rules
         self.trace=trace
         self.run_id=None;self.status=None;self.payload=None;self.error=None;self.reward_rows=None
         self.pending_drops=None;self.drops=None;self.unread_drops=False
-        self.map_id=60;self.completed={};self.entrance_id=None
+        self.drop_issues=set()
+        self.map_id=60;self.completed=OrderedDict();self.expired=set();self.entrance_id=None
         self.resolved_activity=None;self.allow_activity_items=False;self.zhu_xie_current=None
         self.points_spent=0;self.point_status='free'
+        self.guardian_capacity=None
     def public(self):
-        return {'runId':self.run_id,'status':self.status,'error':self.error,'rewardRows':self.reward_rows,'drops':self.drops,'mapId':self.map_id,'pointsSpent':self.points_spent,'pointStatus':self.point_status,
+        result={'runId':self.run_id,'status':self.status,'error':self.error,'rewardRows':self.reward_rows,'drops':self.drops,'mapId':self.map_id,'pointsSpent':self.points_spent,'pointStatus':self.point_status,
                 'partialDropDetails':self.status=='confirmed' and bool(self.drops) and self.unread_drops}
+        if self.guardian_capacity is not None:
+            result['guardianCapacity']=dict(self.guardian_capacity)
+        return result
+    def remember(self, ident, result):
+        if ident not in self.completed and len(self.completed) >= MAX_COMPLETED:
+            oldest, _ = self.completed.popitem(last=False)
+            self.expired.add(oldest)
+        self.completed[ident] = result
+
+    def recovered(self):
+        # Keep original outcomes immutable across a readback. A refresh proves
+        # scene availability, never the success of a lost settlement.
+        fresh = MaterialTrial(self.trace, self.rules)
+        fresh.completed = self.completed
+        fresh.expired = self.expired
+        if self.run_id:
+            fresh.remember(self.run_id, self.public())
+        return fresh
+
     def resolve_activity(self,request,send):
         if set(request)-{'command','id','entranceId','variant'} or request.get('entranceId')!=371149055 or request.get('variant') not in ('normal','nightmare'):
             raise ValueError('activity selection')
@@ -273,7 +401,7 @@ class MaterialTrial:
         mid=pair[0 if request['variant']=='normal' else 1]
         self.resolved_activity=mid
         return mid
-    def begin(self,request,send,resources=None,notice_send=None,*,record=None,activity_windows=None,login_clock=None):
+    def begin(self,request,send,resources=None,notice_send=None,*,record=None,strict=False,activity_windows=None,login_clock=None):
         run_id=request.get('runId')
         if not isinstance(run_id,str) or str(uuid.UUID(run_id))!=run_id:raise ValueError('run identity')
         if set(request)-{'command','id','runId','mapId','doNotClear','allowPointCurrency','reserveStamina','entranceId','allowActivityItems','pointBudget','expectedPointCost'} or type(request.get('mapId')) is not int or request['mapId'] not in self.rules or type(request.get('doNotClear')) is not bool or type(request.get('allowPointCurrency')) is not bool:
@@ -293,14 +421,16 @@ class MaterialTrial:
         elif self.rules[request['mapId']].get('requiresSpecialEntrance'):
             raise ValueError('special entrance required')
         if run_id in self.completed:return dict(self.completed[run_id])
+        if run_id in self.expired:raise ValueError('trial receipt expired, replay blocked')
         if self.run_id:
             if self.run_id==run_id:return self.public()
-            # A refused entry can be started again with a new run ID after
-            # the player frees space. The old ID still returns its rejection.
-            bag_refused=self.status=='rejected' and self.error=='BagSpaceInsufficient'
-            if (self.status!='confirmed' and not bag_refused) or len(self.completed)>=10000:
-                raise ValueError('round not confirmed or run bound reached')
-            self.completed[self.run_id]=self.public()
+            # Only side-effect-free exits set rejected. A failed second entry
+            # after pre-entry always stays uncertain, including bag failures.
+            if self.status not in ('confirmed', 'rejected'):
+                raise ValueError('round not confirmed')
+            self.remember(self.run_id, self.public())
+        if len(self.expired)+len(self.completed)>=MAX_IDENTITIES:
+            raise SessionHistoryFull('trial session capacity')
         if entrance:
             phase=entrance['phases'].index(request['mapId'])
             if phase>0 and not entrance.get('alternatives') and (self.map_id!=entrance['phases'][phase-1] or self.entrance_id!=entrance_id or self.status!='confirmed' or self.do_not_clear!=request['doNotClear']):
@@ -323,7 +453,10 @@ class MaterialTrial:
                 raise ValueError('continuation without confirmed previous phase')
         self.entrance_id=entrance_id
         self.map_id=request['mapId'];self.do_not_clear=request['doNotClear'];self.pending_drops=None;self.drops=None;self.reward_rows=None;self.payload=None
+        # The linked 2080 boss shares 2067's reservation and pre-entry snapshot.
+        if self.map_id!=2080:self.guardian_capacity=None
         self.unread_drops=False
+        self.drop_issues.clear()
         self.run_id=run_id;self.status='uncertain';self.error='EntryUnconfirmed'
         self.points_spent=0;self.point_status='free'
         self.allow_activity_items=basket
@@ -357,10 +490,15 @@ class MaterialTrial:
             # Control 372070188 uses a synthetic map 0. All eight challenge
             # floors have the same level gate, distinct from Dungeon.xml id 0.
             entry_id = 300101 if rule.get('workflow') == 'zhu-xie' else self.map_id
+            if (entry_id == 2126 and record is not None and not request.get('allowPointCurrency')
+                    and west_reward.free_reward_exhausted(record)):
+                self.status = 'rejected'
+                self.error = 'QuotaExhausted'
+                return self.public()
             for mid in (entry_id, rule.get('preEntryId')):
                 if mid is None:
                     continue
-                ok, error, _ = (check_map_eligibility(record, mid) if record is not None
+                ok, error, _ = (check_map_eligibility(record, mid, strict=strict) if record is not None
                                 else check_projected_map(resources or {}, mid))
                 if not ok:
                     self.status = 'rejected'
@@ -368,7 +506,7 @@ class MaterialTrial:
                     return self.public()
             point_cost=0
             cost=rule.get('staminaCost',0)
-            if self.map_id==2173 or cost>0 or rule.get('quotaLimit',0)>0 or rule.get('workflow')=='zhu-xie':
+            if self.map_id==2173 or (strict and self.map_id==2126) or cost>0 or rule.get('quotaLimit',0)>0 or rule.get('workflow')=='zhu-xie':
                 observed=resources.get('observedAt') if isinstance(resources,dict) else None
                 if type(observed) is not int or not 0<=int(time.time()*1000)-observed<=120000:
                     self.status='rejected';self.error='ResourceUnverified';return self.public()
@@ -435,6 +573,16 @@ class MaterialTrial:
                     self.status='rejected';self.error='PointBudgetExceeded';return self.public()
                 if balance<point_cost:
                     self.status='rejected';self.error='InsufficientPoints';return self.public()
+            if self.map_id in _GUARDIAN_RESERVES and (record is not None or strict):
+                capacity = self.guardian_capacity = _guardian_capacity(self.map_id, record)
+                required = [(capacity[key+'Required'], capacity[key+'Free']) for key in ('feather','item')
+                            if capacity[key+'Required']]
+                if any(free is not None and free < need for need, free in required):
+                    self.status='rejected';self.error='BagSpaceInsufficient';return self.public()
+                # Live requests always use strict mode. Quota-only offline
+                # fixtures do not supply a record or one of the two bags.
+                if strict and any(free is None for _, free in required):
+                    self.status='rejected';self.error='ResourceUnverified';return self.public()
             pre_entered=False
             if rule.get('preEntryId'):
                 prepared=send(CREATE,{'mid':rule['preEntryId'],'costGem':0})
@@ -456,7 +604,8 @@ class MaterialTrial:
             if isinstance(response,dict) and type(response.get('code')) is int and response['code']!=200:
                 self.status='uncertain' if pre_entered else 'rejected'
                 self.error='EntryUnconfirmed' if pre_entered else 'EntryRejected'
-                if is_bag_space_rejection(response):self.error='BagSpaceInsufficient'
+                if is_bag_space_rejection(response) or (self.guardian_capacity is not None and _guardian_bag_rejection(response)):
+                    self.error='BagSpaceInsufficient'
                 return self.public()
             drops=response.get('drops') if isinstance(response,dict) else None
             rows=drops.get('newDrops') if isinstance(drops,dict) else None
@@ -495,10 +644,12 @@ class MaterialTrial:
         return self.public()
     def add_grant(self, reply):
         self.drops, partial = decode_rewards(reply, base=self.drops)
+        if partial:self.drop_issues.add('other')
         self.unread_drops |= partial
 
     def settle(self,run_id,send):
         if run_id in self.completed:return dict(self.completed[run_id])
+        if run_id in self.expired:raise ValueError('trial receipt expired, replay blocked')
         if run_id!=self.run_id:raise ValueError('run identity')
         if self.status!='entered':return self.public()
         payload=self.payload;self.payload=None
@@ -526,7 +677,7 @@ class MaterialTrial:
                 for key in ('newItem','newItems','items','newEquips','newSouls','newFeatherInfo','newPetCrystal'):
                     value=add.get(key) if isinstance(add,dict) else None
                     if value is not None:self.trace('TrialSettlementCategory',stage=key,format=type(value).__name__,count=len(value) if isinstance(value,(list,dict)) else 0)
-                self.drops,self.unread_drops=settled_materials(response,self.pending_drops,set(payload['pickItems']))
+                self.drops,self.unread_drops=settled_materials(response,self.pending_drops,set(payload['pickItems']),issues=self.drop_issues)
                 if self.rules[self.map_id].get('specialReward'):
                     reward=send(SPECIAL_REWARD,{'id':self.map_id})
                     if not isinstance(reward,dict) or reward.get('code')!=200:
@@ -559,7 +710,7 @@ class MaterialTrial:
                     if self.map_id==2173 and self.treasure_quota['remaining']<=0:
                         self.drops=None;self.error='QuotaExhausted';return self.public()
                     reward=send(route,body)
-                    if not isinstance(reward,dict) or reward.get('code')!=200:
+                    if not isinstance(reward,dict) or type(reward.get('code')) is not int or reward['code']!=200:
                         self.drops=None;self.error='SettlementRejected';return self.public()
                     if self.map_id==2173:
                         self.treasure_quota['used']+=1
@@ -570,7 +721,8 @@ class MaterialTrial:
                            format='unknown' if self.drops is None else 'partial' if self.unread_drops else 'known')
             elif isinstance(response,dict) and type(response.get('code')) is int:
                 # Entered but not confirmed settled: do not replay this round.
-                self.error='SettlementRejected'
+                self.error=('BagSpaceInsufficient' if self.guardian_capacity is not None and _guardian_bag_rejection(response)
+                            else 'SettlementRejected')
         except Exception as error:self.trace('TrialFailed',stage='settlement',errorType=type(error).__name__,mapId=self.map_id)
         self.pending_drops=None
         return self.public()

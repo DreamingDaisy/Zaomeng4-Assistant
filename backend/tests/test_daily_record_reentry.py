@@ -43,6 +43,8 @@ class DailyRecordReentryTests(unittest.TestCase):
         self.assertIn(b.ROUTE_LEAVE,b.ALLOWED_ROUTES)
     def test_standalone_command_preserves_record_scene_and_special_reward_for_all_six_targets(self):
         original=self.connection.request
+        self.session.daily_scene['curRecord'].update(p1=dict(level=80), copyHistory=[dict(id=2014,num=1)],
+                                                    itemsBag=dict(itemCount=5,items=[]))
         for mid in (2008,2009,2010,2011,2012,2023):
             for non_clear in (True,False):
                 resources={'observedAt':int(time.time()*1000),'values':{},'quotas':[dict(id=2007,remaining=5,used=0,limit=5,period='daily',poolId='quota:2007'),dict(id=2023,remaining=1,used=0,limit=1,period='daily',poolId='quota:2023')]}

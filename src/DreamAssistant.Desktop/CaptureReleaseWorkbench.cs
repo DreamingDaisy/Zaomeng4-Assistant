@@ -86,9 +86,12 @@ public partial class MainWindow
             finally {done=true;dialog.Close();}
         };
         readingResources=inventoryOperationPending=true;
-        inventoryError=inventoryMessage=null;
-        RefreshMaterialIndicators();
-        try{dialog.ShowDialog();}
+        try
+        {
+            inventoryError=inventoryMessage=null;
+            RefreshMaterialIndicators();
+            dialog.ShowDialog();
+        }
         finally
         {
             readingResources=inventoryOperationPending=false;

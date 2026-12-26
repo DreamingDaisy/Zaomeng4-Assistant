@@ -21,18 +21,21 @@ class CraftChecks(unittest.TestCase):
         self.souls = 10000
         self.calls = []
         self.mode = ""
+        self.scene_user = {"isPassword":0,"gem":11}
         self.addCleanup(self.session.disconnect)
         original = self.session.connection.request
 
         def receive(route, body):
             if route == backend.ROUTE_SCENE:
-                return {"code": 200, "user": {"isPassword": 0, "gem": 11},
+                return {"code": 200, "user": dict(self.scene_user),
                         "curRecord": {"_id": FakeConnection.scene_id, "spirit": self.souls,
                                       "itemsBag": {"itemCount": 40, "items": self.items},
                                       "equipsBag": {"itemCount": 30, "items": self.gear}}}
             if route not in (MAKE, COMPOSE, DISMANTLE):
                 return original(route, body)
             self.calls.append((route, body))
+            if self.mode == "lock-after":
+                self.scene_user["isPassword"]=2
             if self.mode == "timeout":
                 raise backend.RequestTimeout("timeout")
             if route == MAKE:
@@ -58,8 +61,16 @@ class CraftChecks(unittest.TestCase):
     def apply(self, key):
         return self.session.command({"id": 5, "command": "inventory-action", "actionKey": key})
 
-    def test_catalog_issues_all_534_variants_with_exact_materials(self):
+    def _omit_optional_flag(self):
+        from inventory_actions import AUTH_OMITTED
+        self.session.login_protection=AUTH_OMITTED
+        self.scene_user.pop("isPassword",None)
+        self.session.scene_protection=None
+
+    def test_catalog_issues_all_541_variants_with_exact_materials(self):
         count = 0
+        self._omit_optional_flag()
+        coverage=Counter()
         for recipe in RECIPES:
             for index, variant in enumerate(recipe["variants"]):
                 props, gear = Counter(), []
@@ -71,13 +82,149 @@ class CraftChecks(unittest.TestCase):
                 record = {"spirit": variant["soulCost"], "itemsBag": {"items": [{"id": k, "count": v} for k,v in props.items()]},
                           "equipsBag": {"itemCount": 20, "items": gear}}
                 actions = InventoryActions()
+                name=f"{recipe['id']}-{index}"
+                sparse=actions.snapshot(1,record,{},account_status=self.session.inventory_status())
+                self.assertIn(name,sparse["craftKeys"])
+                coverage[recipe["kind"]]+=1
+                self.assertNotIn("craftKeys",actions.snapshot(1,record,{"isPassword":2},account_status="default"))
                 bag = actions.snapshot(1, record, {"isPassword": 0})
                 key = bag["craftKeys"][f"{recipe['id']}-{index}"]["key"]
                 target = actions.take(key, 1, record)
                 self.assertTrue(target.available(record))
                 self.assertEqual(target.selected, tuple(r["entityId"] for r in gear))
                 count += 1
-        self.assertEqual(count, 534)
+        self.assertEqual(count, 541)
+        self.assertEqual(coverage,{"equipment":317,"treasure":224})
+
+    def test_huanxiang_only_open_armor_recipes_use_their_own_scroll_and_both_materials(self):
+        names = ["幻响玄甲", "幻响梵裟", "幻响镇铠", "幻响风衫", "幻响云袍", "幻响音裳", "幻响灵衣"]
+        actions = InventoryActions()
+        for index in range(8):
+            scroll = 119480037 + index * 10000
+            key = f"{scroll}-0"
+            stock = [{"id": scroll, "count": 1}, {"id": 102000017, "count": 195},
+                     {"id": 104000017, "count": 195}]
+            record = {"spirit": 2000, "itemsBag": {"items": stock},
+                      "equipsBag": {"itemCount": 1, "items": []}}
+            view = actions.snapshot(1, record, {"isPassword": 0})
+            if index == 7:
+                self.assertNotIn(key, view.get("craftKeys", {}))
+                self.assertNotIn("saleKey", view["items"]["rows"][0])
+                continue
+            token = view["craftKeys"][key]["key"]
+            target = actions.take(token, 1, record)
+            self.assertEqual(target.request(), (MAKE, {"makeId": scroll}))
+            self.assertEqual(target.recipe["name"], names[index])
+            product = {"id": 212011051 + index, "entityId": "new-armor"}
+            after = {"spirit": 0, "itemsBag": {"items": []}, "equipsBag": {"items": [product]}}
+            self.assertEqual(target.result(after), "new-armor")
+            product["id"] = 212011058
+            self.assertIsNone(target.result(after))
+            self.assertNotIn("craftKeys", actions.snapshot(1, record, {"isPassword": 2}))
+            for item in stock:
+                item["count"] -= 1
+                self.assertNotIn(key, actions.snapshot(1, record, {"isPassword": 0}).get("craftKeys", {}))
+                item["count"] += 1
+            record["spirit"] -= 1
+            self.assertNotIn(key, actions.snapshot(1, record, {"isPassword": 0}).get("craftKeys", {}))
+
+    def test_default_craft_rechecks_account_materials_and_uniqueness(self):
+        self._omit_optional_flag()
+        view=self.read()
+        self.assertEqual(view["saleProtection"],"default")
+        key=view["craftKeys"]["119310001-0"]["key"]
+        self.scene_user["isPassword"]=2
+        self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertNotIn("craftKeys",self.read())
+        self.assertFalse(self.calls)
+        self.scene_user["isPassword"]=1
+        key=self.read()["craftKeys"]["119310001-0"]["key"]
+        self.items[1]["count"]=39
+        self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertNotIn("119310001-0",self.read()["craftKeys"])
+        self.assertFalse(self.calls)
+
+    def test_protection_after_make_keeps_product_without_disposal_key(self):
+        self._omit_optional_flag()
+        self.mode="lock-after"
+        key=self.read()["craftKeys"]["119310001-0"]["key"]
+        answer=self.apply(key)
+        self.assertEqual(answer["status"],"completed")
+        result=answer["inventory"]
+        self.assertEqual(result["saleProtection"],"protected")
+        self.assertNotIn("craftKeys",result)
+        product,=[row for row in result["equipment"]["rows"] if row.get("crafted")]
+        self.assertNotIn("actionKey",product)
+        self.assertNotIn("dismantleKey",product)
+        self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertEqual(len(self.calls),1)
+
+    def test_default_treasure_rechecks_status_before_dismantling(self):
+        self._omit_optional_flag()
+        self.gear+=[{"id":i, "entityId": "part"+str(j), "level":0}
+                    for j,i in enumerate((210001001,211001001,215000001))]
+        key=self.read()["craftKeys"]["419000001-0"]["key"]
+        result=self.apply(key)
+        self.assertEqual(result["status"],"completed")
+        product,=[row for row in result["inventory"]["equipment"]["rows"] if row.get("crafted")]
+        self.scene_user["isPassword"]=2
+        self.assertEqual(self.apply(product["dismantleKey"])["status"],"stale")
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual({r["entityId"] for r in self.gear},{"old","new-magic"})
+
+    def _inject_receipt(self, expected_route, values):
+        original = self.session.connection.request
+        def receive(route, body):
+            response = original(route, body)
+            if route == expected_route:
+                response.update(values)
+            return response
+        self.session.connection.request = receive
+
+    def test_make_conflicting_points_cannot_mark_sell_or_repeat(self):
+        self._omit_optional_flag()
+        self._inject_receipt(MAKE, {"gem":10})  # both scene reads report 11
+        key = self.read()["craftKeys"]["119310001-0"]["key"]
+        result = self.apply(key)
+        self.assertEqual(result["status"], "accepted")
+        self.assertIsNone(result["inventory"])
+        self.assertFalse(self.session.inventory_actions.targets)
+        self.assertEqual(self.apply(key)["status"], "stale")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_compose_invalid_wallet_never_issues_product_or_dismantle_ticket(self):
+        self._omit_optional_flag()
+        self.gear += [dict(id=i, entityId=f"part{j}", level=0)
+                      for j,i in enumerate((210001001,211001001,215000001))]
+        self._inject_receipt(COMPOSE, {"gem":-1})
+        key = self.read()["craftKeys"]["419000001-0"]["key"]
+        result = self.apply(key)
+        self.assertEqual(result["status"], "accepted")
+        self.assertIsNone(result["inventory"])
+        self.assertFalse(self.session.inventory_actions.targets)
+        self.assertEqual(self.apply(key)["status"], "stale")
+        self.assertEqual([r for r,_ in self.calls], [COMPOSE])
+
+    def test_dismantle_wallet_conflict_stops_batch_even_if_equipment_disappears(self):
+        self._omit_optional_flag()
+        self.gear += [dict(id=i, entityId=f"part{j}", level=0)
+                      for j,i in enumerate((210001001,211001001,215000001))]
+        self._inject_receipt(DISMANTLE, {"gem":10})
+        result = self.apply(self.read()["craftKeys"]["419000001-0"]["key"])
+        product, = [r for r in result["inventory"]["equipment"]["rows"] if r.get("crafted")]
+        key = product["dismantleKey"]
+        result = self.apply(key)
+        self.assertEqual(result["status"], "accepted")
+        self.assertIsNone(result["inventory"])
+        self.assertEqual(self.apply(key)["status"], "stale")
+        self.assertEqual([r for r,_ in self.calls], [COMPOSE, DISMANTLE])
+
+    def test_make_preserves_free_route_when_wallet_not_reported(self):
+        self._omit_optional_flag()
+        self.scene_user.pop("gem")
+        result = self.apply(self.read()["craftKeys"]["119310001-0"]["key"])
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(self.calls), 1)
 
     def test_scroll_craft_identifies_only_the_new_item_and_rotates_key(self):
         key = self.read()["craftKeys"]["119310001-0"]["key"]

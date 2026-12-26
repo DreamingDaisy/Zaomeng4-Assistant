@@ -10,3 +10,6 @@ backend/runtime/
 local-feed/
 .vs/
 *.user
+
+# Local handoff with machine-specific paths
+/checks/Track1-v0.77.1.md

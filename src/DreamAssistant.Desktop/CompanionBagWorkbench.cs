@@ -59,6 +59,8 @@ public partial class MainWindow
     private Border CompanionSurface(GameCompanionBag bag, string label, CompanionBagFilters filters, TextBlock statusLine,CaptureReport? comparison=null)
     {
         var header = BagHeader(bag.Used, bag.Capacity, statusLine, out _);
+        if (bag.Used>0 && CurrentInventoryView?.ReleaseHint is { } warning)
+            header.Children.Add(Text("放生受限 · "+warning,12,false,"WarningBrush"));
         if (bag.Used == 0)
         {
             var empty = BagPlaceholder($"{label}背包为空。", Text("刷新背包后可查看最新记录。", 12, false, "MutedBrush"));

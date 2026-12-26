@@ -68,12 +68,17 @@ public sealed class WorkspaceStore(string directory, Catalog catalog)
             throw new InvalidDataException("导出文件不能覆盖工作区配置或备份，请选择其他文件名。");
         File.WriteAllText(path, JsonSerializer.Serialize(plan, JsonFormat.Options));
     }
-    public RoutinePlan ImportPlan(string path)
+    public RoutinePlan ImportPlan(string path) => ImportPlan(path, out _);
+
+    public RoutinePlan ImportPlan(string path, out IReadOnlyList<TaskInstance> reviewed)
     {
         if (new FileInfo(path).Length > 1_000_000) throw new InvalidDataException("方案文件不能超过 1 MB。");
         var plan = JsonSerializer.Deserialize<RoutinePlan>(File.ReadAllText(path), JsonFormat.Options);
         if (plan is not null) ConfigurationMigration.Upgrade(plan);
         validator.RequireValid(plan);
-        return plan!.Copy(plan.Name + (plan.Name.Length < 75 ? " · 导入" : ""));
+        var copy = plan!.Copy(plan.Name + (plan.Name.Length < 75 ? " · 导入" : ""));
+        reviewed = PlanSafety.PrepareImport(copy);
+        validator.RequireValid(copy);
+        return copy;
     }
 }

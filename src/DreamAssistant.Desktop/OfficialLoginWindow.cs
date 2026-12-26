@@ -390,11 +390,12 @@ public sealed class OfficialLoginWindow : Window
             var messages = probeCore.Settings.IsWebMessageEnabled;
             var passwordSave = probeCore.Settings.IsPasswordAutosaveEnabled;
             var autofill = probeCore.Settings.IsGeneralAutofillEnabled;
-            var passed = finished.IsSuccess && page == "about:blank" && !messages && !passwordSave && !autofill;
+            var forumProbe = await ForumSignInWindow.VerifyOfflineAsync(probeCore);
+            var passed = finished.IsSuccess && page == "about:blank" && !messages && !passwordSave && !autofill && forumProbe;
             await File.WriteAllTextAsync(Path.Combine(scratchProfileDirectory, "browser-probe.json"), JsonSerializer.Serialize(new
             {
                 passed, navigationCompleted = true, navigationSucceeded = finished.IsSuccess, webErrorStatus = finished.WebErrorStatus.ToString(),
-                page, webMessagesEnabled = messages, passwordAutosaveEnabled = passwordSave,
+                page, forumProbe, webMessagesEnabled = messages, passwordAutosaveEnabled = passwordSave,
                 generalAutofillEnabled = autofill, authenticationInvoked = false
             }));
             return passed;

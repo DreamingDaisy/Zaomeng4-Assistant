@@ -68,6 +68,7 @@ public partial class MainWindow
         Closing+=(_,e)=>{
             if(!closingForUpdate || e.Cancel || pendingZip==null || pendingUpdate==null)return;
             if(!CanInstallUpdate()){e.Cancel=true;SetUpdateStatus("请先结束正在执行的操作。");return;}
+            if(updateHandoffLaunched)return;
             try{UpdateInstaller.Launch(pendingZip,pendingUpdate,store.DirectoryPath);}
             catch(Exception ex)
             {
@@ -276,22 +277,79 @@ public partial class MainWindow
         StartUpdateInstall(release);
     }
 
-    private bool CanInstallUpdate()=>!materialTrialActive && !readingResources && !inventoryOperationPending &&
+    private bool CanInstallUpdate()=>!HasActiveWriteOperation && !readingResources &&
         !AccountState.Busy && !accountUiClosed && !closingForUpdateDialog;
-    private bool closingForUpdateDialog;
+    private bool closingForUpdateDialog, updateHandoffLaunched;
 
-    private void StartUpdateInstall(ReleaseUpdate release)
+    private void StartUpdateInstall(ReleaseUpdate release) => _ = StartUpdateInstallAsync(release);
+
+    private async Task StartUpdateInstallAsync(ReleaseUpdate release)
     {
-        if(!IsDownloaded(release) || closingForUpdate || captureDirectory!=null || readOnlyUseBuild)return;
+        if(!IsDownloaded(release) || closingForUpdate || updateHandoffLaunched || captureDirectory!=null || readOnlyUseBuild)return;
         if(!CanInstallUpdate() || UpdatePromptBlocked)
         {
             promptOnReturn=true;
             SetUpdateStatus($"v{release.Version} 已下载并校验完成，请在当前操作结束后点击「重启并安装」。",showInFooter:true);
             return;
         }
-        SetUpdateStatus(AvailableUpdateStatus(release),showInFooter:true);
-        closingForUpdate=true;
-        try{Close();}finally{closingForUpdate=false;}
+        var zip = pendingZip;
+        if (zip is null) return;
+        closingForUpdateDialog = true;
+        bool clearDirtyOnClose = false;
+        try
+        {
+            if (dirty)
+            {
+                var response = AppDialog.ShowMessage(this, "保存更改后安装更新？", "你有未保存的更改。", "保存并更新", "不保存更新", "继续编辑");
+                if (response == DialogChoice.Cancel || response == DialogChoice.Primary && !TrySave())
+                {
+                    promptOnReturn = true;
+                    SetUpdateStatus($"已取消重启，v{release.Version} 仍可在设置中随时安装。", showInFooter: true);
+                    return;
+                }
+                clearDirtyOnClose = true;
+            }
+            if (accountUiClosed || HasActiveWriteOperation || readingResources || AccountState.Busy)
+            {
+                promptOnReturn = true;
+                SetUpdateStatus("当前有操作正在进行，请稍后重试安装。");
+                return;
+            }
+            IsEnabled = false;
+            SetUpdateStatus($"正在准备安装 v{release.Version}，请稍候…", showInFooter: true);
+            await Task.Run(() => UpdateInstaller.Launch(zip, release, store.DirectoryPath));
+            if (clearDirtyOnClose) dirty = false;
+            updateHandoffLaunched = true;
+        }
+        catch(Exception ex)
+        {
+            IsEnabled = true;
+            SetUpdateStatus("安装未开始，请检查目录写入权限和更新包。", showInFooter: true);
+            if (!accountUiClosed) ShowUpdateFailureDialog("更新未开始", updateStatus + "\n" + ex.Message, release.Repository, release);
+            return;
+        }
+        finally
+        {
+            closingForUpdateDialog = false;
+        }
+        if (accountUiClosed) return;
+        closingForUpdate = true;
+        try { Close(); }
+        finally
+        {
+            closingForUpdate = false;
+            if (!accountUiClosed)
+            {
+                IsEnabled = true;
+                _ = ResetStaleUpdateHandoffAsync();
+            }
+        }
+    }
+
+    private async Task ResetStaleUpdateHandoffAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(62));
+        if (!accountUiClosed && !closingForUpdate) updateHandoffLaunched = false;
     }
 
     // The notice closes before the first-run tour is dispatched.
@@ -347,8 +405,9 @@ public partial class MainWindow
         dialog.Body.Children.Add(subtitle);
         if(!string.IsNullOrWhiteSpace(release.Notes))
         {
-            var notes=Text(release.Notes,13);
-            notes.LineHeight=21;
+            var notes=BuildRichAnnouncementText(release.Notes);
+            notes.FontSize=13;
+            notes.LineHeight=24;
             var card=Callout(new ScrollViewer {Content=notes,MaxHeight=220,
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
             card.Margin=new(0,14,0,0);

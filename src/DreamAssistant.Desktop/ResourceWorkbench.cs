@@ -16,7 +16,8 @@ public partial class MainWindow
     private DateTimeOffset lastResourceAttempt;
     private bool resourceAttemptFailed;
     private event Action? ResourceDetailsChanged;
-    private bool CanSyncResources => captureDirectory == null && CanReadInventory && !materialTrialNeedsReconnect;
+    private bool CanSyncResources => captureDirectory == null && CanReadInventory && !RecoveryBlockingActions;
+    private bool CanManualSyncResources => captureDirectory == null && CanReadInventory && accountAdapter.BackendRecoveryState != "entered";
 
     private void InvalidateResourceReadback()
     {
@@ -26,6 +27,7 @@ public partial class MainWindow
         resourceReadback = null;
         lastResourceAttempt = default;
         resourceAttemptFailed = false;
+        if (!materialTrialActive) materialTrialNeedsReconnect = false;
         InvalidateLiveStatus();
         SchedulePageSync();
     }
@@ -35,6 +37,7 @@ public partial class MainWindow
         var snapshot = AccountState;
         if (snapshot.Resources is not { } resources || resources.Context != snapshot.ResourceContext) return true;
         var now = DateTimeOffset.UtcNow;
+        if (resourceReadback != null && new RoutineMoment(resourceReadback.ObservedAt).Day != RoutineNow.Day) return true;
         var age = maxAge ?? TimeSpan.FromMinutes(2);
         return BalanceKeys.Any(key => !resources.Observations.TryGetValue(key, out var value) || now - value.ObservedAt > age);
     }
@@ -86,20 +89,22 @@ public partial class MainWindow
         InvalidateResourceReadback();
         readingResources = true;
         bool success = false;
-        RefreshMaterialIndicators();
-        ResourceDetailsChanged?.Invoke();
-        if (refresh && !quiet) LogLocal("正在同步当前存档资源，请稍候…");
-        if (page == "account" || IsInventoryReadbackPage) RenderPage();
         try
         {
+            RefreshMaterialIndicators();
+            ResourceDetailsChanged?.Invoke();
+            if (refresh && !quiet) LogLocal("正在同步当前存档资源，请稍候…");
+            if (page == "account" || IsInventoryReadbackPage) RenderPage();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var result = await accountAdapter.ReadResourcesAsync(account, context.Save, refresh, timeout.Token);
             if (accountUiClosed || AccountState.ResourceContext != context) return null;
             if (result.Save != context.Save || !accountSession.TryUpdateResources(context, result.Values)) return null;
             resourceReadback = result;
+            RefreshRotation();
             success = !IsResourceSnapshotStale();
             if (success && refresh && !quiet) ShowToast("状态已同步", "success");
-            if (refresh && !materialTrialActive) materialTrialNeedsReconnect = false;
+            if (refresh && !materialTrialActive && success && accountAdapter.BackendRecoveryState == "idle")
+                materialTrialNeedsReconnect = false;
             if (!quiet) LogLocal($"已读取当前存档资源：{result.Values.Count(v=>v.Key is "souls" or "stamina" or "points")} 项余额、{result.Quotas.Count(q => q.UsageRecorded)} 条副本次数记录。");
             return result;
         }
@@ -173,7 +178,7 @@ public partial class MainWindow
         var scroll = Scroll(rows); scroll.MaxHeight = 300; dialog.Body.Children.Add(scroll);
         var sync = Button("重新同步", () =>
         {
-            if (CanSyncResources) _ = ReadGameResourcesAsync(true, quiet: false);
+            if (CanManualSyncResources) _ = ReadGameResourcesAsync(true, quiet: false);
         });
         sync.Style = Resource<Style>("AccentTintButton");
         sync.Margin = new(0);
@@ -186,9 +191,11 @@ public partial class MainWindow
             stamina.Text = "体力值：" + ResourceValue("stamina");
             note.Text = resourceReadback is null ? "进入存档后可查看余额和副本次数。" :
                 $"读取时间：{resourceReadback.ObservedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n副本剩余次数根据当前存档记录和挑战上限估算。";
-            if (materialTrialNeedsReconnect && !materialTrialActive) note.Text += "\n请在账号页同步存档资源后再试。";
+            var recovery = EffectiveRecoveryState();
+            if (recovery == "entered") note.Text += "\n上次副本尚未完成结算，请关闭此窗口后点击「断开并重登」核对结果。";
+            else if (recovery == "sync-required") note.Text += "\n上次运行结果待核实，请点击下方「重新同步」核对后再继续。";
             else if (resourceAttemptFailed && !readingResources) note.Text += "\n同步未完成，请稍后重试。";
-            sync.IsEnabled = CanSyncResources;
+            sync.IsEnabled = CanManualSyncResources;
             sync.Content = readingResources ? "同步中…" : "重新同步";
             if (!ReferenceEquals(displayed, resourceReadback) || rows.Children.Count == 0) Populate();
             displayed = resourceReadback;

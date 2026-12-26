@@ -1,4 +1,4 @@
-{"sourceDate": "2026-11-14", "shopSha256": "52c9d94acc171c4de1722332c2819514f5247986cd0de7aac855d263dd9a98a4",
+{"sourceDate": "2026-12-21", "shopSha256": "7ec95a2e6a8f3996dca5a8d83c0616699e255087ba6595192b9344b881cfc5fc",
   "offers": [
     {"id":45,"itemId":105700004,"name":"至臻之火","shop":"souls","quantity":1,"price":5000000,"purchaseLimit":null,"weeklyLimit":null,"startsAt":null,"endsAt":null,"visibleAfter":["玄武门"],"hiddenAfter":[],"shopLocations":[],"configuredClosed":false,"yiPanFlag":false},
     {"id":44,"itemId":105700004,"name":"至臻之火","shop":"souls","quantity":1,"price":5000000,"purchaseLimit":1,"weeklyLimit":null,"startsAt":"2024-05-30T14:59:59+08:00","endsAt":"2024-06-26T23:59:59+08:00","visibleAfter":["玄武门"],"hiddenAfter":[],"shopLocations":[],"configuredClosed":false,"yiPanFlag":false},

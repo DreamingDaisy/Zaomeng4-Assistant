@@ -25,12 +25,17 @@ public sealed record CaptureSpecies(string Name, string YoungName, uint YoungId,
         _=>throw new InvalidOperationException("未核对该品种的捕捉地点。")
     };
     public string OriginalLocation=>OriginalMapId switch {
-        2033=>"广寒宫 #2033 · 20 级",2021=>"神兽森林 #2021 · 25 级",
-        1003=>"长安隐藏关 #1003",1005=>"普陀隐藏 #1005",1010=>"五台隐藏 #1010",
-        _=>$"雪地跑酷 #{OriginalMapId} · 请核对目标品种"
+        2033=>"广寒宫 · 20 级",2021=>"神兽森林 · 25 级",
+        1003=>"朱雀街 → 长安隐藏关",1005=>"九龙宝殿 → 普陀隐藏",1010=>"五台山口 → 五台隐藏",
+        _=>"雪地跑酷 · 请核对目标品种"
     };
     public string? HiddenScene=>OriginalMapId switch {
         1003=>"长安隐藏关",1005=>"普陀隐藏",1010=>"五台隐藏",_=>null
+    };
+    public uint? MountId => Name switch
+    {
+        "熊山君"=>1000400, "金毛吼"=>1000500, "小羊驼"=>1000600, "青鬃狮王"=>1000700, "烈焰羊驼"=>1001600,
+        _=>null
     };
     public bool CanFight => Mount && Name is "熊山君" or "金毛吼" or "青鬃狮王";
     public string[] Entrances => Name switch
@@ -66,8 +71,9 @@ public sealed record CaptureReport(int Added,int Matches,int Pending,int Removed
         var rows=view.Items?.Rows.Where(r=>ids.Contains(r.ItemId))
             .Select(r=>new GameInventoryItem(r.ItemId,r.Name,r.Category,r.Quantity,"",null,new Dictionary<string,double>())).ToArray();
         return new(view.Save,view.ObservedAt,rows==null ? null : new(null,rows.Length,rows),null,
-            Pets:!mount && view.Pets is {} pets ? pets with {Actions=null} : null,
-            Mounts:mount && view.Mounts is {} mounts ? mounts with {Actions=null} : null);
+            SaleProtected:view.SaleProtected, Pets:!mount && view.Pets is {} pets ? pets with {Actions=null} : null,
+            Mounts:mount && view.Mounts is {} mounts ? mounts with {Actions=null} : null,
+            PasswordRequired:view.PasswordRequired, DisposalProtection:view.DisposalProtection);
     }
 
     public static CaptureReport Compare(GameInventoryReadback before, GameInventoryReadback after,

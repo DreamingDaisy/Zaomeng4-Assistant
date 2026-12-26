@@ -1,5 +1,8 @@
 """Read-only views of the seven V59.6 events on the selected save."""
-from activity_calendar import blocked, YX_START, YX_DAYS
+from collections import Counter
+from datetime import datetime
+from activity_calendar import blocked, CHINA, YX_START, YX_DAYS
+from inventory_projection import MAX_ROWS, project_bag, project_weekly_shop_purchases, uint
 from daily_runtime import Condition, Uncertain, config
 from resource_projection import MAX_EXACT, history_counts, wire_uint, weekly_used, JILE_LIMIT
 
@@ -23,17 +26,77 @@ def quota(key, used, limit, period, detail):
     return status(key, 'available' if left else 'completed', f'{period}剩余 {left}/{limit}', detail, left, limit)
 
 
-def weekend(record, now, windows):
+# Activity.xml 451 -> BuffScene.xml config ID -> Buff.xml runtime ID.
+# BuffSceneManager.pushBuff (5088) retains both; compare components only once.
+WEEKEND_COMPONENTS = {32014:'掉宝率', 42014:'灵魂', 72014:'经验'}
+WEEKEND_RUNTIME = {9900131:32014, 9900141:42014, 9900151:72014}
+
+
+def weekend_observed_at(ctx):
+    # Current scene, not an account login stamp. A successful claim replaces
+    # the scene buffs without replacing the rest of the save.
+    stamp = ctx.scene.get('_weekendBuffObservedAt', ctx.record.get('time'))
+    if not stamp:
+        resources = getattr(ctx.session, 'resources', None)
+        if isinstance(resources, dict) and resources.get('rid') == getattr(ctx.session, 'selected', None):
+            stamp = resources.get('observedAt')
+    return wire_uint(stamp, MAX_EXACT)
+
+
+def weekend_effects(data, now, observed_at=None):
+    """Return the verified effects, and whether a weekend marker was ambiguous."""
+    buffs = data.get('buffs', [])
+    if not isinstance(buffs, list):
+        return (), True
+    current = int(now.timestamp()*1000)
+    origin = wire_uint(observed_at if observed_at is not None else data.get('time'), MAX_EXACT)
+    active = set()
+    ambiguous = False
+    for buff in buffs:
+        if not isinstance(buff, dict):
+            continue
+        raw = wire_uint(buff.get('buffId'))
+        identity = WEEKEND_RUNTIME.get(raw, raw)
+        config = wire_uint(buff.get('configId'))
+        if identity not in WEEKEND_COMPONENTS and config not in WEEKEND_COMPONENTS:
+            continue
+        if ('configId' in buff and config not in WEEKEND_COMPONENTS or
+                'buffId' in buff and 'configId' in buff and identity != config):
+            ambiguous = True
+            continue
+        if config is not None:
+            identity = config
+        value = buff.get('endTime')
+        if value in (-1, '-1'):  # Dedicated permanent marker in pushBuff.
+            active.add(identity)
+            continue
+        end = wire_uint(value, 253402271999999)
+        if end is None:
+            ambiguous = True
+            continue
+        if end == 0:
+            continue
+        # MainMediator.onTimer (11577) advances the remaining milliseconds
+        # (5089, 18785). Older scene snapshots can also carry epoch millis.
+        if end < 946684800000:
+            if end > 86400000 or not origin or origin > current+60000:
+                ambiguous = True
+                continue
+            end += origin
+        if end > current:
+            active.add(identity)
+    return tuple(name for key, name in WEEKEND_COMPONENTS.items() if key in active), ambiguous
+
+
+def weekend(record, now, windows, observed_at=None):
     key = 'BTN-370062323'
-    buffs = record.get('buffs')
-    if isinstance(buffs, list):
-        for buff in buffs:
-            if isinstance(buff, dict) and wire_uint(buff.get('buffId')) in (32014, 42014, 72014):
-                end = wire_uint(buff.get('endTime'), MAX_EXACT)
-                if end is not None and end > now.timestamp()*1000:
-                    return status(key, 'active', '双倍加成生效中', '存档中有尚未到期的周末加成。')
-    if now.isoweekday() < 5 or closed(windows, 'weekend-buff', now):
+    active, ambiguous = weekend_effects(record, now, observed_at)
+    if active:
+        return status(key, 'active', '双倍加成生效中', '已核实周末加成生效中（'+'、'.join(active)+'），不重复领取。')
+    if now.astimezone(CHINA).isoweekday() < 5 or closed(windows, 'weekend-buff', now):
         return status(key, 'closed', '今日未开放', '周五至周日开放。')
+    if ambiguous:
+        return unknown(key, '周末加成状态或剩余时间无法核实，请重新同步。')
     return unknown(key, '未发现有效加成，无法确认今天是否已领取。')
 
 
@@ -42,40 +105,198 @@ def closed(windows, op, now):
     return reason is not None and reason[0] == 'NotOpen'
 
 
+def claim_mark(values):
+    """Only exact 0/1 flags are authoritative. Python booleans compare equal to integers."""
+    seen = set()
+    for value in values:
+        if not (type(value) is int and value in (0, 1) or type(value) is str and value in ('0', '1')):
+            return None
+        seen.add(int(value))
+    return None if len(seen) > 1 else next(iter(seen), 0)
+
+
+def sign_observation(record, user, today):
+    marks, totals = [], set()
+    for source in (record, user):
+        if not isinstance(source, dict):
+            return None, None
+        if 'yxSign' not in source:
+            continue
+        state = source['yxSign']
+        if not isinstance(state, dict) or not isinstance(state.get('signDay', {}), dict):
+            return None, None
+        if today in state.get('signDay', {}):
+            marks.append(state['signDay'][today])
+        if 'days' in state:
+            days = wire_uint(state['days'], YX_DAYS)
+            if days is None or 'signDay' not in state and days:
+                return None, None
+            totals.add(days)
+    if len(totals) > 1:
+        return None, None
+    return claim_mark(marks), next(iter(totals), None)
+
+
+def gift_observation(ctx):
+    """Consider both names used for this save's gift, including any newer push."""
+    record = ctx.record
+    rid = record.get('_id')
+    if not isinstance(rid, str) or not rid:
+        return None, (), ()
+    keys = ('1468', f'{rid}_1468')
+    observer = getattr(getattr(ctx.session, 'connection', None), 'gift_observation', None)
+    flags = []
+    if observer is not None:
+        if getattr(observer, 'identity', rid) != rid:
+            return None, (), ()
+        pushed = observer.read(rid)
+        if pushed is not None:
+            flags.append(pushed)
+    if 'activeList' in record:
+        flags.append(record['activeList'])
+    if not flags or any(not isinstance(data, dict) for data in flags):
+        return None, (), ()
+    return claim_mark(data[k] for data in flags for k in keys if k in data), flags, keys
+
+
 def sign(record, user, now, windows):
     key = 'EVENT-1465'
-    if not 0 <= (now.date()-YX_START).days < YX_DAYS or closed(windows, 'yunxiao-sign', now):
+    reason = blocked(windows, 'yunxiao-sign', now)
+    if not 0 <= (now.date()-YX_START).days < YX_DAYS or reason and reason[0] in ('NotOpen', 'EventClosed'):
         return status(key, 'closed', '签到未开放', '本期签到时间为 12 月 24 日至 1 月 20 日。')
-    today = f'{now.year}/{now.month}/{now.day}'
-    data = user.get('yxSign', record.get('yxSign'))
-    if not isinstance(data, dict) or not isinstance(data.get('signDay'), dict):
+    if reason:
         return unknown(key, limit=10)
-    days = wire_uint(data.get('days'), YX_DAYS)
-    signed = data['signDay'].get(today, 0)
-    if days is None or signed not in (0, '0', 1, '1'):
+    signed, days = sign_observation(record, user, f'{now.year}/{now.month}/{now.day}')
+    if days is None or signed is None:
         return unknown(key, limit=10)
-    done = signed in (1, '1')
+    done = signed == 1
     return status(key, 'completed' if done else 'available', '今日已签到' if done else '今日未签到',
                   f'累计签到 {days} 天，目标 10 天。', max(0, 10-days), 10, signedDays=days)
 
 
 def gift(ctx, now, windows):
     key = 'EVENT-1468'
-    record = ctx.record
-    observer = getattr(ctx.session.connection, 'gift_observation', None)
-    flags = observer.read(record['_id']) if observer else None
-    if flags is None:
-        flags = record.get('activeList')
-    if isinstance(flags, dict):
-        marks = [flags.get(k, 0) for k in ('1468', f"{record['_id']}_1468")]
-        if any(v in (1, '1') for v in marks):
-            return status(key, 'completed', '已领取', '已读取到圣诞奇遇礼包领取记录。', 0, 1)
-        if all(v in (0, '0') for v in marks) and windows and 'christmas-gift' in windows:
-            if not closed(windows, 'christmas-gift', now):
-                return status(key, 'available', '未见领取记录', '当前存档未标记领取，跨存档状态以服务器为准。', 1, 1)
-    if closed(windows, 'christmas-gift', now):
-        return status(key, 'closed', '礼包未开放', '当前不在圣诞奇遇活动时间内。')
+    reason = blocked(windows, 'christmas-gift', now)
+    if reason:
+        if reason[0] in ('NotOpen', 'EventClosed'):
+            return status(key, 'closed', '礼包未开放', '当前不在圣诞奇遇活动时间内。')
+        return unknown(key, limit=1)
+    marker, _, _ = gift_observation(ctx)
+    if marker == 1:
+        return status(key, 'completed', '已领取', '已读取到圣诞奇遇礼包领取记录。', 0, 1)
+    if marker == 0:
+        return status(key, 'available', '未见领取记录', '当前存档未标记领取，跨存档状态以服务器为准。', 1, 1)
     return unknown(key, limit=1)
+
+
+# Prop.xml. These quantities describe the selected save's inventory, not today's gains.
+_GIFT_IDS = (165200005, 143200003, 143200004, 143200005, 143300006, 143200008)
+_STAR_IDS = (144000002, 144100006, 144200008, 144300012, 144400008)
+_BEAST_BOX = 197300007
+_FLOWER_GOODS = (127100004, 197100006, 172300001, 131100001)
+
+
+def _event_items(bag, result):
+    # An absent repeated field cannot prove an empty bag, even with a capacity.
+    if not isinstance(bag, dict) or not isinstance(bag.get('items'), (list, dict)):
+        return
+    inventory = project_bag(bag, equipment=False)
+    if not inventory or not inventory['capacity'] or inventory['used'] > inventory['capacity']:
+        return
+    totals = Counter()
+    for row in inventory['rows']:
+        totals[row['itemId']] += row['quantity']
+    if any(n > 2147483647 for n in totals.values()):
+        return
+    result.update(gifts=[totals[i] for i in _GIFT_IDS], stars=[totals[i] for i in _STAR_IDS],
+                  beastBoxes=totals[_BEAST_BOX], rainbowStars=totals[144500002], flowerSeals=totals[143200019])
+
+
+def _mount_level(bag):
+    if not isinstance(bag, dict):
+        return None
+    horses = bag.get('horses')
+    capacity = uint(bag.get('itemCount'), MAX_ROWS)
+    if not isinstance(horses, (dict, list)) or not capacity or not 0 < len(horses) <= capacity:
+        return None
+    levels = []
+    for row in horses.values() if isinstance(horses, dict) else horses:
+        level = uint(row.get('level'), 140) if isinstance(row, dict) else None
+        if not level:
+            return None
+        levels.append(level)
+    return max(levels)
+
+
+def event_inventory(ctx, now):
+    """No server calls. Only a verified scene and same-day counters can contribute."""
+    result = dict(mountLevel=None, horseRemaining=None, gifts=None, stars=None,
+                  beastBoxes=None, mazeOpened=None, mazeCooldownUntil=None,
+                  rainbowStars=None, flowerSeals=None, flowerWeekly=None, mazePrize=None)
+    scene = getattr(ctx, 'scene', None)
+    record = scene.get('curRecord') if isinstance(scene, dict) else None
+    if not isinstance(record, dict) or getattr(ctx, 'record', None) is not record:
+        return result
+    identity = record.get('_id')
+    session = getattr(ctx, 'session', None)
+    selected = getattr(session, 'selected', None)
+    identities = getattr(session, 'identities', None)
+    if (not isinstance(identity, str) or not identity.strip() or
+            getattr(ctx, 'bound_record', identity) != identity or
+            getattr(ctx, 'bound_rid', selected) != selected or
+            identities is not None and (not isinstance(identities, dict) or type(selected) is not int or
+                                        identities.get(selected) != identity)):
+        return result
+    resources = getattr(ctx, 'resources', None)
+    if isinstance(resources, dict) and 'rid' in resources and resources['rid'] != selected:
+        return result
+    _event_items(record.get('itemsBag'), result)
+    result['mountLevel'] = _mount_level(record.get('horseList'))
+
+    # A newer login clock alone cannot date a cached scene. Fall back only to
+    # the selected slot's readback timestamp, never to another slot or login.
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        return result
+    now = now.astimezone(CHINA)
+    stamp = wire_uint(record.get('time'), MAX_EXACT)
+    if 'time' not in record and type(selected) is int and isinstance(resources, dict) and resources.get('rid') == selected:
+        stamp = wire_uint(resources.get('observedAt'), MAX_EXACT)
+    midnight = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+    current = int(now.timestamp() * 1000)
+    if stamp is None or not midnight <= stamp < midnight + 86400000 or stamp > current + 60000:
+        return result
+
+    # Week counters are by item, not by offer. A missing list is not proof of zero purchases.
+    weekly = project_weekly_shop_purchases(record.get('weekBuyGoodsNum'))
+    if weekly is not None:
+        counts = [weekly.get(item, 0) for item in _FLOWER_GOODS]
+        if all(used <= maximum for used, maximum in zip(counts, (2, 1, 36, 10))):
+            result['flowerWeekly'] = counts
+
+    # EveryWeekManager.getEveryDayKey uses getServeDate().getDay() (Sunday 0).
+    ledger = record.get('everyWeekSetting')
+    if isinstance(ledger, dict):
+        count = uint(ledger.get(f'{identity}_{now.isoweekday() % 7}_horseCollect'), 3)
+        if count is not None:
+            result['horseRemaining'] = 3 - count
+
+    info = record.get('treasureInfo')
+    if isinstance(info, dict):
+        prize = uint(info.get('itemId'))
+        if prize is not None:
+            result['mazePrize'] = prize > 0
+        opened = info.get('openNum')
+        if isinstance(opened, list) and len(opened) <= 8:
+            numbers = [uint(n, 8) for n in opened]
+            if all(numbers) and len(set(numbers)) == len(numbers):
+                result['mazeOpened'] = numbers
+        # MazeModelManager gives relative cdTime precedence over nextTime,
+        # and stops the clock when a prize appears. Never infer a reset time.
+        until = wire_uint(info.get('nextTime'), MAX_EXACT)
+        if ('cdTime' not in info and uint(info.get('itemId', 0)) == 0 and
+                until is not None and current < until <= stamp + 86400000):
+            result['mazeCooldownUntil'] = until
+    return result
 
 
 def current_events(ctx, now):
@@ -95,10 +316,11 @@ def current_events(ctx, now):
         status('372070188', 'closed', '挑战期已结束' if reason[0] == 'EventClosed' else '挑战尚未开放',
                reason[1]) if reason else quota('372070188', cleared, 8, '目标', '已完成前 8 关。' if cleared is not None and cleared >= 8
               else f'下一关为第 {cleared+1} 关。' if cleared is not None else ''),
-        quota('372263364', weekly_used(record, 2173), JILE_LIMIT, '本周', '极乐试炼每周可获得 5 次免费奖励。'),
+        unknown('372263364', '周账本与本周已确认领奖次数冲突，请重新同步。', JILE_LIMIT)
+        if record.get('weeklyConflict') else quota('372263364', weekly_used(record, 2173), JILE_LIMIT, '本周', '极乐试炼每周可获得 5 次免费奖励。'),
         quota('RCP-014', sum(ledger.get(mid, 0) for mid in THEME_MAPS) if ledger is not None else None,
               3, '今日', f'本期主题 {theme}，所有主题共享次数。' if theme in THEMES else '轮换主题未核实，所有主题共享次数。'),
-        weekend(record, now, windows),
-        sign(record, user if isinstance(user, dict) else {}, now, windows),
+        weekend(record, now, windows, weekend_observed_at(ctx)),
+        sign(record, user, now, windows),
         gift(ctx, now, windows),
     ]

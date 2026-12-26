@@ -45,7 +45,7 @@ public static class CraftingRecipeChecks
         check("gear_all_recipes_bounds_and_random_limits",()=>
         {
             var rows=CraftingRecipeCatalog.Recipes.Where(r=>r.Kind=="equipment").ToArray();
-            Require(rows.Length==310,"coverage");
+            Require(rows.Length==317,"coverage");
             var keys=new HashSet<string>();int random=0;
             foreach(var row in rows)
             {
@@ -64,10 +64,36 @@ public static class CraftingRecipeChecks
                     ranges.Check(choices.Take(2).ToDictionary(p=>p.Key,p=>p.Value.Min))==null &&
                     ranges.Check(choices.Take(2).ToDictionary(p=>p.Key,p=>p.Value.Min),true)!=null,"random alternatives vs conflict");
             }
-            Require(keys.Count==20 && random==23,"keys and limits");
+            Require(keys.Count==20 && random==30,"keys and limits");
             var robe=GearLimits.For(212011041)!;
             Require(robe.Check(new Dictionary<string,decimal>{{"soulToughness",.05m},{"critical",.05m}})==null &&
                 robe.Check(new Dictionary<string,decimal>{{"soulToughness",.05m},{"soulCritical",.05m}})!=null,"fixed vs unavailable");
+        });
+        check("huanxiang_armor_costs_stats_and_open_roles_match_the_current_catalog", () =>
+        {
+            string[] roles = ["孙悟空", "唐三藏", "猪八戒", "沙悟净", "小白龙", "玉兔儿", "哪吒"];
+            string[] armor = ["幻响玄甲", "幻响梵裟", "幻响镇铠", "幻响风衫", "幻响云袍", "幻响音裳", "幻响灵衣"];
+            var recipes = CraftingRecipeCatalog.Recipes.Where(r => r.Suite == "幻响").ToArray();
+            Require(recipes.Length == roles.Length, "Only released armor has an available formula.");
+            for (int i = 0; i < roles.Length; i++)
+            {
+                var recipe = recipes.Single(r => r.Role == roles[i]);
+                var variant = recipe.Variants.Single();
+                var limits = GearLimits.For(recipe.ResultItemId)!;
+                Require(recipe.Kind == "equipment" && recipe.Slot == "armor" && recipe.Name == armor[i] &&
+                    recipe.Id == 119480037 + 10000 * i && recipe.ResultItemId == 212011051 + i &&
+                    variant.SoulCost == 2000 && variant.Requirements.SequenceEqual(new CraftingRequirement[]
+                    {
+                        new(recipe.Id, armor[i] + "制作书", 1, "items", true),
+                        new(102000017, "空谷枝", 195, "items", false),
+                        new(104000017, "幽弦绢", 195, "items", false)
+                    }), "Unexpected Huanxiang armor output or ingredient cost.");
+                Require(limits.Rolls == 1 && limits.Stats.Count == 10 &&
+                    limits.Stats["hpMax"] == new GearStatLimit(7089, 8624, false) &&
+                    limits.Stats["mpMax"] == new GearStatLimit(806, 1058, false) &&
+                    limits.Stats["soulToughness"] == new GearStatLimit(.03m, .05m, false) &&
+                    limits.Stats.Values.Count(s => s.Random) == 7, "Unexpected Huanxiang armor limits.");
+            }
         });
         check("craft_run_uses_only_new_output_and_stops_at_goal", () =>
         {
@@ -101,6 +127,17 @@ public static class CraftingRecipeChecks
             Require(CraftingTargets.EquipmentMatches(oneMatch,partial.Minimums,true)==false &&
                 CraftingTargets.EquipmentMatches(hit,partial.Minimums)==true &&
                 CraftingTargets.EquipmentMatches(miss,partial.Minimums)==null,"missing cannot confirm a miss");
+            foreach(bool required in new[]{true,false})
+            {
+                int craftSubmits=0;
+                var protectedProduct=run.ExecuteAsync(initial,true,_=>{
+                    if(++craftSubmits>1)throw new Exception("new protection must keep the product");
+                    return Task.FromResult(new GameInventoryActionResult("completed",Snapshot(4000,old,miss) with
+                        {SaleProtected=true,PasswordRequired=required}));
+                },()=>false,_=>{}).GetAwaiter().GetResult();
+                Require(craftSubmits==1 && protectedProduct.Produced==1 && protectedProduct.Removed==0 &&
+                    protectedProduct.Reason.Contains("已保留"),"new protection after craft");
+            }
             var afterFirst = Snapshot(4000,old,miss);
             var sold = Snapshot(4100,old);
             var steps = new Queue<(string Key,GameInventoryReadback View)>([
@@ -233,7 +270,7 @@ public static class CraftingRecipeChecks
                 compose.Variants.Any(variant =>
                     variant.Requirements.Select(row => row.ItemId).Order().SequenceEqual(firstFormula)),
                 "The treasure output, alternative formulas or ingredient bag differed from the reference recipe.");
-            Require(recipes.Count(r => r.Kind == "equipment") == 310 &&
+            Require(recipes.Count(r => r.Kind == "equipment") == 317 &&
                 recipes.Count(r => r.Kind == "treasure") == 20 &&
                 recipes.Where(r => r.Kind == "treasure").Sum(r => r.Variants.Count) == 224 &&
                 recipes.Count(r => r.Role == "通用" && r.Slot == "ornament") == 16 &&

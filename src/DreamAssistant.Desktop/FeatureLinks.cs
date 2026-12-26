@@ -19,6 +19,7 @@ public partial class MainWindow
                 catalogDungeonProfile=state.ActiveProfileId;
                 Go("farming"); break;
             case "routine":
+                if(feature.OriginalControlId==372553779 && !AlchemyOpen) { RefreshRotation(); return; }
                 routineGroup=route.Group!;
                 routineQuery=feature.OriginalControlId==372553779 ? "" : feature.Name;
                 Go("routine"); break;

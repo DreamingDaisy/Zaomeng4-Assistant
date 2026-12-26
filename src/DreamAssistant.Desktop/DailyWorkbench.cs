@@ -24,30 +24,35 @@ public partial class MainWindow
     }
     private static string DailyHint(TaskInstance task)
     {
-        var operation=DailyExecutionCatalog.Definition(task)?.Operation;
+        var operation=DailyExecutionCatalog.Definition(task)?.Operation??DailyExecutionCatalog.Find(task)?.Key;
         if(task.DefinitionId=="RCP-001" || operation=="three-stars")return "完成福星、禄星和寿星三个小游戏，通关后结算。";
         if(DailyExecutionCatalog.IsSpiral(task.Kind,task.DefinitionId)) return "次数副本，不消耗体力。全组共用每日 5 次，转轮王另有每日 1 次限制。通关领奖，请预留背包格子。"+(operation=="spiral-five"?"依次挑战前五个目标，各一次。":"按所选目标和次数执行。");
+        if(task.DefinitionId=="RCP-019")
+            return DailyExecutionCatalog.IsAllGuardian(task)
+                ? "依次挑战免费四门，未解锁或用完次数时自动跳过。南、东、北按扫荡表预留 11、10、5 格羽毛，城西需 3 格道具。仅结算城西主关，周宝箱另核。"
+                : "按所选城门结算，实际掉落以回执为准。城西主关与两仪祖巫周宝箱分开核对。";
         return operation switch {
             "dungeon-recipe"=>"按目标和阶数挑战，结算后记录材料和制作书。",
             "survival"=>"按北京时间自动续答或开始今日免费冒险，逐题按最新属性选择最高分路线。不消耗点券。",
             "yunxiao-sign"=>"仅签到当天，已签到时跳过，不补签。",
             "christmas-gift"=>"每个账号仅领取一次免费登录礼包，不购买商城礼包。",
+            "weekend-buff"=>"周五至周日核对掉宝率、灵魂、经验加成。若仍生效，无需重复领取。",
             "league-donate"=>"每次消耗 1,000 灵魂，为联盟增加贡献。",
-            "secret-shop"=>"按神秘商店第一个摊位的商品和价格购买。点券支出受预算限制。",
+            "secret-shop"=>"30 级开放。今日买满 3 次可得 10 活跃。每次按当前报价选购，只花灵魂，不花点券、不买次数。",
             "learn"=>"按拜师天数和 VIP 等级选择花费灵魂的学艺档位。",
             "arena" or "pet-arena"=>"可以设置固定场次，或用完剩余免费次数。需要追加时，可单独开启点券并设置预算。",
-            "maze"=>"按当期迷宫档期领取三份礼包。领取第二、三份前，各消耗 10,000 灵魂解除冷却。",
+            "maze"=>"最多尝试前 3 格，出奖即停。最多解除 2 次冷却，每次消耗 10,000 灵魂。",
             "sailing"=>"航海寻宝每周最多领取 3 次。按周末限制，仅在周六、周日且当期活动开放时尝试；未开放直接跳过。",
             "spend-souls"=>"默认购买 200 次至臻之火，每次花费 500 万灵魂。可调整次数，请预留背包空间。",
             "bread"=>"每次使用 1 个馒头，默认 10 次。请先开启道具消耗并设置数量上限。",
             "time-reset"=>"时光之舟每周五、周六、周日开放重置（北京时间），每天共可重置 4 次。",
-            "forum"=>"打开官方论坛签到。首次使用请先在论坛网页登录。",
+            "forum"=>"打开洪荒大劫篇官方群组。登录后可直接点页面的签到，已签到时自动识别。",
             "theme"=>"按本期主题的位置选择第 1 至第 4 关，第 4 关是主题币关。",
             "spiral-five"=>"依次挑战螺旋地狱的前五个目标，各一次。",
             "quest-wanted" or "quest-shenyu"=>"执行前重新查询，仅处理指定编号的悬赏。已接取或可交付的任务不再消耗接取次数。",
             "wanted" or "wanted-shenyu"=>"按类型接取可用悬赏，完成挑战后交付。",
             "eliminate"=>"自动选择消除组合，每轮最多 50 步。",
-            var x when x?.StartsWith("dice-")==true=>"开启道具消耗后，可使用所选类型的骰子。",
+            var x when x?.StartsWith("dice-")==true=>"开启道具消耗后，可使用所选类型的骰子；支持同步切换游戏内「是否获取丹药材料」设置。",
             "fishing"=>"按顺序进行三种垂钓。使用鱼饵前，请开启道具消耗并设置数量上限。",
             var x when x?.StartsWith("league-")==true=>"优先免费领取。开启贡献消耗后，每次额外领取花费 10 贡献。",
             _=>"运行结果会保存到「运行记录」。"
@@ -58,10 +63,10 @@ public partial class MainWindow
     {
         var definition=DailyExecutionCatalog.Definition(task);
         if(definition is null)
-        { panel.Children.Add(Text("按顺序领取免费奖励。",12,false,"MutedBrush"));return; }
+        { panel.Children.Add(Text(task.DefinitionId=="BTN-370062323"?DailyHint(task):"按顺序领取免费奖励。",12,false,"MutedBrush"));return; }
         string op=definition.Operation;var options=task.Daily;var settings=task.Settings;
         var hint=Text(DailyHint(task),12,false,"AccentBrush");hint.Margin=new(0,12,0,16);panel.Children.Add(hint);
-        if(op is "survival" or "yunxiao-sign" or "christmas-gift") return;
+        if(op is "survival" or "yunxiao-sign" or "christmas-gift" or "forum") return;
         if(task.Kind=="quest")
         {
             var action=new ComboBox { ItemsSource=new[]{"接取并完成后交付","仅接取","仅交付已完成任务"},SelectedIndex=Array.IndexOf(new[]{"complete","accept","claim"},options.TaskAction) };
@@ -73,7 +78,65 @@ public partial class MainWindow
             var mode=new ComboBox { ItemsSource=new[]{"固定次数","按当前剩余免费次数"},SelectedIndex=options.ChallengeCountMode=="available"?1:0 };
             mode.SelectionChanged+=(_,_)=>{options.ChallengeCountMode=mode.SelectedIndex==1?"available":"fixed";changed();};panel.Children.Add(Field("挑战次数方式",mode));
         }
-        if(op!="dungeon-recipe" && op is not ("three-stars" or "spiral-five" or "rescue-npc" or "fish-notes" or "fishing" or "summer-points" or "forum" or "time-reset") && !op.StartsWith("wanted") && !op.StartsWith("quest-") && !task.Values.ContainsKey("count"))
+        if(op=="secret-shop")
+        {
+            var mode=new ComboBox {ItemsSource=new[]{"补足今日 3 次购买","本轮固定购买次数"},
+                SelectedIndex=options.FillShopActivity()?0:1};
+            var preference=new ComboBox {ItemsSource=new[]{"最省灵魂","优先高摊位"},
+                SelectedIndex=options.SecretHighStall==true?1:0};
+            var number=NumberEditor(options.Count,task.InstanceId+".daily.count",
+                v=>{options.Count=v;changed();},trackDirty:false);
+            var field=Field("本轮购买次数",number);
+            var price=NumberEditor(options.SecretPriceLimit??0,task.InstanceId+".daily.shopLimit",
+                v=>{options.SecretPriceLimit=v;changed();},0,false);
+            var countBox=(TextBox)number.Children[0];
+            System.Windows.Automation.AutomationProperties.SetName(mode,"神秘商店次数方式");
+            System.Windows.Automation.AutomationProperties.SetName(preference,"神秘商店选购偏好");
+            System.Windows.Automation.AutomationProperties.SetName(countBox,"神秘商店固定次数");
+            System.Windows.Automation.AutomationProperties.SetName((TextBox)price.Children[0],"神秘商店单笔灵魂上限");
+            mode.SelectionChanged+=(_,_)=>{
+                if(mode.SelectedIndex<0)return;
+                options.SecretShopFixed=mode.SelectedIndex==1;
+                if(mode.SelectedIndex==0){countBox.Text="3";options.Count=3;}
+                field.Visibility=mode.SelectedIndex==0?Visibility.Collapsed:Visibility.Visible;
+                changed();
+            };
+            preference.SelectionChanged+=(_,_)=>{options.SecretHighStall=preference.SelectedIndex==1;changed();};
+            field.Visibility=mode.SelectedIndex==0?Visibility.Collapsed:Visibility.Visible;
+            panel.Children.Add(FormGrid([Field("次数方式",mode),Field("选购偏好",preference)]));
+            panel.Children.Add(field);
+            panel.Children.Add(Field("单笔灵魂上限（0 表示不另设上限）",price));
+            var explanation=HelpText("最省灵魂会比较当前摊位的单笔总价。优先高摊位会先选上限内已开放的最高档。没有符合条件的商品时停止购买。");
+            explanation.Margin=new(0,0,0,12);
+            panel.Children.Add(explanation);
+        }
+        if(op.StartsWith("dice-"))
+        {
+            var alchemyMode = new ComboBox
+            {
+                ItemsSource = new[] { "沿用当前存档设置", "获取丹药材料（允许掉落）", "不获取丹药材料（屏蔽掉落）" },
+                SelectedIndex = options.ReceiveAlchemyMaterials switch { true => 1, false => 2, _ => 0 }
+            };
+            System.Windows.Automation.AutomationProperties.SetName(alchemyMode, "骰子丹药材料设置");
+            alchemyMode.SelectionChanged += (_, _) =>
+            {
+                options.ReceiveAlchemyMaterials = alchemyMode.SelectedIndex switch { 1 => true, 2 => false, _ => null };
+                changed();
+            };
+            panel.Children.Add(Field("丹药材料（螺旋地狱 1–4 阶）", alchemyMode));
+            bool? currentAlchemy = AccountState.ResourceContext is { } ctx && resourceReadback?.Save == ctx.Save
+                ? resourceReadback.ReceiveAlchemyMaterials : null;
+            string currentText = currentAlchemy switch
+            {
+                true => "当前存档设置：获取丹药材料（允许掉落）。",
+                false => "当前存档设置：不获取丹药材料（已屏蔽）。",
+                _ => "当前存档设置：进入存档同步后可读取。"
+            };
+            var alchemyHint = HelpText(currentText + " 若修改此项，助手会在投掷前同步保存到游戏系统设置，并同时影响「螺旋地狱」的丹药材料掉落。");
+            alchemyHint.Margin = new(0, -6, 0, 12);
+            panel.Children.Add(alchemyHint);
+        }
+        if(op!="dungeon-recipe" && op!="secret-shop" && op is not ("three-stars" or "spiral-five" or "rescue-npc" or "fish-notes" or "fishing" or "summer-points" or "forum" or "time-reset") && !op.StartsWith("wanted") && !op.StartsWith("quest-") && !task.Values.ContainsKey("count"))
             panel.Children.Add(Field(op is "arena" or "pet-arena"?"计划次数（仅固定次数时生效）":"计划次数",NumberEditor(options.Count,task.InstanceId+".daily.count",v=>{ options.Count=v;changed(); },trackDirty:false)));
         if(op=="pet-arena")
         {
@@ -100,7 +163,13 @@ public partial class MainWindow
                     for(int n=0;n<selectors.Count;n++){selectors[n].ItemsSource=pets;selectors[n].SelectedValue=options.PetTeam[n];}
                     petStatus.Text=$"已读取 {pets.Count} 只宠物。"+(options.PetTeam.All(string.IsNullOrEmpty)?"请在上方选择三只不同的宠物。":"请核对上方三只出战宠物。");
                 }
-                catch(Exception ex) when(ex is IOException or InvalidOperationException or OperationCanceledException){petStatus.Text="宠物列表读取失败。请同步存档后再试。";}
+                catch(GameAccountSessionExpiredException)
+                {
+                    if(!accountUiClosed && AccountState.ResourceContext==context) await accountSession.LogoutAsync();
+                    petStatus.Text="游戏连接已断开，请重新登录后再读取宠物列表。";
+                }
+                catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or TimeoutException or OperationCanceledException)
+                {petStatus.Text="宠物列表读取失败。请同步存档后再试。";}
                 finally{load.IsEnabled=true;}
             };load.Loaded+=(_,_)=>{if(captureDirectory is null && !HasDailyPetReadback && AccountState.ResourceContext is not null && !materialTrialActive && !readingResources)load.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));};load.Margin=new(0,10,0,16);panel.Children.Add(load);
         }
@@ -113,27 +182,32 @@ public partial class MainWindow
         bool battle=op is "dungeon-recipe" or "theme" or "three-stars" or "spiral-five" or "rescue-npc";
         if(battle && !DailyExecutionCatalog.IsSpiral(task.Kind,task.DefinitionId))
         {
-            if(task.DefinitionId!="RCP-001" && op!="three-stars")
+            if(task.DefinitionId is not ("RCP-001" or "RCP-019") && op!="three-stars")
                 Toggle("不通关",settings.DoNotClear,v=>settings.DoNotClear=v);
             panel.Children.Add(Field("保留体力",NumberEditor(settings.ReserveStamina,task.InstanceId+".daily.reserve",v=>{settings.ReserveStamina=v;changed();},0,false)));
         }
-        if(op is "arena" or "pet-arena")
+        if(op=="secret-shop")
+            panel.Children.Add(Field("每笔购买间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false)));
+        else if(op is "arena" or "pet-arena")
             panel.Children.Add(Field("场次间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false)));
         else panel.Children.Add(FormGrid([
             Field("结算间隔 ms",SettlementEditor(task, null, changed, trackDirty: false)),
             Field("步骤间等待 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false))]));
         var budgets=new StackPanel();destination=budgets;
-        Toggle("允许使用点券",settings.AllowPointCurrency,v=>settings.AllowPointCurrency=v);
-        budgets.Children.Add(Field("本项点券上限",NumberEditor(settings.PointBudget,task.InstanceId+".daily.points",v=>{settings.PointBudget=v;changed();},0,false)));
-        Toggle("允许消耗道具",options.AllowItems,v=>options.AllowItems=v);
-        budgets.Children.Add(Field("道具消耗数量上限",NumberEditor(options.ItemLimit,task.InstanceId+".daily.items",v=>{options.ItemLimit=v;changed();},0,false)));
-        Toggle("允许消耗联盟贡献",options.AllowContribution,v=>options.AllowContribution=v);
-        budgets.Children.Add(Field("贡献消耗上限",NumberEditor(options.ContributionBudget,task.InstanceId+".daily.contribution",v=>{options.ContributionBudget=v;changed();},0,false)));
+        if(op!="secret-shop")
+        {
+            Toggle("允许使用点券",settings.AllowPointCurrency,v=>settings.AllowPointCurrency=v);
+            budgets.Children.Add(Field("本项点券上限",NumberEditor(settings.PointBudget,task.InstanceId+".daily.points",v=>{settings.PointBudget=v;changed();},0,false)));
+            Toggle("允许消耗道具",options.AllowItems,v=>options.AllowItems=v);
+            budgets.Children.Add(Field("道具消耗数量上限",NumberEditor(options.ItemLimit,task.InstanceId+".daily.items",v=>{options.ItemLimit=v;changed();},0,false)));
+            Toggle("允许消耗联盟贡献",options.AllowContribution,v=>options.AllowContribution=v);
+            budgets.Children.Add(Field("贡献消耗上限",NumberEditor(options.ContributionBudget,task.InstanceId+".daily.contribution",v=>{options.ContributionBudget=v;changed();},0,false)));
+        }
         var policy=new ComboBox { ItemsSource=new[]{"跳过当前任务，继续下一项","停止整份方案"},SelectedIndex=settings.OnInsufficient=="stop"?1:0 };
         policy.SelectionChanged+=(_,_)=>{settings.OnInsufficient=policy.SelectedIndex==1?"stop":"skip";changed();};budgets.Children.Add(Field("资源或消耗权限不足时",policy));
-        panel.Children.Add(new Expander { Header="消耗与预算",Content=budgets,IsExpanded=settings.AllowPointCurrency || options.AllowItems || options.AllowContribution,Margin=new(0,8,0,16) });
+        panel.Children.Add(new Expander { Header=op=="secret-shop"?"资源不足处理":"消耗与预算",Content=budgets,IsExpanded=settings.AllowPointCurrency || options.AllowItems || options.AllowContribution,Margin=new(0,8,0,16) });
         destination=panel;
-        if(task.DefinitionId=="RCP-019")Toggle("每次挑战后分解白、蓝、紫品质羽毛",options.DisassembleFeathers,v=>options.DisassembleFeathers=v);
+        if(task.DefinitionId=="RCP-019")Toggle("每次挑战后自动分解低品质羽毛（雪鸟绿、蓝凫蓝、紫燕紫）",options.DisassembleFeathers,v=>options.DisassembleFeathers=v);
         if(op=="three-stars")Toggle("挑战前提升福禄寿难度",options.UpgradeDifficulty,v=>options.UpgradeDifficulty=v);
     }
 
@@ -144,8 +218,8 @@ public partial class MainWindow
         BuildDailyOptions(dialog.Body,task,()=>{});
         dialog.AddAction("取消",DialogChoice.Cancel);
         void Finish(DialogChoice choice){ if(!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task))return;validator.RequireValid(new RoutinePlan { Tasks=[task] });dialog.Finish(choice); }
-        var join=Button("加入执行方案",()=>Finish(DialogChoice.Primary),!runDirect);dialog.Actions.Children.Add(join);
-        var run=Button("单独启动",()=>Finish(DialogChoice.Secondary),runDirect);dialog.Actions.Children.Add(run);
+        var join=Button("加入执行方案",()=>Finish(DialogChoice.Primary),!runDirect);join.Margin=new(8,0,0,0);dialog.Actions.Children.Add(join);
+        var run=Button("单独启动",()=>Finish(DialogChoice.Secondary),runDirect);run.Margin=new(8,0,0,0);dialog.Actions.Children.Add(run);
         dialog.ShowDialog();inputErrors.RemoveWhere(k=>k.StartsWith(task.InstanceId.ToString(),StringComparison.Ordinal));
         if(dialog.Choice==DialogChoice.Primary)AddToCurrentPlan(task);
         else if(dialog.Choice==DialogChoice.Secondary)StartStandalone(task);
@@ -157,14 +231,23 @@ public partial class MainWindow
         if(materialTrialActive || readingResources || AccountState.Busy || AccountState.Account is not { } account || AccountState.ResourceContext is not { } context)
         {Notice("进入存档后可读取任务。若有操作正在进行，请完成后再试。");return;}
         readingResources=true;
-        RefreshMaterialIndicators();
         QuestOverview board;
         try
         {
+            RefreshMaterialIndicators();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
             board=await accountAdapter.ReadQuestOverviewAsync(account,context.Save,timeout.Token);
         }
-        catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or TimeoutException or GameAccountSessionExpiredException)
+        catch(GameAccountSessionExpiredException)
+        {
+            if(!accountUiClosed && AccountState.ResourceContext==context)
+            {
+                await accountSession.LogoutAsync();
+                Notice("游戏连接已断开，请重新登录后再读取任务。");
+            }
+            return;
+        }
+        catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or TimeoutException)
         {if(!accountUiClosed)Notice("本次任务列表未能核对，请同步资源后重新读取。");return;}
         finally {readingResources=false;if(!accountUiClosed)RefreshMaterialIndicators();}
         if(!accountUiClosed && AccountState.ResourceContext==context)

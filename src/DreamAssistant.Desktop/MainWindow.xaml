@@ -140,7 +140,25 @@
             </StackPanel>
           </DockPanel>
         </Border>
-        <Grid x:Name="PageHost" Grid.Column="1" Margin="24,20,24,16"/>
+        <Grid Grid.Column="1">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border x:Name="RecoveryBanner" Grid.Row="0" Visibility="Collapsed" Margin="24,14,24,0" Padding="14,10"
+                  CornerRadius="10" Background="{DynamicResource ErrorTintBrush}" BorderBrush="{DynamicResource ErrorBrush}" BorderThickness="1">
+            <DockPanel LastChildFill="True">
+              <Button x:Name="RecoveryBannerAction" DockPanel.Dock="Right" Content="同步并解锁" Style="{StaticResource AccentTintButton}"
+                      Margin="12,0,0,0" Padding="12,5" FontSize="12" VerticalAlignment="Center" Click="RecoveryBannerActionClicked"/>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="7" Height="7" Fill="{DynamicResource ErrorBrush}" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="RecoveryBannerText" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Grid x:Name="PageHost" Grid.Row="1" Margin="24,20,24,16"/>
+        </Grid>
         <Border x:Name="MonitorDrawer" Grid.Column="2" Width="288" Visibility="Collapsed" Background="{DynamicResource CardBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="16,12,14,12">
           <DockPanel x:Name="MonitorHost"/>

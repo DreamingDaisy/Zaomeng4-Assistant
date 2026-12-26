@@ -17,7 +17,7 @@ public static class ShopPreviewChecks
         check("shop_preview_preserves_store_partitions_offer_ids_and_prices", () =>
         {
             var offers = ShopPreviewCatalog.Offers;
-            Require(ShopPreviewCatalog.SourceDate == new DateOnly(2026, 11, 14));
+            Require(ShopPreviewCatalog.SourceDate == new DateOnly(2026, 12, 21));
             Require(offers.Count == 96 && offers.Count(o => o.Shop == "souls") == 39 &&
                 offers.Count(o => o.Shop == "mid-autumn") == 37 && offers.Count(o => o.Shop == "theme") == 20);
             Require(offers.Single(o => o.Id == 4101) is { Shop: "mid-autumn", Price: 160, Quantity: 1 });
@@ -59,14 +59,65 @@ public static class ShopPreviewChecks
             var offer = ShopPreviewCatalog.Offers.Single(o => o.Id == 13008);
             var bag = new GameInventoryReadback(new("fixture", "fixture", "fixture", "fixture"), now,
                 new(10, 1, [Item(143200009, 80)]), null, WeeklyShopPurchases: new Dictionary<uint, uint>(),
-                ShopKeys: new Dictionary<uint,string> { [13008] = Guid.NewGuid().ToString("N") });
+                ShopKeys: new Dictionary<uint,string> { [13008] = Guid.NewGuid().ToString("N") },
+                ShopStageAccess: new Dictionary<uint,bool> { [1025]=true });
             Require(offer.ExchangeBlocker(bag, 1, now) == null);
+            Require(offer.ExchangeBlocker(bag with { UnverifiedShopIds=new HashSet<uint>{13008} },1,now)?.Contains("仅可预览")==true);
+            Require(offer.ExchangeBlocker(bag with { UnverifiedShopIds=new HashSet<uint>{13009} },1,now)==null);
             Require(offer.ExchangeBlocker(bag, 2, now) != null);
             Require(offer.ExchangeBlocker(bag with { WeeklyShopPurchases=null }, 1, now) != null);
             Require(offer.ExchangeBlocker(bag with { SaleProtected=true }, 1, now) != null);
             Require((offer with { Id=13009 }).ExchangeBlocker(bag, 1, now) != null);
             Require((offer with { Price=81 }).ExchangeBlocker(bag, 1, now) != null);
             Require((offer with { EndsAt=now.AddSeconds(-1) }).ExchangeBlocker(bag, 1, now) != null);
+        });
+        check("shop_dungeon_gate_is_bound_to_the_offer_and_preserves_unknown", () =>
+        {
+            var now = DateTimeOffset.Parse("2026-12-26T12:00:00+08:00");
+            var offers = ShopPreviewCatalog.Offers;
+            var bag = new GameInventoryReadback(new("p","a","s","2"), now,
+                new(8,1,[Item(143200009,80)]), null, Souls:10_000_000,
+                WeeklyShopPurchases:new Dictionary<uint,uint>(),
+                ShopKeys:offers.ToDictionary(o=>o.Id,_=>Guid.NewGuid().ToString("N")));
+            var first = offers.Single(o=>o.Id==45);
+            var cheap = offers.Single(o=>o.Id==13008);
+            var full = offers.Single(o=>o.Id==13009);
+            Require(first.ExchangeBlocker(bag,1,now)?.Contains("通关记录未读取")==true);
+            var early = bag with {ShopStageAccess=new Dictionary<uint,bool>{{1,true},{1025,false}}};
+            Require(first.ExchangeBlocker(early,1,now)==null &&
+                cheap.ExchangeBlocker(early,1,now)?.Contains("孤魂岭 Boss 房")==true &&
+                full.ExchangeBlocker(early,1,now)?.Contains("孤魂岭 Boss 房")==true);
+            var passed = early with {ShopStageAccess=new Dictionary<uint,bool>{{1,true},{1025,true}}};
+            Require(offers.All(o=>o.StageBlocker(passed)==null));
+            Require(offers.Count(o=>o.StageBlocker(early)!=null)==2 &&
+                offers.Count(o=>o.StageBlocker(bag)==null)==3);
+            var bought = passed with { WeeklyShopPurchases=new Dictionary<uint,uint>{{cheap.ItemId,1}} };
+            Require(cheap.ExchangeBlocker(bought,1,now)!=null && full.ExchangeBlocker(bought,1,now)==null);
+        });
+        check("shop_total_and_weekly_caps_use_independent_keys_and_readbacks", () =>
+        {
+            var now = DateTimeOffset.Parse("2026-12-26T12:00:00+08:00");
+            var offer = ShopPreviewCatalog.Offers.Single(o=>o.Id==13007);
+            var bag = new GameInventoryReadback(new("p","a","s","3"),now,
+                new(8,1,[Item(143200009,5000)]),null,
+                ShopStageAccess:new Dictionary<uint,bool>{{1,true}},
+                ShopKeys:new Dictionary<uint,string>{{offer.Id, Guid.NewGuid().ToString("N")}});
+            Require(offer.RemainingForOffer(bag)==null && offer.ExchangeBlocker(bag,1,now)?.Contains("本档已购记录未读取")==true);
+            var fresh=bag with { ShopPurchases=new Dictionary<uint,uint>() };
+            Require(offer.RemainingForOffer(fresh)==1 && offer.ExchangeBlocker(fresh,1,now)==null);
+            var capped=bag with { ShopPurchases=new Dictionary<uint,uint>{{offer.Id,1}} };
+            Require(offer.RemainingForOffer(capped)==0 && offer.ExchangeBlocker(capped,1,now)!=null &&
+                offer.ConfirmedLimits(fresh,capped) && !offer.ConfirmedLimits(fresh,bag) &&
+                !offer.ConfirmedLimits(fresh,capped with { ShopPurchases=new Dictionary<uint,uint>{{offer.Id,2}} }) &&
+                !offer.ConfirmedLimits(fresh,capped with { Save=bag.Save with { SaveId="4" } }));
+            var both=offer with {PurchaseLimit=3,WeeklyLimit=4};
+            var first=capped with { WeeklyShopPurchases=new Dictionary<uint,uint>{{offer.ItemId,1}} };
+            var next=first with { ShopPurchases=new Dictionary<uint,uint>{{offer.Id,2}},
+                WeeklyShopPurchases=new Dictionary<uint,uint>{{offer.ItemId,2}} };
+            Require(both.RemainingThisWeek(first)==3 && both.RemainingForOffer(first)==2 &&
+                both.ExchangeBlocker(first,2,now)==null && both.ExchangeBlocker(first,3,now)!=null);
+            Require(both.ConfirmedLimits(first,next) && !both.ConfirmedLimits(first,next with {ShopPurchases=first.ShopPurchases}) &&
+                !both.ConfirmedLimits(first,next with {WeeklyShopPurchases=first.WeeklyShopPurchases}));
         });
         check("shop_weekly_remaining_uses_item_id_and_preserves_missing_state", () =>
         {

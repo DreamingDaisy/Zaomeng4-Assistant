@@ -31,7 +31,13 @@ public partial class MainWindow
         if (!EditsValid()) return;
         var profile=state.ActiveProfile;
         var context=AccountState.ResourceContext;
+        var now=RoutineNow;
         var plan=QuickDailyPlan.Draft(catalog,profile,context?.Save);
+        var visibleTasks=VisibleRoutineCatalog.VisibleTasks(plan,now);
+        var visibleIds=visibleTasks.Select(t=>t.DefinitionId).ToHashSet();
+        RoutinePlan? confirmedPlan=null;
+        string? confirmedCosts=null;
+        RoutinePlan ExecutionPlan(RoutineMoment at)=>QuickDailyPlan.ForExecution(plan,at);
         bool SameContext()=>ReferenceEquals(profile,state.ActiveProfile) && AccountState.ResourceContext==context;
         var dialog=new AppDialog(this,"一键日常 · "+profile.Name,Math.Min(950,SystemParameters.WorkArea.Width-20));
         string scope=context==null ? "离线模板 · 首次进入的存档可沿用任务选择和次数，执行需进入存档。" :
@@ -69,28 +75,29 @@ public partial class MainWindow
         dialog.Actions.Children.Add(save);
         dialog.Actions.Children.Add(start);
         string? Reason()=>invalid.Count>0 ? "请修正次数，允许 1 至 10000。" :
-            QuickDailyPlan.Unavailable(plan)??CurrentPlanBlocker(plan);
+            QuickDailyPlan.Unavailable(ExecutionPlan(now))??CurrentPlanBlocker(ExecutionPlan(now));
         void Refresh()
         {
-            int enabled=plan.Tasks.Count(t=>t.Enabled);
+            int enabled=visibleTasks.Count(t=>t.Enabled);
             foreach(var (item,row) in rows)
-                row.Visibility=(!selected.IsChecked.GetValueOrDefault() || item.Enabled) &&
-                    TaskLabel(item).Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase) || invalid.Contains(item)
+                row.Visibility=visibleIds.Contains(item.DefinitionId) &&
+                    ((!selected.IsChecked.GetValueOrDefault() || item.Enabled) &&
+                    TaskLabel(item).Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase) || invalid.Contains(item))
                     ? Visibility.Visible : Visibility.Collapsed;
             foreach(var (task,box) in countFields)
             {
-                var hint=DailyExecutionCatalog.RoundHint(task);
+                var hint=task.DefinitionId=="RCP-020" ? DailyExecutionCatalog.RouteHint(task) : DailyExecutionCatalog.RoundHint(task);
                 box.IsEnabled=invalid.Contains(task) || !DailyExecutionCatalog.FixedRounds(task);
                 box.ToolTip=hint??"次数（1 至 10000）";
                 roundLabels[task].Text=hint??"";
                 roundLabels[task].Visibility=hint==null ? Visibility.Collapsed : Visibility.Visible;
             }
             var reason=Reason();
-            status.Text=$"已选 {enabled}/{plan.Tasks.Count} 项  ·  "+(reason??"按下列顺序执行，开始前请核对消耗。");
+            status.Text=$"已选 {enabled}/{visibleTasks.Count} 项  ·  "+(reason??"按下列顺序执行，开始前请核对消耗。");
             save.IsEnabled=invalid.Count==0 && SameContext();
             start.IsEnabled=captureDirectory==null && context!=null && reason==null && context==AccountState.ResourceContext;
         }
-        foreach(var task in plan.Tasks)
+        foreach(var task in visibleTasks)
         {
             var line=Columns(new GridLength(198),new GridLength(1,GridUnitType.Star),new GridLength(92),new GridLength(78));
             var check=new CheckBox {Content=TaskLabel(task),IsChecked=task.Enabled,VerticalAlignment=VerticalAlignment.Center};
@@ -118,7 +125,7 @@ public partial class MainWindow
                     picker.SelectionChanged+=(_,_)=>{
                         if (adjustingTier) return;
                         if (picker.SelectedItem is not ChoiceOption { IsSelectable:true } value)
-                        { picker.SelectedValue=task.Values[field.Key];return; }
+                        { adjustingTier=true; picker.SelectedValue=task.Values[field.Key]; adjustingTier=false; return; }
                         task.Values[field.Key]=value.Index;
                         if (tier!=null && field.Key=="target")
                         {
@@ -154,6 +161,19 @@ public partial class MainWindow
                 var note=HelpText(DailyExecutionCatalog.IsPrepared(task) ? DailyHint(task) : "按顺序领取免费奖励。");
                 note.VerticalAlignment=VerticalAlignment.Center;
                 Add(line,note,1);
+            }
+            if(task.DefinitionId=="RCP-007" && DailyExecutionCatalog.Blocker(task)!=null)
+            {
+                var reset=Button("用今日免费",()=>{});
+                reset.Padding=new(4,4,4,4);
+                reset.ToolTip="仅重设本条的旧答题选项和资源授权。";
+                reset.Click+=(_,_)=>{
+                    task.Daily=DailyExecutionCatalog.Defaults(task.Kind,task.DefinitionId);
+                    task.Settings=DailyExecutionCatalog.DefaultSettings(task.Kind,task.DefinitionId);
+                    reset.Visibility=Visibility.Collapsed;
+                    Refresh();
+                };
+                Add(line,reset,3);
             }
             if (DailyExecutionCatalog.IsPrepared(task) && task.DefinitionId!="RCP-007")
             {
@@ -196,23 +216,53 @@ public partial class MainWindow
             });
         }
         save.Click+=(_,_)=>{ if (Commit()) dialog.Finish(DialogChoice.Primary); };
+        bool ReconcileWindow(RoutineMoment freshNow, string[] expectedIds, out RoutinePlan executable)
+        {
+            executable = ExecutionPlan(freshNow);
+            var activeIds = executable.Tasks.Where(t => t.Enabled).Select(t => t.DefinitionId).ToArray();
+            if (activeIds.SequenceEqual(expectedIds)) return true;
+            now = freshNow;
+            visibleTasks = VisibleRoutineCatalog.VisibleTasks(plan, now);
+            visibleIds = visibleTasks.Select(t => t.DefinitionId).ToHashSet();
+            Refresh();
+            AppDialog.ShowMessage(dialog, "活动档期已变化", "日期跨日后部分限时日常已到期并从本次执行中移除，请重新核对已选项目后再点「开始执行」。");
+            return false;
+        }
         start.Click+=(_,_)=>{
             if (captureDirectory!=null || context==null || context!=AccountState.ResourceContext || Reason()!=null) return;
-            var tasks=plan.Tasks.Where(t=>t.Enabled).ToList();
+            var beforeIds=visibleTasks.Where(t=>t.Enabled).Select(t=>t.DefinitionId).ToArray();
+            if (!ReconcileWindow(RoutineNow, beforeIds, out var executable)) return;
+            var tasks=executable.Tasks.Where(t=>t.Enabled).ToList();
             if (!tasks.All(CheckDailyTeam)) return;
-            var warnings=tasks.Where(t=>QuickDailyPlan.ExtraCosts(t)!=null)
-                .Select(t=>TaskLabel(t)+" · "+QuickDailyPlan.ExtraCosts(t)).ToList();
-            var confirm=AppDialog.Message(dialog,"确认执行一键日常",
+            var warnings=PlanSafety.Preview(executable,CostLabel);
+            var confirm=AppDialog.Review(dialog,"确认执行一键日常",
                 $"本地档案 {profile.Name} · {IdentityLabel(AccountState.Account?.DisplayName)} · {IdentityLabel(AccountState.SelectedSave?.CharacterName)}\n"+
                 string.Join(" → ",tasks.Select(t=>t.DefinitionId=="RCP-020" || DailyExecutionCatalog.RoundHint(t)!=null ? TaskLabel(t)+"（"+Summary(t)+"）" : TaskLabel(t)))+"\n\n将保存本次配置并执行，可能消耗体力、灵魂和挑战次数。"+
-                (warnings.Count==0?"":"\n额外授权与设置\n"+string.Join("\n",warnings)),
-                "保存并执行",cancel:"取消");
+                (warnings==null?"":"\n\n消耗与存档变更\n"+warnings),
+                "保存并执行");
             confirm.ShowDialog();
-            if (confirm.Choice==DialogChoice.Primary && context==AccountState.ResourceContext && Reason()==null && Commit())
-                dialog.Finish(DialogChoice.Secondary);
+            if (confirm.Choice==DialogChoice.Primary && context==AccountState.ResourceContext && Reason()==null)
+            {
+                if (!ReconcileWindow(RoutineNow, beforeIds, out var postConfirm)) return;
+                if (Commit())
+                {
+                    confirmedPlan=postConfirm;
+                    confirmedCosts=warnings;
+                    dialog.Finish(DialogChoice.Secondary);
+                }
+            }
         };
-        Refresh();dialog.ShowDialog();
-        if (dialog.Choice==DialogChoice.Secondary && context!=null && SameContext())
-            await StartDungeonPlanAsync(plan);
+        void UpdateRotation()
+        {
+            now = RoutineNow;
+            visibleTasks = VisibleRoutineCatalog.VisibleTasks(plan, now);
+            visibleIds = visibleTasks.Select(t=>t.DefinitionId).ToHashSet();
+            Refresh();
+        }
+        RotationChanged += UpdateRotation;
+        try { Refresh(); dialog.ShowDialog(); }
+        finally { RotationChanged -= UpdateRotation; }
+        if (dialog.Choice==DialogChoice.Secondary && confirmedPlan!=null && context!=null && SameContext())
+            await StartDungeonPlanAsync(confirmedPlan, confirmedCosts: confirmedCosts);
     }
 }

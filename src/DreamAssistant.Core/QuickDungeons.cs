@@ -9,17 +9,45 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
     public override string ToString() => Label;
     private static readonly Lazy<Dictionary<int,MainlinePreview>> Previews=new(()=>
         LocalGameTables.Read<Dictionary<int,MainlinePreview>>("mainline-previews"));
-    public MainlinePreview? Details=>Previews.Value.TryGetValue(Map.MapId,out var p) &&
-        Map.ControlId==p.Control && Map.Name==p.Name && Map.SpecialEntranceId==0 ? p : null;
+    // A shared map number does not imply the same entrance or loot table.
+    public bool IsMainline => Previews.Value.TryGetValue(Map.MapId,out var p) &&
+        Map.ControlId == p.Control && Map.Name == p.Name && Map.SpecialEntranceId == 0;
+    private static readonly Lazy<HashSet<(uint Control,int Map,string Variant)>> Known = new(() =>
+        DungeonExecutionCatalog.Maps.Select(m => (m.ControlId,m.MapId,"default"))
+            .Concat(ActivityExecutionCatalog.Variants.Select(v => (v.ControlId,v.Map.MapId,v.Id))).ToHashSet());
+
+    public DungeonDropPreview? Drops => Known.Value.Contains((Map.ControlId, Map.MapId, VariantId))
+        ? DungeonDropCatalog.Find(Map) : null;
+    public MainlinePreview? Details => Drops is { } d
+        ? new(Map.Name, Map.ControlId, d.BossName, string.Join("、", d.Items)) : null;
+
     public bool Matches(string term)
     {
         var text=term.Trim();
-        return text.Length==0 || $"{Map.MapId} {Label} {Details?.Boss} {Details?.Reward}"
-            .Contains(text,StringComparison.OrdinalIgnoreCase);
+        if (text.Length == 0) return true;
+        var p = Details;
+        return $"{Map.MapId} {Label} {Map.Name} {p?.Boss} {p?.Reward}".Contains(text,StringComparison.OrdinalIgnoreCase);
     }
-    public string Description=>Details is {} p ? $"BOSS  {p.Boss}\n副本奖励  {p.Reward}"+
-        (Map.RouteLabel is {} route ? $"\n本轮路线  {route}" : "") :
-        "当前关卡未收录 BOSS 和奖励配置。";
+    private string? EventNote(RoutineMoment now) =>
+        Drops != null ? BeastInvasion.ForRoute(Map, now) : null;
+
+    public bool Matches(string term, RoutineMoment now)
+    {
+        if (Matches(term)) return true;
+        var text = term.Trim();
+        return ("凶兽入侵".Contains(text, StringComparison.Ordinal) || "凶兽宝箱".Contains(text, StringComparison.Ordinal))
+            && EventNote(now) != null;
+    }
+
+    public string DescriptionAt(RoutineMoment now) =>
+        EventNote(now) is { } note ? Description + "\n" + note : Description;
+
+    public string Description => Details is { } p
+        ? (p.Boss.Length > 0 ? $"BOSS  {p.Boss}\n" : "") + $"副本奖励  {p.Reward}" +
+            (Map.RouteLabel is { } route ? $"\n本轮路线  {route}" : "") +
+            (Drops?.Note is { Length: > 0 } note && Map.RouteLabel?.Contains(note) != true ? "\n"+note : "") +
+            (RohanLevels.Equipment(Map.MapId) is { } gear ? "\n可携带法宝  "+gear : "")
+        : "当前关卡未收录 BOSS 和奖励配置。";
 
     public static QuickStage[] Options(Catalog catalog)
     {
@@ -89,14 +117,21 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
     public static string Preview(IEnumerable<QuickStage> stages)=>string.Join(Environment.NewLine,stages.Select(s=>
         $"{s.Map.MapId:00}  {s.Map.Name}"+(s.Details is {} p ? $"  ·  BOSS {p.Boss}  ·  副本奖励 {p.Reward}" : "")+s.RoutePreview()));
 
-    public static RoutinePlan ClearRange(Catalog catalog, int first, int last,int delayMs=1000)
+    private static QuickStage[] MainlineRange(Catalog catalog, int first, int last)
     {
         var range = Mainline(catalog).Where(s => s.Map.MapId >= first && s.Map.MapId <= last).ToArray();
         if (first < 1 || last > 66 || first > last ||
             !range.Select(s => s.Map.MapId).SequenceEqual(Enumerable.Range(first, last - first + 1)))
             throw new ArgumentException("主线顺序不完整，请重新选择范围。");
-        return new() { Name = $"一键通关 · {first}–{last}", Tasks = range.Select(s => s.TaskFor(1, true,delayMs)).ToList() };
+        return range;
     }
+
+    public static int RecommendedClearRangeDelayMs(Catalog catalog, int first, int last) =>
+        Math.Max(3000, MainlineRange(catalog, first, last).Max(s => MapEligibilityCatalog.RecommendedSettlementMs(s.Map)));
+
+    public static RoutinePlan ClearRange(Catalog catalog, int first, int last, int delayMs = 3000) =>
+        new() { Name = $"一键通关 · {first}–{last}", Tasks = MainlineRange(catalog, first, last)
+            .Select(s => s.TaskFor(1, true, Math.Max(delayMs, MapEligibilityCatalog.RecommendedSettlementMs(s.Map)))).ToList() };
 }
 
 public sealed record QuickOrigin(Guid ProfileId,int Slot,string? SaveScope=null);
@@ -121,7 +156,18 @@ public sealed record QuickCompletion(DungeonExecutionRecord Run,GameResourceRead
         return $"耗时 {(long)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00}.{span.Milliseconds/100}";
     }
 
-    public static (int First,int Last)? Unconfirmed(QuickOrigin source,QuickStage[] options,IEnumerable<DungeonExecutionRecord> records)
+    public static string? InterruptedSouls(QuickOrigin source,IEnumerable<DungeonExecutionRecord> records)
+    {
+        if(source.Slot!=-1 || string.IsNullOrWhiteSpace(source.SaveScope))return null;
+        var last=records.Where(r=>r.QuickSource==source).OrderByDescending(r=>r.StartedAt).FirstOrDefault();
+        if(last==null || last.Status is "completed" or "running")return null;
+        int unverified=last.Tasks.Sum(t=>Math.Max(0,t.Attempts-t.Confirmed));
+        return $"上次同存档刷灵魂 · 已确认 {last.Confirmed} 次，已尝试但未确认成功 {unverified} 次。" +
+            "请核对进度和余额。皇宫悬赏需重新查询并勾选，不会自动重试。";
+    }
+
+    public static (int First,int Last)? Unconfirmed(QuickOrigin source,QuickStage[] options,IEnumerable<DungeonExecutionRecord> records,
+        bool neverAttemptedOnly=false)
     {
         if(source.Slot!=0 || string.IsNullOrWhiteSpace(source.SaveScope))return null;
         var latest=records.Where(r=>r.QuickSource==source).OrderByDescending(r=>r.StartedAt).FirstOrDefault();
@@ -136,7 +182,14 @@ public sealed record QuickCompletion(DungeonExecutionRecord Run,GameResourceRead
             if(step.Confirmed!=1)first??=offset+i;
             else if(first!=null)return null;
         }
-        return first is {} index ? (index,offset+latest.Tasks.Count-1) : null;
+        if (first!=null && neverAttemptedOnly)
+        {
+            int index=first.Value-offset;
+            while(index<latest.Tasks.Count && latest.Tasks[index].Attempts!=0)index++;
+            if(index>=latest.Tasks.Count || latest.Tasks.Skip(index).Any(t=>t.Attempts!=0 || t.Status!="waiting"))return null;
+            first=offset+index;
+        }
+        return first is {} start ? (start,offset+latest.Tasks.Count-1) : null;
     }
 }
 
@@ -155,18 +208,20 @@ public static class QuickDrops
         if (!string.IsNullOrWhiteSpace(run.Reason)) lines.Add(run.Reason);
         string Items(IEnumerable<MaterialDrop> drops)=>string.Join("、",drops.GroupBy(d=>d.ItemId)
             .Select(g=>$"{g.First().DisplayName} × {g.Sum(d=>(long)d.Quantity)}"));
+        var rows=rounds.Where(r=>r.BatchId==run.BatchId && r.TaskId==task.TaskId).ToList();
+        var warning=DropHistory.Warning(run,rows);
         if (run.Drops.Count!=0) lines.Add("已记录合计  "+Items(run.Drops));
-        else if (run.UnknownDropRounds==0 && task.Confirmed>0 && run.Status=="completed") lines.Add("已确认无物品掉落。");
-        if (run.UnknownDropRounds>0) lines.Add("部分掉落明细未读取，合计可能不完整。");
-        var grouped=rounds.Where(r=>r.BatchId==run.BatchId && r.TaskId==task.TaskId)
-            .GroupBy(r=>r.Round).OrderByDescending(g=>g.Key).ToList();
-        if (grouped.Count<task.Attempts) lines.Add("历史明细仅保留最近 100 条结算记录，部分轮次缺失。");
+        else if (warning==null && task.Confirmed>0 && run.Status=="completed") lines.Add("已确认无物品掉落。");
+        if (warning!=null) lines.Add(warning);
+        var grouped=rows.GroupBy(r=>r.Round).OrderByDescending(g=>g.Key).ToList();
         foreach(var g in grouped)
         {
             var drops=Items(g.Where(r=>r.Confirmed).SelectMany(r=>r.Drops??[]));
-            bool unknown=g.Any(r=>!r.Confirmed || r.Drops==null || r.PartialDropDetails);
+            bool missing=DropHistory.MissingStages(g);
+            bool unknown=missing || g.Any(r=>!r.Confirmed || r.Drops==null || r.PartialDropDetails);
             string detail=drops.Length>0 ? drops : unknown ? "" : "无物品掉落";
-            lines.Add($"第 {g.Key} 轮 · {detail}"+(unknown ? "（明细未确认完整）" : ""));
+            var suffix=missing ? "（仅含保留阶段，非整轮合计）" : unknown ? "（明细未确认完整）" : "";
+            lines.Add($"第 {g.Key} 轮 · {detail}"+suffix);
         }
         return string.Join(Environment.NewLine,lines);
     }

@@ -44,9 +44,13 @@ public sealed record CaptureReleaseScreen(ReleaseCue Cue,EntryPoint? Point=null,
         return blocked;
     }
 
+    public static bool HasFilter(CompanionCaptureSettings rule,bool mount) =>
+        rule.Health is >0 || rule.Attack is >0 || rule.Defense is >0 ||
+        !mount && (rule.BabyOnly || rule.Potential is >0 || rule.Bone is >0 || rule.Spirit is >0);
+
     public static bool Eligible(GameCompanion row,CaptureSpecies target,CompanionCaptureSettings rule)
     {
-        if(rule.Target!=target.Name || target.ExceedsRange(rule) || row.SpeciesName!=target.Name ||
+        if(rule.Target!=target.Name || target.ExceedsRange(rule) || !HasFilter(rule,target.Mount) || row.SpeciesName!=target.Name ||
             (!target.Mount && !row.IsBaby.HasValue) || rule.Evaluate(row,target.Mount)!=null)return false;
         var bounds=CaptureRanges.For(target).ForResult(row.IsBaby);
         uint?[] values=[row.HealthAptitude,row.AttackAptitude,row.DefenseAptitude,row.Potential,row.Bone,row.Spirit];

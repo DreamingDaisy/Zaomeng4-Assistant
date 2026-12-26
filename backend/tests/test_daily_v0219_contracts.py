@@ -71,7 +71,8 @@ class DailyContractRegressionTests(unittest.TestCase):
         j=job('RCP-005',ctx=ctx);secret(j)
         self.assertEqual(ctx.calls[-1],('scene.itemHandler.secretShop',{'type':1,'stallId':1}))
         self.assertEqual(j.souls,int(quote['consumeSpirit']))
-        self.assertEqual(j.reward_parts[0][0]['itemId'],int(quote['itemId']))
+        self.assertFalse(j.reward_parts)
+        self.assertTrue(j.secret_pending and j.unknown_rewards==1)
 
     def test_liveness_weekly_reward_type_and_state_gates_match_public_client(self):
         for name in ('liveness-recipe','liveness-shortcut'):

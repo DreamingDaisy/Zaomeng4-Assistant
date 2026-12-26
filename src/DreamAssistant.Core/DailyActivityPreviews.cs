@@ -99,11 +99,14 @@ public static class SurvivalPreview
         Data.Value.Questions.Select(question => new SurvivalQuestionReference(question.Id, question.Label)).ToArray());
     public static bool HasQuestion(int id) => Questions.Value.ContainsKey(id);
 
-    public static SurvivalRoute? Solve(IReadOnlyList<int> ids, SurvivalAttributes initial)
+    // A supplied path is a local comparison only. It is never used by the online task.
+    public static SurvivalRoute? Solve(IReadOnlyList<int> ids, SurvivalAttributes initial, IReadOnlyList<int>? choices = null)
     {
         if (ids.Count is < 1 or > 10 || ids.Any(id => !HasQuestion(id))) throw new ArgumentException("题目序列无效。", nameof(ids));
         if (Enumerable.Range(0, 6).Any(stat => initial[stat] is < 0 or > 1000))
             throw new ArgumentOutOfRangeException(nameof(initial));
+        if (choices!=null && (choices.Count!=ids.Count || choices.Any(a=>a is <1 or >4)))
+            throw new ArgumentException("每题需提供一个 1 至 4 的选项。",nameof(choices));
         if (initial.Health == 0) return null;
         var questions = ids.Select(id => Questions.Value[id]).ToArray();
         var memo = new Dictionary<(int Index, SurvivalAttributes State), Path>();
@@ -123,6 +126,7 @@ public static class SurvivalPreview
         Path Best(int index, SurvivalAttributes state)
         {
             if (index == questions.Length || state.Health == 0) return new(0, 0, 0);
+            if (choices!=null) return Follow(index,state,choices[index]-1);
             if (memo.TryGetValue((index, state), out var cached)) return cached;
             var best = Follow(index, state, 0);
             for (int option = 1; option < 4; option++)

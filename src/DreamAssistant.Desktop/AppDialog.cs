@@ -90,6 +90,15 @@ public sealed class AppDialog : Window
         var text = new TextBlock { Text = message, FontSize = size, TextWrapping = TextWrapping.Wrap, LineHeight = size * 1.6 };
         text.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush"); return text;
     }
+    public static AppDialog Review(Window owner, string title, string message, string primary)
+    {
+        var dialog = new AppDialog(owner, title, 590);
+        dialog.Body.Children.Add(Label(message));
+        dialog.AddAction("取消", DialogChoice.Cancel, isDefault: true).IsCancel = true;
+        dialog.AddAction(primary, DialogChoice.Primary, primary: true);
+        return dialog;
+    }
+
     public static AppDialog Message(Window? owner, string title, string message, string primary = "知道了", string? secondary = null, string? cancel = null)
     {
         var dialog = new AppDialog(owner, title);

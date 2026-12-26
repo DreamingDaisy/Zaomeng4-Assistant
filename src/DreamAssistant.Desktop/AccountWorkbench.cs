@@ -165,7 +165,13 @@ public partial class MainWindow
     {
         if (!CanReadInventory || AccountState.ResourceContext is not { } context ||
             AccountState.Account is not { } account || !EditsValid()) return;
-        if (materialTrialNeedsReconnect) { Notice("请先同步当前存档资源，核对上次操作的结果。"); return; }
+        if (RecoveryBlockingActions)
+        {
+            Notice(EffectiveRecoveryState() == "entered"
+                ? "上次副本尚未完成结算，请先断开连接并重新登录核对结果。"
+                : "请先同步当前存档资源，核对上次操作的结果。");
+            return;
+        }
         readingResources=true;
         try
         {
@@ -269,7 +275,7 @@ public partial class MainWindow
         connection.Children.Add(bar);
         if(hideAccountDetails)connection.Children.Add(Text("已隐藏账号、登录位置标签、角色与存档编号。官方网页和本地档案名仍可见。",12,false,"MutedBrush"));
         connection.Children.Add(WebLoginControls(s));
-        if (!s.Authenticated) connection.Children.Add(Text("在 4399 官方网页完成登录，点击「授权并读取存档」即可获取角色列表。", 12, false, "MutedBrush"));
+        if (!s.Authenticated) connection.Children.Add(Text("在 4399 官方网页登录，点击「授权并读取存档」。验证码和二级密码请只在官方页面或游戏内处理。", 12, false, "MutedBrush"));
         if (s.Issue is not null || s.Authenticated || s.Busy || connectionHint != "登录后可查看游戏存档。")
         {
             var hint = Text(connectionHint, 12, false, s.Issue is null ? "MutedBrush" : "ErrorBrush");
@@ -290,9 +296,14 @@ public partial class MainWindow
         else if (s.Authenticated) { var logout = AccountAction("断开游戏连接", () => accountSession.LogoutAsync()); logout.IsEnabled = !materialTrialActive && !readingResources; actions.Children.Add(logout); }
         if (s.SelectedSave is not null)
         {
-            var sync = AccountAction(readingResources ? "正在同步资源…" : "同步存档资源", () => ReadGameResourcesAsync(true)); sync.IsEnabled = !s.Busy && !readingResources && !materialTrialActive; actions.Children.Add(sync);
+            bool enteredRecovery = EffectiveRecoveryState() == "entered";
+            var sync = AccountAction(readingResources ? "正在同步资源…" : "同步存档资源", () => ReadGameResourcesAsync(true));
+            sync.IsEnabled = !s.Busy && !readingResources && !materialTrialActive && !enteredRecovery;
+            if (enteredRecovery) sync.ToolTip = "上次副本尚未完成结算，请先点击「断开游戏连接」并重新登录核对。";
+            ToolTipService.SetShowOnDisabled(sync, true);
+            actions.Children.Add(sync);
             var leave=AccountAction("退出存档",LeaveCurrentSaveAsync);
-            leave.IsEnabled=sync.IsEnabled;
+            leave.IsEnabled=sync.IsEnabled && !RecoveryBlockingActions;
             if (!readOnlyUseBuild) actions.Children.Add(leave);
         }
         connection.Children.Add(actions);
@@ -383,7 +394,7 @@ public partial class MainWindow
                 remove.Click+=async (_,_)=>await EditSlotAsync(s,number,save,ticket);
                 menu.Items.Add(remove);
                 if(!remove.IsEnabled)menu.Items.Add(new MenuItem {IsEnabled=false,Header=hideAccountDetails ?
-                    "请先显示账号信息" : s.SelectedSave!=null ? "请先退出当前存档" : "请刷新列表或在游戏中核对存档保护"});
+                    "请先显示账号信息" : accountAdapter.DeleteSlotBlocker(s.Account) ?? "请更新账号信息，核对存档状态及角色信息"});
                 saveCard.ContextMenu=menu;
             }
             saves.Children.Add(saveCard);
@@ -400,12 +411,17 @@ public partial class MainWindow
     }
     private void WriteConnectionDiagnostic()
     {
-        var value = new { version = "0.16-pet-mount", observedAt = DateTimeOffset.UtcNow, code = accountAdapter.DiagnosticCode, backendCode = accountAdapter.BackendErrorCode,
+        var recovery = EffectiveRecoveryState();
+        var value = new { version = "0.16-pet-mount", appVersion = ReleaseUpdate.Current.ToString(),
+            observedAt = DateTimeOffset.UtcNow, code = accountAdapter.DiagnosticCode, backendCode = accountAdapter.BackendErrorCode,
             platformPhase = officialLogin.Snapshot.Phase.ToString(), platformError = officialLogin.Snapshot.ErrorCode?.ToString(),
             platformLoggedIn = officialLogin.Snapshot.PlatformLoggedIn, phase = AccountState.Phase.ToString(),
             savesStatus = AccountState.SavesStatus.ToString(), saveCount = AccountState.Saves.Count,
-            selectedConfirmed = AccountState.SelectedSave is not null, realTaskExecutionAvailable = AccountState.SelectedSave is not null, dailyClaimBindings = 7,
-            singleMaterialTrialImplemented = true, materialTrialActive,
+            selectedConfirmed = AccountState.SelectedSave is not null,
+            realTaskExecutionAvailable = AccountState.SelectedSave is not null && recovery == "idle",
+            recoveryState = recovery, backendRecoveryState = accountAdapter.BackendRecoveryState,
+            hasJileQuota = resourceReadback?.Quotas.Any(q => q.GameId == 2173) == true,
+            dailyClaimBindings = 7, singleMaterialTrialImplemented = true, materialTrialActive,
             resourceFieldCount = AccountState.Resources?.Observations.Count ?? 0, quotaCount = resourceReadback?.Quotas.Count ?? 0,
             resourceObservedAt = resourceReadback?.ObservedAt };
         try

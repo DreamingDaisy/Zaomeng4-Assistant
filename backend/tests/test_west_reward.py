@@ -28,7 +28,10 @@ class WestTests(unittest.TestCase):
 
         def receive(route, body):
             if route == b.ROUTE_SCENE:
-                return {"code":200, "user":{"gem":self.points, "isPassword":self.protection},
+                user={"gem":self.points}
+                if self.protection!="omitted":
+                    user["isPassword"]=self.protection
+                return {"code":200, "user":user,
                         "curRecord":{"_id": FakeConnection.scene_id, "p1":{"level":self.level},
                                      "copyHistory":[{"id":46, "num":self.passed}],
                                      "itemsBag":{"itemCount":self.space, "items":[]},
@@ -85,6 +88,43 @@ class WestTests(unittest.TestCase):
         quote = self.read()
         self.points += 1
         self.assertEqual(self.buy(quote["key"])["status"],"stale")
+        self.assertFalse(self.calls)
+
+    def test_default_account_requires_a_verified_week_and_explicit_payment(self):
+        from inventory_actions import AUTH_OMITTED
+        self.session.login_protection=AUTH_OMITTED
+        self.session.scene_protection=None
+        self.protection="omitted"
+        self.used=None
+        self.assertNotIn("key",self.read())
+        self.used=1
+        key=self.read()["key"]
+        with self.assertRaises(b.BackendError):self.buy(key,399)
+        self.protection=2
+        self.assertEqual(self.buy(key)["status"],"stale")
+        self.protection="omitted"
+        self.assertNotIn("key",self.read())
+        self.assertFalse(self.calls)
+        self.assertEqual(self.points,900)
+
+    def test_omitted_account_can_purchase_just_one_and_verify_the_debit(self):
+        from inventory_actions import AUTH_OMITTED
+        self.session.login_protection=AUTH_OMITTED
+        self.session.scene_protection=None
+        self.protection="omitted"
+        key=self.read()["key"]
+        result=self.buy(key)
+        self.assertEqual(result["status"],"completed")
+        self.assertEqual(self.points,500)
+        self.assertEqual(result["inventory"]["westReward"]["remaining"],1)
+        self.assertEqual(self.buy(key)["status"],"stale")
+        self.assertEqual(len(self.calls),1)
+
+    def test_quote_cannot_cross_a_beijing_week(self):
+        with patch.object(west,"beijing_week",return_value=(2026,52)):
+            key=self.read()["key"]
+        with patch.object(west,"beijing_week",return_value=(2026,53)):
+            self.assertEqual(self.buy(key)["status"],"stale")
         self.assertFalse(self.calls)
 
     def test_expired_confirmation(self):

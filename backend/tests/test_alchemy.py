@@ -143,6 +143,11 @@ class AlchemyTests(unittest.TestCase):
         command = {"id":4,"command":"alchemy","operation":"free"}
         with self.assertRaises(backend.BackendError):
             session.command(dict(command, ticket=300))
+        session.activity_windows={}
+        for op in ("free","practice","resume"):
+            self.assertEqual(session.command(dict(command,operation=op))["status"],"closed")
+        self.assertFalse(self.calls)
+        session.activity_windows=None
         self.assertEqual(session.command(command)["status"],"playing")
         self.assertEqual(self.calls, [(a.START,{})])
         session.disconnect()

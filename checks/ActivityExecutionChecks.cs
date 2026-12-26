@@ -77,8 +77,9 @@ internal static class ActivityExecutionChecks
         check("event_item_names_and_partial_daily_receipts", () =>
         {
             Require(ItemDisplayNames.Get(199400038,"")=="云霄创建宝箱" && ItemDisplayNames.Get(105200007,"")=="补签卡");
-            var gift = CurrentEventsCatalog.Items.Single(x=>x.DefinitionId=="EVENT-1468").Description;
-            Require(new[] { "熔炼石碎片", "中级幸运符", "法宝洗炼石", "圣诞节烟花" }.All(gift.Contains));
+            var gift = CurrentEventsCatalog.ItemsAt(new DateTimeOffset(2026,12,26,0,0,0,TimeSpan.FromHours(8)))
+                .Single(x=>x.DefinitionId=="EVENT-1468").Description;
+            Require(gift.Contains("免费踏雪") && gift.Contains("实际回执") && gift.Contains("3,200 点券") && gift.Contains("不会购买"));
             var flow = DailyExecutionCatalog.Workflows.First();
             var reply = new DailyStepReply(Guid.NewGuid(),flow.Key,0,"confirmed",200,
                 [new(105200007,"补签卡",1)],UnknownRewardParts:1) { PartialDropDetails=true };
@@ -197,7 +198,7 @@ internal static class ActivityExecutionChecks
                 var result = await new DungeonPlanRunner(backend,_=>{},_=>{},(_,_)=>Task.CompletedTask)
                     .RunAsync(new() { Tasks=[task] });
                 Require(result.Status == "rejected" && result.Confirmed == 0 && backend.Maps.Count == 1);
-                Require(control == 372070188 ? result.Reason!.Contains("魔渊诛邪挑战期已结束") :
+                Require(control == 372070188 ? result.Reason!.Contains("魔渊诛邪挑战已结束") && result.Reason.Contains("回放") :
                     result.Reason!.Contains(backend.Maps.Single().Name) && !result.Reason.Contains("魔渊诛邪"));
             }
         });
@@ -212,6 +213,8 @@ internal static class ActivityExecutionChecks
     }
     private sealed class Backend:IDungeonRoundBackend
     {
+        // This fixture replays archived maps while their event is open.
+        public string? ActivityBlocker(uint id) => null;
         public List<ExecutableDungeon> Maps {get;}=[];
         public bool WrongResolved,FailSettlement,Closed;
         public int Progress;

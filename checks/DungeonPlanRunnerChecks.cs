@@ -14,6 +14,15 @@ internal static class DungeonPlanRunnerChecks
         static void Require(bool condition) { if (!condition) throw new InvalidOperationException("Execution contract failed"); }
         static Task Delay(int _,CancellationToken token) { token.ThrowIfCancellationRequested();return System.Threading.Tasks.Task.CompletedTask; }
         void Test(string name,Func<System.Threading.Tasks.Task> action) => check(name,()=>action().GetAwaiter().GetResult());
+        Test("archived_activity_stops_before_preflight_or_journal", async () =>
+        {
+            var backend = new Backend();
+            var archived = QuickStage.Options(catalog).Single(s => s.Map.ControlId == 369540338).TaskFor(1,true);
+            var runner = new DungeonPlanRunner(backend, _ => Require(false), _ => Require(false), Delay);
+            try { await runner.RunAsync(new() { Tasks = [archived] }); Require(false); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("待核")) { }
+            Require(backend.Preflights == 0 && backend.Begins.Count == 0);
+        });
         TaskInstance MythicTask(uint control,int count=1)
         {
             var target=DungeonExecutionCatalog.Maps.Single(m=>m.ControlId==control);
@@ -21,6 +30,79 @@ internal static class DungeonPlanRunnerChecks
             var region=family.Regions.Single(r=>r.Stages.Any(s=>s.Id==control));
             return new() { Kind="dungeon",DefinitionId="DUNGEON",Enabled=true,Dungeon=new() { FamilyId=family.Id,RegionId=region.Id,StageId=control },Settings=new() { RepeatCount=count,SettlementDelayMs=1,BetweenRoundsMs=0 } };
         }
+        Test("W11_jile_nonclear_available_never_enters", async () =>
+        {
+            var task = CurrentEventsCatalog.CreateTask(catalog, CurrentEventsCatalog.Items.Single(x => x.Id == "jile"),
+                repeatMode: "available");
+            Require(!task.Settings.DoNotClear && DungeonExecutionCatalog.Blocker(task) is null);
+            task.Settings.DoNotClear = true;
+            var backend = new Backend();
+            try
+            {
+                await new DungeonPlanRunner(backend, _=>{}, _=>{}, Delay).RunAsync(new() { Tasks=[task] });
+                throw new Exception("invalid mode started");
+            }
+            catch (InvalidOperationException error)
+            {
+                Require(error.Message.Contains("极乐试炼按剩余奖励次数刷取需开启正常通关模式，不通关请改为固定次数"));
+            }
+            Require(backend.Preflights == 0 && backend.Begins.Count == 0);
+            task.Settings.RepeatMode = "fixed";
+            Require(DungeonExecutionCatalog.Blocker(task) is null);
+        });
+        Test("W11_stagnant_quota_and_stamina_stop_before_third_entry", async () =>
+        {
+            foreach (int mid in new[] { 2173, 2068, 300 })
+            {
+                var task = TaskAt(mid);
+                task.Settings.RepeatMode = "available";
+                task.Settings.DoNotClear = false;
+                var backend = new Backend { Frozen=true };
+                var result = await new DungeonPlanRunner(backend, _=>{}, _=>{}, Delay).RunAsync(new() { Tasks=[task] });
+                Require(result is { Status:"stopped", Confirmed:2, Attempts:2 } && backend.Settles.Count==2 &&
+                    result.Reason!.Contains("连续 2 轮") && result.Tasks[0].EndReason == result.Reason);
+            }
+        });
+        Test("W07_jile_five_decreasing_readbacks", async () =>
+        {
+            var task = TaskAt(2173);
+            task.Settings.RepeatMode = "available";
+            task.Settings.DoNotClear = false;
+            var backend = new Backend { ThemeRemaining=5 };
+            var result = await new DungeonPlanRunner(backend, _=>{}, _=>{}, Delay).RunAsync(new() { Tasks=[task] });
+            Require(result is { Status:"completed", Confirmed:5 } && backend.ThemeRemaining==0 && backend.Preflights==6);
+        });
+        Test("L01_unknown_jile_preflight_is_not_an_unsettled_round", async () =>
+        {
+            var backend = new Backend { ThemeRemaining=6 };
+            var result = await new DungeonPlanRunner(backend, _=>{}, _=>{}, Delay)
+                .RunAsync(new() { Tasks=[TaskAt(2173)] });
+            Require(result is { Status:"rejected", Attempts:0 } && result.Reason!.Contains("未核实") &&
+                backend.Begins.Count==0 && result.Tasks[0].EndReason == result.Reason);
+            var next = await new DungeonPlanRunner(backend, _=>{}, _=>{}, Delay)
+                .RunAsync(new() { Tasks=[TaskAt(1)] });
+            Require(next.Confirmed==1);
+        });
+        Test("L05_journal_failure_after_entry_does_not_retry", async () =>
+        {
+            var backend = new Backend();
+            int writes = 0;
+            var result = await new DungeonPlanRunner(backend, _ =>
+            {
+                if (++writes == 2) throw new IOException("simulated journal failure");
+            }, _=>{}, Delay).RunAsync(new() { Tasks=[TaskAt(60, 2)] });
+            Require(result.Status=="uncertain" && backend.Begins.Count==1 && backend.Settles.Count==0);
+        });
+        check("live_eligibility_rejects_missing_required_fields", () =>
+        {
+            var data = new GameResourceReadback(new("p","a","s","1"), DateTimeOffset.UtcNow,
+                new Dictionary<string,ResourceObservation>(), [])
+                { IsOfficialSession=true, PlayerLevel=80, PassedMapIds=new HashSet<int>{46}, FreeItemSlots=4 };
+            Require(MapEligibilityCatalog.Check(2173,data).Allowed);
+            foreach (var missing in new[] { data with { PlayerLevel=null }, data with { PassedMapIds=null },
+                                             data with { FreeItemSlots=null } })
+                Require(MapEligibilityCatalog.Check(2173,missing) is { Allowed:false, Verified:false, Code:"ResourceUnverified" });
+        });
         Test("guardian_ancient_forest_twenty_exact_paths_and_both_modes",async()=>
         {
             var expected=new (uint Control,int[] Path)[] {
@@ -463,6 +545,36 @@ internal static class DungeonPlanRunnerChecks
             try { await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[TaskAt(60),bad] });throw new Exception("Expected block"); }
             catch (InvalidOperationException) { Require(backend.Begins.Count==0); }
         });
+        Test("two_unread_phases_in_one_round_are_not_two_missing_rounds",async()=>
+        {
+            var backend=new Backend { PartialDropDetails=true };
+            var rows=new List<MaterialRunRecord>();
+            var tracker=new TaskRewardTracker();
+            TaskRewardSummary? summary=null;
+            var run=await new DungeonPlanRunner(backend,rows.Add,r=> { var s=tracker.Observe(r); if(s!=null)summary=s; },Delay)
+                .RunAsync(new(){Tasks=[TaskAt(515,2)]});
+            Require(run.Confirmed==2 && run.UnknownDropRounds==2 && run.UnknownDropPhases==4 && run.UnknownDailyParts==0);
+            Require(summary is { MissingRounds:2,UnknownParts:4 } && summary.Text.Contains("2 轮、共 4 个阶段"));
+            var finished=rows.Where(r=>r.Confirmed).ToList();
+            Require(finished.Count==4 && finished.All(r=>r.PhaseCount==2) && finished[1].PhaseIndex==2);
+            var origin = new QuickOrigin(Guid.NewGuid(),1);
+            var quick = QuickDrops.Describe(origin,[run with {QuickSource=origin}],finished.Skip(1));
+            Require(quick.Contains("桃木枝 × 12") && quick.Contains("第 1 轮 · 桃木枝 × 3（仅含保留阶段") &&
+                quick.Contains("2 轮、共 4 个阶段") && quick.Contains("批次汇总"));
+            Require(!DropHistory.MissingStages(finished.Take(2)) && DropHistory.MissingStages([finished[1]]) &&
+                DropHistory.MissingStages([finished[1] with {PhaseIndex=0,PhaseCount=0}]));
+        });
+        Test("confirmed_boss_alone_never_claims_no_drop_for_a_whole_round",async()=>
+        {
+            var rows=new List<MaterialRunRecord>();
+            var runner=new DungeonPlanRunner(new Backend(),rows.Add,_=>{},Delay);
+            var run=await runner.RunAsync(new(){Tasks=[TaskAt(515)]});
+            var origin=new QuickOrigin(Guid.NewGuid(),2);
+            var tail=rows.Last() with { Drops=[] };
+            var quick=QuickDrops.Describe(origin,[run with {QuickSource=origin}], [tail]);
+            Require(quick.Contains("仅含保留阶段") && !quick.Contains("无物品掉落") &&
+                quick.Contains("桃木枝 × 6") && run.UnknownDropRounds==0 && run.UnknownDropPhases==0);
+        });
         Test("queue_missing_drop_details_never_become_zero_and_disabled_tasks_stay_skipped",async()=>
         {
             var backend=new Backend { MissingDrops=true };var disabled=TaskAt(59,9);disabled.Enabled=false;
@@ -510,6 +622,7 @@ internal static class DungeonPlanRunnerChecks
     }
     private sealed class Backend : IDungeonRoundBackend
     {
+        public bool Frozen { get; init; }
         public int Stamina { get;set; } = 600;
         public int ThemeRemaining { get;set; } = 3;
         public int Preflights { get;set; }
@@ -538,8 +651,9 @@ internal static class DungeonPlanRunnerChecks
             Begins.Add(map.MapId);
             if(BagFullMap!=0 && map.MapId==BagFullMap)
                 return Task.FromResult(new MaterialTrialReply(id,"rejected","BagSpaceInsufficient",null));
-            if(map.QuotaLimit>0 && (map.QuotaGameId==0 || map.QuotaGameId==map.MapId || map.QuotaGameId==6001))ThemeRemaining--;
-            Stamina-=map.StaminaCost;SpecialEntrances.Add(map.SpecialEntranceId);ClearModes.Add(map.DoNotClear);var action=OnBegin;OnBegin=null;action?.Invoke();return Task.FromResult(new MaterialTrialReply(id,"entered",null,null));
+            if(!Frozen && map.QuotaLimit>0 && (map.QuotaGameId==0 || map.QuotaGameId==map.MapId || map.QuotaGameId==6001))ThemeRemaining--;
+            if (!Frozen) Stamina-=map.StaminaCost;
+            SpecialEntrances.Add(map.SpecialEntranceId);ClearModes.Add(map.DoNotClear);var action=OnBegin;OnBegin=null;action?.Invoke();return Task.FromResult(new MaterialTrialReply(id,"entered",null,null));
         }
         public Task<MaterialTrialReply> SettleAsync(ExecutableDungeon map,Guid id,CancellationToken token)
         { Settles.Add(map.MapId);if(map.MapId==FailMap)return Task.FromResult(new MaterialTrialReply(id,"uncertain","SettlementUnconfirmed",null));return Task.FromResult(new MaterialTrialReply(id,SettlementStatus,SettlementStatus=="confirmed"?null:"SettlementUnconfirmed",null,MissingDrops||SettlementStatus!="confirmed"?null:EmptyNightmareEntry && map.MapId<10000?[]:[new(102000015,"桃木枝",3)],PartialDropDetails:PartialDropDetails)); }

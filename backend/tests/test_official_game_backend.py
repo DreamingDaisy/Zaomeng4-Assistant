@@ -177,7 +177,7 @@ class PinTests(unittest.TestCase):
 
 
 def records():
-    return {"code": 200, "user": {"records": [
+    return {"code": 200, "user": {"isPassword": 0, "records": [
         {"active": 0},
         {"active": 1, "data": {"_id": "object-for-slot-2", "p1": {"kindName": "测试角色", "level": 12}}},
         {"active": 3, "data": {"_id": "blocked", "p1": {"kindName": "暂停角色", "level": 20}}},
@@ -186,6 +186,7 @@ def records():
 
 
 class FakeConnection:
+    supports_record_push = False
     created = []
     scene_id = "object-for-slot-2"
     reject = None

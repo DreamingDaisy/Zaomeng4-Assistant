@@ -14,19 +14,19 @@ public partial class MainWindow
 
     private static readonly TourStep[] TourSteps =
     [
-        new("daily", w => w.AccountButton, Dock.Bottom, "先连接账号并选定存档",
-            "点击这里前往「账号存档」，登录 4399 官方账号并选择目标角色存档。所有日常、刷图与背包操作都会严格绑定当前存档，避免误操作其他角色。"),
-        new("daily", w => Descendants<Button>(w.PageHost).FirstOrDefault(b => b.Content is "导入日常方案") ?? w.DailyNav,
-            Dock.Bottom, "一键生成日常收菜方案",
-            "初次使用无需从零配置。点这里可一键新建包含 9 项非战斗任务的收菜方案，或选「导入全部活动」再按需勾选编排，不会覆盖已有配置。"),
-        new("events", w => w.EventsNav, Dock.Right, "当期活动一键直达",
-            "这里只展示《造梦西游4》当期开放的活动（如热闹圣诞节、魔渊诛邪、极乐试炼与主题挑战），自动隐藏过期项，点一下即可开刷或加入方案。"),
-        new("inventory", w => w.InventoryNav, Dock.Right, "背包清点与打造预算",
-            "进入存档后可随时回读道具、装备与羽毛背包，支持装备属性横向对比、310 件装备与法宝打造材料推算，以及商城周限购核对。"),
-        new("daily", w => w.FooterActions, Dock.Top, "保存配置与运行监视",
-            "编辑完方案后点「保存配置」或按 Ctrl+S 保存；点击「开始方案」后右侧「运行监视」会自动展开，中途停止也会安全结算完当前轮次。"),
-        new("daily", w => w.ThemeToggle, Dock.Bottom, "随时切换主题与重看引导",
-            "点这里试试一键在「玄墨深色」与「宣纸浅色」间切换！之后随时可在「设置」里检查 GitHub 正式版更新，或重新打开本新手引导。")
+        new("routine", w => w.AccountButton, Dock.Bottom, "先连接账号并选定存档",
+            "点击这里前往「账号存档」，登录 4399 官方账号并选择目标角色存档。所有日常、活动与背包操作都会严格绑定当前存档，避免误操作其他角色。"),
+        new("routine", w => Descendants<Button>(w.PageHost).FirstOrDefault(b => Equals(b.Content, "一键日常")) ?? w.RoutineNav,
+            Dock.Bottom, "核心功能一：点开「一键日常」看看",
+            "软件最常用的入口就在这里！现在就可以直接点一下高亮的「一键日常」打开看看：里面把福禄寿、竞技场、斗宠、守卫须弥山、螺旋地狱等全套日常都整理好了，勾选想做的就能一键跑完，且按存档单独保存配置。"),
+        new("events", w => w.EventsNav, Dock.Right, "核心功能二：当期活动一键直达",
+            "另一大核心就是「当期活动」！这里只展示《造梦西游4》正在开放的当期活动与福利，已自动隐藏过期项，点一下即可开刷或一键加入方案。"),
+        new("farming", w => w.FarmingNav, Dock.Right, "副本刷取与掉落预览",
+            "单刷主线、噩梦、弥天神域或其他副本时点这里，选中关卡就能直接看掉落物；右上角还提供「刷灵魂」「一键通关」等常用快捷入口。"),
+        new("inventory", w => w.InventoryNav, Dock.Right, "背包整理、羽毛分解与商城兑换",
+            "进入存档后可随时回读道具、装备与羽毛背包，支持一键分解低品质羽毛、装备属性对比、打造材料推算，以及在售商城商品兑换。"),
+        new("routine", w => w.ThemeToggle, Dock.Bottom, "随时切换主题与重看引导",
+            "点这里试试一键在「玄墨深色」与「宣纸浅色」间切换！之后随时可在「设置」里检查更新，或重新打开本新手引导。")
     ];
 
     private bool firstRunOnboardingPending;
@@ -116,7 +116,9 @@ public partial class MainWindow
         bool last = index == TourSteps.Length - 1;
         var hint = Text(last
             ? "点高亮图标可切换主题试试，确认后点「开始使用」完成引导（按 Esc 随时退出）"
-            : "可直接点击高亮区域体验，或点「下一步」继续（按 Esc 随时退出）", 11.5, false, "DimBrush");
+            : index == 1
+                ? "直接点一下高亮的「一键日常」即可打开查看全部内置日常；看完关掉弹窗再点「下一步」（按 Esc 随时退出）"
+                : "可直接点击高亮区域体验，或点「下一步」继续（按 Esc 随时退出）", 11.5, false, "DimBrush");
         hint.Margin = new(0, 10, 0, 0);
         hint.LineHeight = 18;
         stack.Children.Add(hint);
@@ -173,7 +175,7 @@ public partial class MainWindow
         }
         if (lastTourLayout == (cutout, layer, card)) return;
         lastTourLayout = (cutout, layer, card);
-        var position = FindTourPosition(layer, card, cutout, target == DailyNav ? Dock.Right : step.Side);
+        var position = FindTourPosition(layer, card, cutout, target == DailyNav || target == RoutineNav ? Dock.Right : step.Side);
         OnboardingCard.RenderTransform = new TranslateTransform(position.X, position.Y);
         OnboardingSpotlight.Visibility = cutout.IsEmpty ? Visibility.Hidden : Visibility.Visible;
         var full = new RectangleGeometry(new Rect(layer));

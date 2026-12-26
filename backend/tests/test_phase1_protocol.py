@@ -241,6 +241,7 @@ class SessionTests(unittest.TestCase):
 
     def test_treasure_fifth_reward_then_stop_even_with_budget(self):
         s=self.session
+        self.record.update(copyHistory=[dict(id=46,num=1)], itemsBag=dict(itemCount=5,items=[]))
         s.connection.request=peer(self.calls)
         s.connection.west_observation.accept(dict(rid='fixture',everyWeekSetting={'fixture_DungeonTreasure_2173':4}))
         req=dungeon(372263364,2173,False)
@@ -254,6 +255,7 @@ class SessionTests(unittest.TestCase):
 
     def test_weekly_push_exhausting_during_battle_blocks_claim_and_replay(self):
         s=self.session
+        self.record.update(copyHistory=[dict(id=46,num=1)], itemsBag=dict(itemCount=5,items=[]))
         s.connection.request=peer(self.calls)
         key='fixture_DungeonTreasure_2173'
         self.record['everyWeekSetting']={key:4}
@@ -301,3 +303,35 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(merged['task'], task_payload)
         self.assertEqual(merged['liveness'], liveness_payload)
         self.assertNotIn('task', obs.merge(dict(_id='other', spirit=100), wait=0))
+
+    def test_reenter_and_resources_wait_for_async_weekly_and_record_pushes(self):
+        import threading
+        s = self.session
+        s.entry_version = 596
+        s.entry_version_expires = 10**12
+        s.connection.west_observation = west.WeeklyObservation('fixture')
+        s.connection.record_observation = backend.RecordObservation('fixture')
+        s.daily_scene['curRecord'].pop('everyWeekSetting', None)
+        s.daily_scene['curRecord'].pop('task', None)
+        self.responses[backend.ROUTE_LEAVE] = dict(code=200)
+        self.responses[backend.ROUTE_ENTRY] = dict(code=200)
+        def delayed_push():
+            import time
+            time.sleep(0.05)
+            s.connection.west_observation.accept(dict(type='onSendRecord', message=dict(
+                _id='fixture', everyWeekSetting={'fixture_DungeonTreasure_2173': 2})))
+            s.connection.record_observation.accept(dict(type='onSendRecord', message=dict(
+                rid='fixture', task=dict(dailyTasksNum=1))))
+        def scene_request(route, body):
+            self.calls.append((route, body))
+            if route == backend.ROUTE_SCENE:
+                threading.Thread(target=delayed_push, daemon=True).start()
+                return dict(code=200, curRecord=dict(_id='fixture', p1=dict(level=80), copyHistory=[]),
+                            user=dict(gem=10, vipLevel=0))
+            return self.responses[route]
+        s.connection.request = scene_request
+        snapshot = s.command(dict(command='resources', refresh=True))
+        jile = next((q for q in snapshot['resources']['quotas'] if q['id'] == 2173), None)
+        self.assertIsNotNone(jile)
+        self.assertEqual((jile['used'], jile['remaining'], jile['limit']), (2, 3, 5))
+        self.assertEqual(snapshot['resources']['featureQuotas']['daily-quest']['used'], 1)

@@ -10,11 +10,27 @@ public sealed record StartingRole(int Id,string Name)
 
 public sealed partial class OfficialGameAccountAdapter
 {
+    public string? DeleteSlotBlocker(GameAccountIdentity? account)
+    {
+        lock(sync)
+        {
+            if(account==null || state?.Account!=account)return "请刷新当前账号的存档列表。";
+            if(state.Selected!=null)return "请先退出当前存档。";
+            return state.SlotProtection switch
+            {
+                "protected"=>"游戏要求二级密码验证，请在官方游戏内核对。",
+                "unknown"=>"账号保护状态异常，无法确认删除条件。请更新账号信息。",
+                _=>null
+            };
+        }
+    }
+
     public string? SlotTicket(GameAccountIdentity? account,int slot,bool empty)
     {
         lock(sync)
         {
             if(account==null || state?.Account!=account || state.Selected!=null ||
+                (!empty && state.SlotProtection is "protected" or "unknown") ||
                 (empty ? !state.Inactive.Any(s=>s.Slot==slot && s.Empty) : !state.Saves.Any(s=>s.Slot==slot)))return null;
             return state.SlotActions.GetValueOrDefault(slot);
         }

@@ -3,6 +3,7 @@
 The original batch and shortcut liveness flows differ (15 vs 17 tasks).
 Keep the two bindings separate. Replies and grants never reach disk.
 """
+from collections import OrderedDict
 import copy
 import json
 import uuid
@@ -15,15 +16,62 @@ def rewards(reply,projection):
     return decode_rewards(reply, projection)[0]
 
 
+MAX_JOBS = 500
+MAX_RESULTS = 10000
+# Retain compact identities after evicting the relatively large receipt bodies.
+# A new session must be established before this ledger could forget a request.
+MAX_IDENTITIES = 100000
+
+
+class SessionHistoryFull(ValueError):
+    """No operation was submitted. Do not classify this as a lost reply."""
+
+
+
+def weekend_check(session):
+    from activity_calendar import blocked, CHINA
+    from daily_runtime import Context, read_game_time, Condition
+    from daily_status import weekend_effects, weekend_observed_at
+    from datetime import datetime
+    if session is None:
+        # Standalone transport fixtures have no live account or scene.
+        return datetime.now(CHINA), None
+    try:
+        ctx = Context(session)
+        ctx.validate()
+        if ctx.bound_record != session.identities.get(ctx.bound_rid):
+            raise Condition('StateUnverified')
+        now = read_game_time(ctx)
+        ctx.validate()
+    except Exception:
+        # Only a read could have failed here, never the subsequent claim.
+        return None, ('StateUnverified', '未核实当前存档或服务器时间，未提交周末双倍。')
+    active, ambiguous = weekend_effects(ctx.record, now, weekend_observed_at(ctx))
+    if active:
+        return now, ('AlreadyCompleted', '已核实周末加成生效中（'+'、'.join(active)+'），未重复领取。')
+    condition = blocked(session.activity_windows, 'weekend-buff', now)
+    if condition:
+        return now, condition
+    if now.isoweekday() < 5:
+        return now, ('NotOpen', '周末双倍仅在周五至周日开放。')
+    if ambiguous:
+        return now, ('StateUnverified', '周末加成状态或剩余时间未核实，未提交。请重新同步。')
+    return now, None
+
+
 class DailyTasks:
     def __init__(self,trace=None):
         self.trace=trace or (lambda *args,**kwargs:None)
-        self.cache={};self.active=None;self.next_step=0;self.uncertain=False;self.jobs={}
+        self.finished = {}
+        self.cache=OrderedDict();self.expired=set();self.active=None;self.next_step=0;self.uncertain=False;self.jobs={}
 
     def prepare(self,request,session):
         from daily_runtime import validate_request,Job,Context,Condition
         definition,values,options,settings,execution=validate_request(request)
-        if self.uncertain or len(self.jobs)>=500 or 'prepared:'+execution in self.jobs:raise ValueError('daily preparation state')
+        if self.uncertain or execution in self.finished or 'prepared:' + execution in self.jobs:
+            raise ValueError('daily preparation state')
+        if len(self.jobs) >= MAX_JOBS or len(self.expired)+len(self.cache) >= MAX_IDENTITIES:
+            raise SessionHistoryFull('daily session capacity')
         job=Job(definition,values,options,settings,Context(session),execution)
         try:job.prepare()
         except Condition as error:
@@ -34,47 +82,74 @@ class DailyTasks:
         self.jobs['prepared:'+execution]=job
         return job.public_workflow()
 
+    def retire(self, execution):
+        if self.jobs.pop('prepared:' + execution, None) is not None:
+            self.finished[execution] = None
+
     def execute(self,request,send,session=None):
         if set(request)-{'id','command','runId','executionId','workflow','step'}:raise ValueError('daily arguments')
         for k in ('runId','executionId'):
             value=request.get(k)
             if not isinstance(value,str) or str(uuid.UUID(value))!=value:raise ValueError('daily identity')
         key=request.get('workflow');index=request.get('step')
-        count=len(FLOWS[key]['steps']) if key in FLOWS else len(self.jobs[key].steps) if key in self.jobs else 0
-        if type(index) is not int or not 0<=index<count:raise ValueError('daily selection')
-        if key in self.jobs and key!='prepared:'+request['executionId']:raise ValueError('daily invocation binding')
+        if type(index) is not int or not isinstance(key, str):
+            raise ValueError('daily selection')
         ident=request['runId'];binding=(request['executionId'],key,index)
         if ident in self.cache:
             old,result=self.cache[ident]
             if old!=binding:raise ValueError('daily identity reused')
             return copy.deepcopy(result)
-        if self.uncertain or len(self.cache)>=10000:raise ValueError('daily result unconfirmed')
+        if ident in self.expired:raise ValueError('daily receipt expired, replay blocked')
+        count=len(FLOWS[key]['steps']) if key in FLOWS else len(self.jobs[key].steps) if key in self.jobs else 0
+        if not 0<=index<count:raise ValueError('daily selection')
+        if key in self.jobs and key!='prepared:'+request['executionId']:raise ValueError('daily invocation binding')
+        if self.uncertain:raise ValueError('daily result unconfirmed')
+        if len(self.expired)+len(self.cache) >= MAX_IDENTITIES:
+            raise SessionHistoryFull('daily session capacity')
         active=(request['executionId'],key)
         if active!=self.active:
             if index!=0:raise ValueError('daily first step')
             # An execution ID is never restarted under a new step request ID.
-            if any(old[:2]==active for old,_ in self.cache.values()):raise ValueError('daily replay')
+            execution=request['executionId']
+            if execution in self.finished or ('prepared:'+execution in self.jobs and key!='prepared:'+execution):
+                raise ValueError('daily replay')
+            self.finished[execution]=None
+            # Once another execution starts, an interrupted multi-step job
+            # can no longer pass the ordering check and must release its context.
+            if self.active is not None:
+                self.retire(self.active[0])
             self.active=active;self.next_step=0
         if index!=self.next_step:raise ValueError('daily step order')
         result={'runId':ident,'workflow':key,'step':index,'status':'uncertain','code':None,'rewards':None}
+        if len(self.cache) >= MAX_RESULTS:
+            oldest = next(iter(self.cache))
+            self.expired.add(oldest)
+            del self.cache[oldest]
         self.cache[ident]=(binding,result);self.uncertain=True
         if key in self.jobs:
-            result=self.jobs[key].execute(index,ident);self.cache[ident]=(binding,result)
-            self.uncertain=result['status']=='uncertain'
+            try:
+                result = self.jobs[key].execute(index, ident)
+                self.cache[ident] = (binding, result)
+                self.uncertain = result['status'] == 'uncertain'
+            finally:
+                if self.uncertain or index + 1 == count:
+                    self.retire(request['executionId'])
             if not self.uncertain:self.next_step+=1
             return copy.deepcopy(result)
         spec=FLOWS[key]['steps'][index]
         # Mark uncertain before a mutating RPC; a lost reply is never retried.
         try:
-            if key=='weekend-buff' and getattr(session,'activity_windows',None) is not None:
-                from activity_calendar import blocked
-                condition=blocked(session.activity_windows,key)
+            if key=='weekend-buff':
+                weekend_now,condition=weekend_check(session)
                 if condition:
                     result.update(status='rejected',code=0,outcome=condition[0],detail=condition[1])
                     self.next_step+=1;self.uncertain=False
                     return copy.deepcopy(result)
             if session is not None and key.startswith('liveness-'):
-                if index==0:session.read_resources(True)
+                if index == 0:
+                    session.read_resources(True)
+                    if hasattr(session, 'capture_record'):
+                        session.capture_record(fields=('liveness',))
                 self.uncertain=True
                 from daily_conditions import liveness_condition
                 condition=liveness_condition(spec,session.daily_scene.get('curRecord',{}).get('liveness'))
@@ -87,10 +162,25 @@ class DailyTasks:
             self.uncertain=True
             return copy.deepcopy(result)
         if not isinstance(reply,dict) or type(reply.get('code')) is not int or not 0<=reply['code']<=2147483647:return copy.deepcopy(result)
+        if key=='weekend-buff' and reply['code']==200:
+            # ActivityChildMediator.backFunction (34484) reads the buffs
+            # collection. A transport success on its own is not a grant.
+            from daily_status import weekend_effects
+            received_at = int(weekend_now.timestamp()*1000)
+            effects, ambiguous = weekend_effects(reply, weekend_now, received_at)
+            if not effects or ambiguous or reply.get('consume') or reply.get('removeItems'):
+                result.update(outcome='StateUnverified',detail='未核实有效的周末加成回执，请在游戏内核对，勿重复提交。')
+                return copy.deepcopy(result)
+            if session is not None:
+                session.daily_scene['curRecord']['buffs'] = copy.deepcopy(reply['buffs'])
+                session.daily_scene['_weekendBuffObservedAt'] = received_at
+            result['detail'] = '已核实周末加成（'+'、'.join(effects)+'）。'
         result['code']=reply['code'];result['status']='confirmed' if reply['code']==200 else 'rejected'
         if result['status']=='rejected':
             from daily_conditions import rejected_condition
             outcome,detail=rejected_condition(reply)
+            if key=='weekend-buff' and outcome=='ConditionNotMet' and detail=='服务器未提供可识别的拒绝原因':
+                detail='游戏拒绝领取周末双倍，未说明原因。是否已领请以游戏内为准，本次未重试。'
             result.update(outcome=outcome,detail=detail)
             self.trace('DailyRejected',route=spec['route'],code=reply['code'],reason=detail)
         elif session is not None and key.startswith('liveness-') and isinstance(reply.get('liveness'),dict):

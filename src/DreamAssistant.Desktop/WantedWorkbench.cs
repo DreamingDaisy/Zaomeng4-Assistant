@@ -202,16 +202,22 @@ public partial class MainWindow
             if (busy || captureDirectory!=null || readOnlyUseBuild || materialTrialActive || readingResources ||
                 AccountState.Busy || AccountState.Account is not {} account || AccountState.ResourceContext is not {} context)
             { hint.Text="请先进入存档，并等待当前操作完成。";return; }
-            busy=readingResources=true;read.IsEnabled=false;loadedContext=null;rows=null;hint.Text="正在核对当前悬赏…";Draw();
+            busy=readingResources=true;
             try
             {
+                read.IsEnabled=false;loadedContext=null;rows=null;hint.Text="正在核对当前悬赏…";Draw();
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
                 var result=await accountAdapter.ReadWantedAsync(account,context.Save,timeout.Token);
                 if (!dialog.IsVisible || accountUiClosed) return;
                 if (context!=AccountState.ResourceContext) { hint.Text="存档已变化，请重新查询。";return; }
                 loadedContext=context;rows=result;hint.Text=$"已于 {DateTime.Now:HH:mm:ss} 查询。{queryHint}";
             }
-            catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
+            catch(GameAccountSessionExpiredException)
+            {
+                if (!accountUiClosed && context==AccountState.ResourceContext) await accountSession.LogoutAsync();
+                if (dialog.IsVisible) hint.Text="游戏连接已断开，请重新登录后再查询。";
+            }
+            catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or TimeoutException or OperationCanceledException)
             { hint.Text="悬赏列表未能核对，请同步存档后重试。"; }
             finally
             {

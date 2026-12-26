@@ -10,6 +10,7 @@ public partial class MainWindow
 {
     private TimeBoatStatus? timeBoatStatus;
     private IReadOnlyDictionary<string, CurrentEventLiveStatus>? currentEventsStatus;
+    private EventInventory? eventInventory;
     private DateTimeOffset eventsSyncedAt;
     private bool loadingBoat, loadingEvents;
     private bool pageSyncPending, pageSyncQueued;
@@ -19,6 +20,7 @@ public partial class MainWindow
     {
         timeBoatStatus = null;
         currentEventsStatus = null;
+        eventInventory = null;
     }
 
     // Defer until the page is built. A navigation during a read should refresh
@@ -47,6 +49,11 @@ public partial class MainWindow
                 pageSyncPending = false;
                 await ReadPageStatusAsync();
             }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
+                or TimeoutException or OperationCanceledException or GameAccountSessionExpiredException)
+            {
+                // Observed by local sync state; never leak unobserved Dispatcher task failures.
+            }
             finally
             {
                 pageSyncQueued = false;
@@ -57,6 +64,7 @@ public partial class MainWindow
 
     private async Task ReadPageStatusAsync(bool force = false)
     {
+        var requestedStamp = VisibleRoutineCatalog.Stamp(RoutineNow);
         bool boat = OnTimeBoatPage;
         if (!boat && page != "events" || !CanSyncResources ||
             AccountState.ResourceContext is not { } context || AccountState.Account is not { } account) return;
@@ -64,22 +72,25 @@ public partial class MainWindow
         readingResources = true;
         loadingBoat = boat;
         loadingEvents = !boat;
-        if (boat) timeBoatStatus = null;
-        else currentEventsStatus = null;
-        RefreshMaterialIndicators();
         try
         {
+            if (boat) timeBoatStatus = null;
+            else { currentEventsStatus = null; eventInventory = null; }
+            RefreshMaterialIndicators();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             if (boat)
             {
                 var status = await accountAdapter.ReadTimeBoatStatusAsync(account, context.Save, timeout.Token);
-                if (!accountUiClosed && context == AccountState.ResourceContext) timeBoatStatus = status;
+                if (!accountUiClosed && context == AccountState.ResourceContext &&
+                    requestedStamp == VisibleRoutineCatalog.Stamp(RoutineNow)) timeBoatStatus = status;
             }
             else
             {
-                var rows = await accountAdapter.ReadCurrentEventsStatusAsync(account, context.Save, timeout.Token);
+                var result = await accountAdapter.ReadEventPageAsync(account, context.Save, timeout.Token);
                 if (accountUiClosed || context != AccountState.ResourceContext) return;
-                currentEventsStatus = rows.ToDictionary(row => row.Id);
+                if (requestedStamp != VisibleRoutineCatalog.Stamp(RoutineNow)) return;
+                currentEventsStatus = result.Rows.ToDictionary(row => row.Id);
+                eventInventory = result.Inventory;
                 eventsSyncedAt = DateTimeOffset.Now;
             }
             if (force && !accountUiClosed && context == AccountState.ResourceContext)
@@ -99,10 +110,31 @@ public partial class MainWindow
             readingResources = loadingBoat = loadingEvents = false;
             if (!accountUiClosed)
             {
+                if (requestedStamp != VisibleRoutineCatalog.Stamp(RoutineNow))
+                {
+                    RefreshRotation();
+                    SchedulePageSync();
+                }
                 RefreshAccountIndicators();
                 if (page == "account" || IsInventoryReadbackPage) RenderPage();
             }
         }
+    }
+
+    private async Task RefreshPageOrUnlockAsync()
+    {
+        if (EffectiveRecoveryState() == "entered")
+        {
+            await DisconnectAndReloginFromRecoveryAsync();
+            return;
+        }
+        if (!CanManualSyncResources) return;
+        if (RecoveryBlockingActions)
+        {
+            var synced = await ReadGameResourcesAsync(refresh: true, quiet: false);
+            if (accountUiClosed || synced is null || RecoveryBlockingActions) return;
+        }
+        await ReadPageStatusAsync(force: true);
     }
 
     private Grid LiveStatusActions(out Action update)
@@ -112,7 +144,7 @@ public partial class MainWindow
         login.Style = Resource<Style>("AccentTintButton");
         login.Margin = new(0);
         actions.Children.Add(login);
-        var refresh = Button("刷新状态", () => _ = ReadPageStatusAsync(force: true));
+        var refresh = Button("刷新状态", () => _ = RefreshPageOrUnlockAsync());
         refresh.Style = Resource<Style>("AccentTintButton");
         refresh.VerticalAlignment = VerticalAlignment.Center;
         refresh.Margin = new(0);
@@ -120,9 +152,18 @@ public partial class MainWindow
         update = () =>
         {
             bool offline = AccountState.ResourceContext == null;
+            var recovery = EffectiveRecoveryState();
+            bool entered = !offline && recovery == "entered";
+            bool locked = !offline && recovery == "sync-required";
             login.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
             refresh.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
-            refresh.IsEnabled = CanSyncResources;
+            refresh.Content = entered ? "断开并重登" : locked ? "同步并解锁" : "刷新状态";
+            refresh.IsEnabled = entered
+                ? captureDirectory == null && !materialTrialActive && !readingResources && !AccountState.Busy
+                : locked ? CanManualSyncResources : CanSyncResources;
+            refresh.ToolTip = entered
+                ? "上次副本尚未完成结算，断开连接后请在账号页重新登录核对。"
+                : locked ? "同步当前存档资源以核对上次运行结果，并恢复操作。" : null;
         };
         return actions;
     }
@@ -173,6 +214,9 @@ public partial class MainWindow
             var (title, state, detail) = timeBoatStatus switch
             {
                 _ when AccountState.ResourceContext == null => ("未连接", "unknown", "登录后可查看当前存档的今日剩余重置次数与开放状态。"),
+                _ when materialTrialActive => ("执行中", "available", "当前有任务正在执行，完成后将自动更新状态。"),
+                _ when EffectiveRecoveryState() == "entered" => ("需重连", "locked", "上次副本尚未完成结算，请点击右侧「断开并重登」核对结果。"),
+                _ when EffectiveRecoveryState() == "sync-required" => ("待同步", "locked", "上次运行结果待核实，请点击右侧「同步并解锁」核对存档状态后再继续。"),
                 _ when loadingBoat => ("同步中", "available", "正在向服务器读取时光之舟状态…"),
                 { Open: false } => ("今日未开放", "closed", "时光之舟仅在每周五、周六、周日开放（北京时间），当前非开放日不可重置。"),
                 { Remaining: > 0 } s => ($"剩余 {s.Remaining} / {s.Total} 次", "active", $"开放中 · 今日已重置 {s.Used} 项，还可重置 {s.Remaining} 项。"),

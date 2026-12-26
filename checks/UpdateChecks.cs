@@ -16,14 +16,23 @@ internal static class UpdateChecks
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
             =>reply(request,token);
     }
+    private sealed class Trickle(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            await Task.Delay(30, token);
+            return await base.ReadAsync(buffer[..1], token);
+        }
+    }
+
     public static void Run(string root,Action<string,Action> check,Action<bool,string> assert,Action<Action> reject)
     {
-        check("release_version_0_77_0", () =>
-            assert(ReleaseUpdate.Current == new Version(0, 77, 0), "release version"));
+        check("release_version_0_77_1", () =>
+            assert(ReleaseUpdate.Current == new Version(0, 77, 1), "release version"));
         var folder=Path.Combine(root,"updater-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         const string repo="demo/test";
-        var payload="offline"u8.ToArray();
+        byte[] payload = [0x50, 0x4B, 3, 4, ..new byte[96]];
         string hash=Convert.ToHexString(SHA256.HashData(payload));
         string tag=$"v{ReleaseUpdate.Current.Major+1}.2.10";
         byte[] Release(string? value=null,bool preview=false,string? digest=null,string host="github.com",string asset=ReleaseUpdate.AssetName)
@@ -153,7 +162,7 @@ internal static class UpdateChecks
                         await Task.Delay(250,token);
                         return Bytes(payload);
                     }
-                    return new HttpResponseMessage(HttpStatusCode.PartialContent);
+                    return new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(payload[..64]) };
                 }
                 assert(!File.Exists(zip),"stale or unverified file left behind");
                 full.Add(url.Host);
@@ -178,6 +187,44 @@ internal static class UpdateChecks
             assert(full.SequenceEqual(mode=="fast"?[mirror.Host]:new[]{mirror.Host,"github.com"}),mode+" full order");
             assert(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(zip)))==hash,mode+" verified bytes");
         }
+        check("U01_trickling_winner_yields_to_verified_direct_download", () =>
+        {
+            var full = new List<string>();
+            using var http = new HttpClient(new AsyncFake(async (request, token) =>
+            {
+                bool direct = request.RequestUri == updateAsset.Asset;
+                if (request.Headers.Range != null)
+                {
+                    if (direct) await Task.Delay(100, token);
+                    return Bytes(payload[..64]);
+                }
+                full.Add(request.RequestUri!.Host);
+                return direct ? Bytes(payload) : new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StreamContent(new Trickle(payload)) };
+            })) { Timeout = TimeSpan.FromMilliseconds(300) };
+            var zip = Path.Combine(folder, "trickle.part");
+            new ReleaseClient(http, [mirror]).Download(updateAsset, zip, CancellationToken.None).GetAwaiter().GetResult();
+            assert(full.SequenceEqual([mirror.Host, "github.com"]) && File.ReadAllBytes(zip).SequenceEqual(payload),
+                "continuous progress must not consume the fallback budget");
+        });
+        check("U01_short_or_non_zip_probe_cannot_win", () =>
+        {
+            foreach (var invalid in new[] { payload[..63], new byte[64] })
+            {
+                using var http = new HttpClient(new AsyncFake(async (request, token) =>
+                {
+                    if (request.RequestUri != updateAsset.Asset)
+                    {
+                        assert(request.Headers.Range != null, "invalid mirror won");
+                        return Bytes(invalid);
+                    }
+                    if (request.Headers.Range != null) await Task.Delay(30, token);
+                    return Bytes(payload);
+                }));
+                new ReleaseClient(http, [mirror]).Download(updateAsset, Path.Combine(folder, "bad-probe.part"),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            }
+        });
         check("release_mirror_racing_picks_fastest_source",()=>Race("fast"));
         check("release_mirror_tampered_hash_falls_back_to_github",()=>Race("tampered"));
         check("release_mirror_rejects_untrusted_redirect_and_falls_back",()=>Race("redirect"));
@@ -245,6 +292,32 @@ internal static class UpdateChecks
                 try{UpdatePackage.Extract(path,Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))),version,folder+"-bad");throw new Exception("accepted invalid entry");}
                 catch(InvalidDataException ex){assert(!ex.Message.Contains("缺少启动程序"),"rejected before required-file check");}
             }
+        });
+        check("update_keeps_custom_or_unpaired_tables_and_ignores_user_data",()=>{
+            var dir=Path.Combine(folder,"reports");
+            var reports=Directory.CreateDirectory(Path.Combine(dir,"对照表")).FullName;
+            string[] files=["日常75字段对照","功能369项对照","功能370项对照","主线65关核对",
+                "310件打造属性对照","317件打造属性对照","我的备注"];
+            foreach(var name in files)File.WriteAllText(Path.Combine(reports,name+".csv"),"personal");
+            var profile=Directory.CreateDirectory(Path.Combine(dir,"UserData","对照表")).FullName;
+            File.WriteAllText(Path.Combine(profile,"功能369项对照.csv"),"private");
+            assert(UpdatePackage.CleanSupersededReports(dir)==0 &&
+                Directory.GetFiles(reports).Length==files.Length &&
+                Directory.GetFiles(profile).Length==1,"no deletion by filename alone");
+        });
+        check("update_mid_install_error_restores_files_and_preserves_overrides",()=>{
+            var dest=Directory.CreateDirectory(Path.Combine(folder,"mid")).FullName;
+            var stage=Directory.CreateDirectory(Path.Combine(folder,"midstage")).FullName;
+            void Before(string file,string text)=>File.WriteAllText(Path.Combine(dest,file),text);
+            Before("update-repository.txt","local/test"); Before(UpdatePackage.Exe,"old");
+            File.WriteAllText(Path.Combine(stage,"update-repository.txt"),"unused/source");
+            File.WriteAllText(Path.Combine(stage,"DreamAssistant.Core.dll"),"add");
+            bool restarted=false;
+            reject(()=>UpdatePackage.ReplaceFiles(dest,stage,Path.Combine(folder,"midbak"),
+                ["update-repository.txt","DreamAssistant.Core.dll",UpdatePackage.Exe],()=>restarted=true));
+            assert(!restarted && File.ReadAllText(Path.Combine(dest,UpdatePackage.Exe))=="old" &&
+                File.ReadAllText(Path.Combine(dest,"update-repository.txt"))=="local/test" &&
+                !File.Exists(Path.Combine(dest,"DreamAssistant.Core.dll")),"rolled back before restart");
         });
         check("update_preserves_profiles_and_rolls_back_failed_restart",()=>{
             foreach(bool fail in new[]{false,true})

@@ -39,13 +39,17 @@ for case in daily["cases"]:
     elif key=="RCP-020":
         actual=rohan[routes[0]["phases"][0]]
         if actual!=target+("" if not case["mode"] else str(case["mode"]+1)+"阶"):
-            state="原选择对应低阶"
+            state=f"已禁用（旧版对应{actual}，请重选）"
+            routes=[]
+            rules=[]
     elif key=="RCP-032":
         expected=nightmares["噩梦"+target.replace("钟暑","钟晷")]
         if len(routes)!=1 or routes[0]["phases"]!=expected["phases"]:
             raise ValueError(target)
         state="独立副本补齐" if case["target"]==6 else "与独立副本一致"
-    route_names=[" → ".join(daily["routeNames"][str(v)] for v in b["phases"]) for b in routes]
+    def current_label(text):
+        return text.replace("钟暑","钟晷").replace("转轮地域","转轮地狱")
+    route_names=[" → ".join(current_label(daily["routeNames"][str(v)]) for v in b["phases"]) for b in routes]
     rows.append([key,task["name"],target,labels.get("mode",""),state,"；".join(route_names),"；".join(rules)])
 if len(rows)!=193 or len({tuple(row[:4]) for row in rows})!=len(rows):
     raise ValueError("组合遗漏或重复")

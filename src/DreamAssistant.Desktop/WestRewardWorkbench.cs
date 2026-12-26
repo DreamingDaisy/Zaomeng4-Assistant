@@ -40,7 +40,7 @@ public partial class MainWindow
             WestDialog(null,"当前未连接存档","请登录并进入目标存档。需要主角色 80 级、通过不周山并预留 3 个背包空格。").ShowDialog();
             return;
         }
-        if (!CanReadInventory || materialTrialNeedsReconnect)
+        if (!CanReadInventory || RecoveryBlockingActions)
         { Notice("请等待当前操作完成并同步存档资源。"); return; }
         var previous=inventoryReadback;
         await ReadInventoryAsync();
@@ -50,7 +50,7 @@ public partial class MainWindow
         { Notice("读取城西次数失败，未购买。"); return; }
         var offer=snapshot.WestReward;
         var dialog=WestDialog(offer,$"存档 {save.Slot} · {IdentityLabel(save.CharacterName)}",
-            snapshot.SaleProtected ? "存档受保护，请在游戏内处理。" : null);
+            snapshot.ProtectionHint);
         dialog.ShowDialog();
         if (dialog.Choice!=DialogChoice.Primary || offer==null || offer.Blocker()!=null || snapshot.SaleProtected ||
             !CanActInventory || !ReferenceEquals(snapshot,CurrentInventoryView) || AccountState.ResourceContext!=context) return;
@@ -75,7 +75,7 @@ public partial class MainWindow
             }
             message=confirmed ? $"奖励次数已增至 1 次，扣款 {WestReward.Cost} 点券，剩余 {result.Inventory!.WestReward!.Points:N0} 点券。" :
                 result.Status switch {
-                    "stale" => "购买条件已变化或确认已超时，未提交。请重新读取。",
+                    "stale" => result.Inventory?.ProtectionHint ?? "购买条件已变化或确认已超时，未提交。请重新读取。",
                     "not-sent" => "未提交，请重新进入存档。",
                     "rejected" => "游戏拒绝购买，请在游戏内查看次数及购买条件。",
                     _ => message

@@ -137,6 +137,10 @@ public sealed class CaptureWatcher(CaptureSpecies species, CompanionCaptureSetti
     }
     private void ReleaseFeedback(CaptureFrame frame,long now,Func<EntryPoint,bool>? click)
     {
+        // A single glimpse of a confirmation or receipt must not fall back to
+        // the other flow after a blank or stale result frame.
+        if(priorScreen?.Cue is ReleaseCue.Confirm or ReleaseCue.Complete && frame.Release?.Cue!=priorScreen.Cue)
+        {Stop("确认或回执画面中断，放生结果待核，已停止。");return;}
         if(frame.Release is not {} screen)
         {
             priorScreen=null;
@@ -179,6 +183,9 @@ public sealed class CaptureWatcher(CaptureSpecies species, CompanionCaptureSetti
     public void Begin(long now)
     {
         if (Running || Ended) return;
+        if (AutoRelease && (AvailableSlots is not >0 || rule.Target!=species.Name ||
+            !CaptureReleaseScreen.HasFilter(rule,species.Mount) || species.ExceedsRange(rule)))
+        { Stop("自动放生条件或背包空位未核实，未开始捕捉。"); return; }
         if (UseItem && (!species.Mount || species.ToolId==0)) { Stop("该目标不支持道具捕捉。"); return; }
         if (AvailableSlots is <=0) { Stop("记录中的空位已用完，请重新核对背包。");return; }
         Running=true;

@@ -131,7 +131,8 @@ def _notice_xml(config, activity_windows=None):
     notice = None
     for name, xml in config_entries(config):
         if activity_windows is not None and name in (
-                b"Activity.xml", b"ToolTopIcon.xml", b"YxSign.xml", b"Common.xml", b"ZhuXie.xml"):
+                b"Activity.xml", b"ToolTopIcon.xml", b"YxSign.xml", b"Common.xml", b"ZhuXie.xml", b"WantedWeather.xml",
+                b"Shop.xml", b"ShopItem.xml"):
             calendar[name] = xml if name not in calendar else None
         if name != b"Notice.xml":
             continue
@@ -143,10 +144,13 @@ def _notice_xml(config, activity_windows=None):
     if activity_windows is not None:
         from activity_calendar import parse
         activity_windows.clear()
+        from shop_exchange import verified_rows
+        activity_windows["shop-offers"]=verified_rows(calendar.get(b"Shop.xml"))
+        activity_windows["secret-offers"]=verified_rows(calendar.get(b"ShopItem.xml"),secret=True)
         try:
             activity_windows.update(parse(calendar[b"Activity.xml"],calendar[b"ToolTopIcon.xml"],
                                          calendar.get(b"YxSign.xml"),calendar.get(b"Common.xml"),
-                                         calendar.get(b"ZhuXie.xml")))
+                                         calendar.get(b"ZhuXie.xml"),calendar.get(b"WantedWeather.xml")))
         except (KeyError, TypeError, ValueError, ElementTree.ParseError):
             pass  # A missing calendar must not prevent login.
     return notice

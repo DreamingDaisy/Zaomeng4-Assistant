@@ -264,7 +264,7 @@ class SurvivalTests(unittest.TestCase):
                 self.assertIn(f'累计积分：{score}', result['detail'])
 
     def test_no_manual_paid_repeat_or_historical_modes(self):
-        for opts in (options(day=2),options(answerMode='manual'),options(count=2)):
+        for opts in (options(day=2),options(answerMode='manual'),options(count=2),options(answers=[2]*10),options(allowItems=True,itemLimit=1)):
             with self.assertRaises(ValueError):d.validate_request(request('RCP-007',options=opts))
         for opts in (settings(allowPointCurrency=True,pointBudget=50),settings(repeatCount=2)):
             with self.assertRaises(ValueError):d.validate_request(request('RCP-007',settings=opts))

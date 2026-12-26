@@ -92,7 +92,7 @@ class SaveGuards(unittest.TestCase):
         windows = calendar.parse(activity, '<i/>')
         now = datetime(2026, 12, 25, 12, tzinfo=calendar.CHINA)
         record = dict(_id='fixture', time=int(now.timestamp()*1000), p1=dict(level=100),
-                      copyHistory=[dict(id=1, num=1), dict(id=46, num=1)], everyWeekSetting={}, itemBag=[], bagNum=10)
+                      copyHistory=[dict(id=1, num=1), dict(id=46, num=1)], everyWeekSetting={'fixture_DungeonTreasure_2173':0}, itemBag=[], bagNum=10)
         result, calls = launch(2035, record, activity_windows=windows)
         self.assertEqual((result['status'], result['error'], calls), ('rejected', 'EventClosed', []))
         self.assertEqual(launch(2035, record, activity_windows=None)[0]['status'], 'entered')
@@ -198,7 +198,7 @@ class SaveGuards(unittest.TestCase):
         self.assertEqual((result['error'],calls), ('EventClosed', []))
         row = daily_status.current_events(ctx, now)[1]
         self.assertEqual((row['state'],row['badge'],row['detail']),
-            ('closed','挑战期已结束','本期挑战已于 12 月 23 日截止，仅保留游戏内领奖。'))
+            ('closed','挑战期已结束','本期挑战已于 12 月 23 日截止，可在游戏内查看回放至 1 月 6 日。'))
         entries = []
         for name, xml in {
             'Notice.xml':'<a><RECORD><ver>V59.6</ver></RECORD></a>',

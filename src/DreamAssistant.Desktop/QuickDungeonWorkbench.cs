@@ -15,19 +15,23 @@ public partial class MainWindow
         string title = range ? "一键通关" : souls ? "刷灵魂" : $"快捷副本 {slot}";
         var saved = profile.QuickSlots?.GetValueOrDefault(slot);
         var options = slot > 0 ? QuickStage.SlotOptions(catalog).Where(s =>
-            s.Map.ExecutionCategory != "activity" || CurrentEventsCatalog.IsActiveDungeon(s.Map.ControlId) ||
+            s.Map.ExecutionCategory != "activity" || VisibleRoutineCatalog.ActivityBlocker(s.Map.ControlId,RoutineNow,s.VariantId)==null ||
             (s.Map.ControlId == saved?.StageId && s.VariantId == saved.VariantId)).ToArray()
             : QuickStage.Mainline(catalog);
         var draft=Draft().Dungeon;
         var initial = options.FirstOrDefault(s => s.Map.ControlId == (saved?.StageId ?? draft?.StageId) &&
             s.VariantId==(saved?.VariantId ?? draft?.VariantId ?? "default")) ?? options.First();
-        if(slot>0 && saved==null && initial.Details==null)initial=options.First(s=>s.Details!=null);
+        if(slot>0 && saved==null && !initial.IsMainline)initial=options.First(s=>s.IsMainline);
         var dialog = new AppDialog(this, title, Math.Min(640, SystemParameters.WorkArea.Width));
         var first = new ComboBox { ItemsSource = options, SelectedItem = initial, IsTextSearchEnabled = true };
         var last = new ComboBox { ItemsSource = options, SelectedItem = options.Last() };
         var count = MonoInput((saved?.Count ?? 1).ToString());
-        var delay=MonoInput((saved?.DelayMs??1000).ToString());
+        int initialDelayMs = range
+            ? QuickStage.RecommendedClearRangeDelayMs(catalog, initial.Map.MapId, options.Last().Map.MapId)
+            : saved?.DelayMs ?? 1000;
+        var delay=MonoInput(initialDelayMs.ToString());
         var gap=MonoInput((saved?.GapMs??1000).ToString());
+        bool syncingRangeDelay = false, customRangeDelay = false;
         count.MaxLength=delay.MaxLength=gap.MaxLength=5;
         System.Windows.Automation.AutomationProperties.SetName(count,"快捷次数");
         System.Windows.Automation.AutomationProperties.SetName(delay,"快捷结算间隔");
@@ -41,11 +45,28 @@ public partial class MainWindow
             return note;
         }
         if(souls)dialog.Body.Children.Add(Field("刷灵魂路线",mode));
+        if (range)
+        {
+            var noticeStack = new StackPanel();
+            noticeStack.Children.Add(Text("注意须知（开始前请务必阅读）", 13, true, "WarningBrush"));
+            var noticeBody = Text(
+                "1. 本功能会按主线顺序逐关结算并真实推进当前存档通关进度，执行后无法撤销，请先核对右上角存档与起止关卡。\n" +
+                "2. 安全提示：新号或战力偏低的存档切勿将结算间隔设得过低，也不建议一口气从第 1 关连刷至最新主线，建议按大洲分段推进。\n" +
+                "3. 助手会按所选区间自动推荐结算间隔，且实际执行时每关均会遵守官方最低参考时长（如西牛贺洲 20,000 ms）；仍无法保证绝对避免官方检测，请谨慎操作。\n" +
+                "4. 请提前预留足够背包空位与体力；若某关等级或前置条件未满足（如法华灵洞、傲来国、蝙蝠窟三处含独立 Boss 房），系统会在进入前拦截并停止，请先在游戏内通关对应 Boss 房后再续刷。",
+                12, false, "TextBrush");
+            noticeBody.LineHeight = 19;
+            noticeBody.Margin = new Thickness(0, 6, 0, 0);
+            noticeStack.Children.Add(noticeBody);
+            var noticeCard = Callout(noticeStack, "TintBrush", "TintBorderBrush");
+            noticeCard.Margin = new Thickness(0, 0, 0, 12);
+            dialog.Body.Children.Add(noticeCard);
+        }
         var mainOptions=new StackPanel();
         dialog.Body.Children.Add(mainOptions);
         var search=new TextBox {Tag="关卡、编号、BOSS 或副本奖励",MaxLength=72};
         System.Windows.Automation.AutomationProperties.SetName(search,"查找关卡和奖励");
-        var extra=new CheckBox {Content="含扩展副本",IsChecked=slot>0 && initial.Details==null,
+        var extra=new CheckBox {Content="含扩展副本",IsChecked=slot>0 && !initial.IsMainline,
             Margin=new(10,0,0,0),VerticalAlignment=VerticalAlignment.Center};
         var details=HelpText("");
         System.Windows.Automation.AutomationProperties.SetName(details,"关卡奖励预览");
@@ -66,10 +87,23 @@ public partial class MainWindow
             card.ToolTip="游戏配置中的副本奖励仅供参考，不保证本轮掉落。";
             mainOptions.Children.Add(card);
         }
+        TextBlock? rangeDelayCaption = null;
+        Button? resetRangeDelay = null;
         if (range)
         {
             mainOptions.Children.Add(Field("结束关卡", last));
-            mainOptions.Children.Add(Field("结算间隔 ms（1 至 60000，遵守关卡最低时长）", delay));
+            var delayRow = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
+            Add(delayRow, delay, 0);
+            resetRangeDelay = Button("恢复推荐值", () => { });
+            resetRangeDelay.Style = Resource<Style>("AccentTintButton");
+            resetRangeDelay.Margin = new Thickness(8, 0, 0, 0);
+            resetRangeDelay.Padding = new Thickness(10, 5, 10, 5);
+            resetRangeDelay.FontSize = 12;
+            resetRangeDelay.Visibility = Visibility.Collapsed;
+            Add(delayRow, resetRangeDelay, 1);
+            var delayField = Field("推荐结算间隔 ms（已按所选区间自动匹配，每关仍遵守官方最低参考时长）", delayRow);
+            rangeDelayCaption = (delayField as Panel)?.Children.OfType<TextBlock>().FirstOrDefault();
+            mainOptions.Children.Add(delayField);
         }
         else
         {
@@ -88,7 +122,7 @@ public partial class MainWindow
         mainOptions.Children.Add(SettlementWarning(delay, SelectedMaps, first, last));
         if (!range) mainOptions.Children.Add(HelpText("结算间隔遵守关卡最低时长。"));
         if (slot > 0) mainOptions.Children.Add(clear);
-        var description = Guidance(range ? "逐关结算，每关一次。会改变存档通关进度，原版提示新号存在封号风险。请先核对起止关卡，结算确认不保证下一关已解锁。" :
+        var description = Guidance(range ? "逐关结算，每关一次；结算确认不保证下一关已满足等级或剧情解锁条件，若遇拦截请按提示在游戏内确认。" :
             souls ? "重复刷取所选主线，不推进通关进度。按运行前后两次灵魂余额计算净变化，收益以实际结算为准。" :
             "配置奖励不保证实际掉落。下方为当前档案该位置上次执行的结果。");
         mainOptions.Children.Add(description);
@@ -100,6 +134,9 @@ public partial class MainWindow
         var info=Guidance("请进入存档后查询。查询可能更新游戏中的悬赏列表。");
         var selectedRows=new List<WantedRow>();
         var group=palaceSample;
+        var queriedAt=Environment.TickCount64;
+        var queryDay=RoutineNow.Day;
+        bool StaleBoard()=>group==null || PalaceSouls.Expired(group,queryDay,RoutineNow.Day,Environment.TickCount64-queriedAt);
         bool busy=false;
         bool Palace()=>souls && mode.SelectedIndex==0;
         if(souls)
@@ -114,6 +151,16 @@ public partial class MainWindow
         dialog.Body.Children.Add(summary);
         QuickOrigin? source=slot>0 ? new(profile.ProfileId,slot) :
             context==null ? null : new(profile.ProfileId,slot,QuestReceipt.Scope(context.Save));
+        if(souls && source!=null)
+        {
+            try
+            {
+                if (QuickCompletion.InterruptedSouls(source,ExecutionJournal.Read()) is { } previous)
+                    dialog.Body.Children.Add(Guidance(previous));
+            }
+            catch(Exception ex) when(ex is System.IO.IOException or System.IO.InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException)
+            { dialog.Body.Children.Add(Guidance("上次记录未能读取，请先核对悬赏进度和余额。")); }
+        }
         var routePreview=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,MaxHeight=190,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         if(range)
@@ -124,13 +171,20 @@ public partial class MainWindow
             {
                 try
                 {
-                    if(QuickCompletion.Unconfirmed(source,options,ExecutionJournal.Read()) is {} resume)
+                    var runs=ExecutionJournal.Read();
+                    if(QuickCompletion.Unconfirmed(source,options,runs) is {} resume)
                     {
-                        var restore=Button($"填入上次未确认范围 · {options[resume.First].Map.Name} 至 {options[resume.Last].Map.Name}",()=>{
-                            first.SelectedIndex=resume.First;last.SelectedIndex=resume.Last;
-                        });
-                        dialog.Body.Children.Add(restore);
-                        dialog.Body.Children.Add(Guidance("上次未确认的关卡可能已完成，请先在游戏内核对进度。填入范围不会自动运行。"));
+                        var untouched=QuickCompletion.Unconfirmed(source,options,runs,neverAttemptedOnly:true);
+                        if(untouched!=resume)
+                            dialog.Body.Children.Add(Guidance($"上次从「{options[resume.First].Map.Name}」起有未确认的关卡。请先在游戏内核对进度，已尝试的关卡需手动选择。"));
+                        if(untouched is {} rest)
+                        {
+                            var restore=Button($"仅填入上次未尝试范围 · {options[rest.First].Map.Name} 至 {options[rest.Last].Map.Name}",()=>{
+                                first.SelectedIndex=rest.First;last.SelectedIndex=rest.Last;
+                            });
+                            dialog.Body.Children.Add(restore);
+                            dialog.Body.Children.Add(Guidance("仅填入范围，不会自动执行。请先核对前置关卡。"));
+                        }
                     }
                 }
                 catch(Exception ex) when(ex is System.IO.IOException or System.IO.InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException)
@@ -166,7 +220,7 @@ public partial class MainWindow
             foreach(var row in rows)
             {
                 var prize=QuestReward.For(row,"normal")!;
-                var check=new CheckBox {Content=$"#{row.Id} · {row.StateText} · 配置灵魂 {prize.Souls:N0}",Margin=new(0,5,0,5)};
+                var check=new CheckBox {Content=$"#{row.Id} · {row.StateText} · 新占 {group.AcceptanceCost(row)} 次 · 配置灵魂 {prize.Souls:N0}",Margin=new(0,5,0,5)};
                 check.Checked+=(_,_)=>{selectedRows.Add(row);Update();};
                 check.Unchecked+=(_,_)=>{selectedRows.Remove(row);Update();};
                 offers.Children.Add(check);
@@ -185,14 +239,17 @@ public partial class MainWindow
                 if(Palace())
                 {
                     run.IsEnabled=save.IsEnabled=false;
+                    if(group!=null && !busy && StaleBoard())
+                    { summary.Text="悬赏已到刷新时间，请重新查询。"; return; }
                     if(group!=null && !busy)plan=PalaceSouls.Plan(group,selectedRows);
                     if(plan==null)
                     {
-                        summary.Text=selectedRows.Count==0?"请查询并勾选需要执行的任务。":"超出可用次数或任务已变化。";
+                        summary.Text=selectedRows.Count==0 || group==null ? "请查询并勾选需要执行的任务。" :
+                            PalaceSouls.Blocker(group,selectedRows)??"请重新查询。";
                         return;
                     }
                     var blocker=CurrentPlanBlocker(plan);
-                    summary.Text=$"已选 {plan.Tasks.Count} 条，按勾选顺序执行。不追加点券。"+(blocker==null?"":"\n"+blocker);
+                    summary.Text=$"已选 {plan.Tasks.Count} 条，新增占用 {selectedRows.Sum(group!.AcceptanceCost)} 次，按勾选顺序执行。不追加点券。"+(blocker==null?"":"\n"+blocker);
                     run.IsEnabled=blocker==null && context!=null && captureDirectory==null;
                     return;
                 }
@@ -202,11 +259,12 @@ public partial class MainWindow
             save.IsEnabled = run.IsEnabled = false;
             if (first.SelectedItem is not QuickStage start || last.SelectedItem is not QuickStage end)
             {
-                details.Text=first.Items.Count==0 ? "未找到关卡，请更换关键词。" : $"匹配 {first.Items.Count} 项，请选择关卡。";
+                details.Text=first.Items.Count==0 ?
+                    (slot>0 && extra.IsChecked!=true ? "主线中未找到，请勾选「含扩展副本」或更换关键词。" : "未找到关卡，请更换关键词。") : $"匹配 {first.Items.Count} 项，请选择关卡。";
                 summary.Text="";
                 return;
             }
-            details.Text=start.Description;
+            details.Text=start.DescriptionAt(RoutineNow);
             if (!int.TryParse(delay.Text.Trim(),out int ms) || ms is <1 or >60000 ||
                 !int.TryParse(gap.Text.Trim(),out int wait) || wait is <0 or >60000)
             { summary.Text="结算间隔须为 1 至 60000 毫秒，轮间等待须为 0 至 60000 毫秒。"; return; }
@@ -222,7 +280,14 @@ public partial class MainWindow
                 { summary.Text = "请输入 1 至 10000 的整数次数。"; return; }
                 plan = new() { Name = $"{title} · {start.Map.Name}", Tasks = [start.TaskFor(n, slot > 0 && clear.IsChecked == true,ms,wait)] };
             }
-            if (DungeonExecutionCatalog.PlanBlocker(plan) is { } error) { summary.Text = error; return; }
+            if (VisibleRoutineCatalog.ActivityBlocker(start.Map.ControlId, RoutineNow, start.VariantId) is { } closed)
+            {
+                details.Text = closed + "\n" + details.Text;
+                summary.Text = "仅可保存原位置或更换关卡。";
+                save.IsEnabled = !range && slot > 0;
+                return;
+            }
+            if (DungeonExecutionCatalog.PlanBlocker(plan, RoutineNow) is { } error) { summary.Text = error; return; }
             save.IsEnabled = !range || Plan.Tasks.Count + plan.Tasks.Count <= 500;
             var reason = CurrentPlanBlocker(plan);
             run.IsEnabled = reason == null && context != null;
@@ -235,19 +300,26 @@ public partial class MainWindow
             if(busy || captureDirectory!=null || readOnlyUseBuild || materialTrialActive || readingResources ||
                AccountState.Busy || context==null || context!=AccountState.ResourceContext || AccountState.Account is not {} account)return;
             busy=readingResources=true;
-            group=null;DrawOffers();info.Text="正在查询普通悬赏…";Update();
             try
             {
+                group=null;DrawOffers();info.Text="正在查询普通悬赏…";Update();
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
                 var groups=await accountAdapter.ReadWantedAsync(account,context.Save,timeout.Token);
                 if(!dialog.IsVisible || accountUiClosed)return;
                 if(context!=AccountState.ResourceContext || !ReferenceEquals(profile,state.ActiveProfile))
                 {info.Text="存档或档案已变化，请重新打开。";return;}
                 group=groups.Single(g=>g.Group=="normal");
+                queriedAt=Environment.TickCount64;
+                queryDay=RoutineNow.Day;
                 DrawOffers();
             }
+            catch(GameAccountSessionExpiredException)
+            {
+                if(!accountUiClosed && context==AccountState.ResourceContext) await accountSession.LogoutAsync();
+                if(dialog.IsVisible) info.Text="游戏连接已断开，请重新登录后再查询。";
+            }
             catch(Exception ex) when(ex is System.IO.IOException or System.IO.InvalidDataException or InvalidOperationException
-                or OperationCanceledException or TimeoutException or GameAccountSessionExpiredException)
+                or OperationCanceledException or TimeoutException)
             {info.Text="未能核对悬赏，请重新同步存档。";}
             finally
             {
@@ -260,14 +332,48 @@ public partial class MainWindow
         void FilterStages()
         {
             var prior=first.SelectedItem as QuickStage;
-            var found=options.Where(s=>(extra.IsChecked==true || s.Details!=null) && s.Matches(search.Text))
-                .OrderBy(s=>s.Details==null).ThenBy(s=>s.Details==null ? 0 : s.Map.MapId).ToArray();
+            var now = RoutineNow;
+            var found=options.Where(s=>(extra.IsChecked==true || s.IsMainline) && s.Matches(search.Text, now))
+                .OrderBy(s=>!s.IsMainline).ThenBy(s=>!s.IsMainline ? 0 : s.Map.MapId).ToArray();
             first.ItemsSource=found;
             first.SelectedItem=prior!=null && found.Contains(prior) ? prior :
                 found.Length==1 ? found[0] : string.IsNullOrWhiteSpace(search.Text) && found.Contains(initial) ? initial : null;
             Update();
         }
-        first.SelectionChanged += (_, _) => Update();
+        void UpdateRangeDelayState()
+        {
+            if (!range || rangeDelayCaption == null || resetRangeDelay == null) return;
+            int? recommended = first.SelectedItem is QuickStage s && last.SelectedItem is QuickStage e && s.Map.MapId <= e.Map.MapId
+                ? QuickStage.RecommendedClearRangeDelayMs(catalog, s.Map.MapId, e.Map.MapId) : null;
+            bool differs = recommended is int r && delay.Text.Trim() != r.ToString();
+            rangeDelayCaption.Text = customRangeDelay
+                ? "推荐结算间隔 ms（已手动调整，每关仍遵守官方最低参考时长）"
+                : "推荐结算间隔 ms（已按所选区间自动匹配，每关仍遵守官方最低参考时长）";
+            resetRangeDelay.Content = recommended is int val ? $"恢复推荐值（{val:N0} ms）" : "恢复推荐值";
+            resetRangeDelay.Visibility = customRangeDelay || differs ? Visibility.Visible : Visibility.Collapsed;
+        }
+        void SyncRangeSafeDelay()
+        {
+            if (!range) return;
+            if (!customRangeDelay && first.SelectedItem is QuickStage start && last.SelectedItem is QuickStage end && start.Map.MapId <= end.Map.MapId)
+            {
+                int safe = QuickStage.RecommendedClearRangeDelayMs(catalog, start.Map.MapId, end.Map.MapId);
+                syncingRangeDelay = true;
+                delay.Text = safe.ToString();
+                syncingRangeDelay = false;
+            }
+            UpdateRangeDelayState();
+        }
+        if (resetRangeDelay != null)
+        {
+            resetRangeDelay.Click += (_, _) =>
+            {
+                customRangeDelay = false;
+                SyncRangeSafeDelay();
+                Update();
+            };
+        }
+        first.SelectionChanged += (_, _) => { SyncRangeSafeDelay(); Update(); };
         if(!range)
         {
             search.TextChanged+=(_,_)=>FilterStages();
@@ -275,15 +381,21 @@ public partial class MainWindow
             extra.Unchecked+=(_,_)=>FilterStages();
             FilterStages();
         }
-        last.SelectionChanged += (_, _) => Update();
-        delay.TextChanged+=(_,_)=>Update();
+        last.SelectionChanged += (_, _) => { SyncRangeSafeDelay(); Update(); };
+        delay.TextChanged+=(_,_)=>{ if (range && !syncingRangeDelay) { customRangeDelay = true; UpdateRangeDelayState(); } Update(); };
+        UpdateRangeDelayState();
         gap.TextChanged+=(_,_)=>Update();
         count.TextChanged += (_, _) => Update();
         clear.Click += (_, _) => Update();
         Update();
         ResourceDetailsChanged += Update;
+        if (!range) RotationChanged += FilterStages;
         try { dialog.ShowDialog(); }
-        finally { ResourceDetailsChanged -= Update; }
+        finally
+        {
+            if (!range) RotationChanged -= FilterStages;
+            ResourceDetailsChanged -= Update;
+        }
         if (dialog.Choice == DialogChoice.Cancel || plan == null || !ReferenceEquals(profile, state.ActiveProfile)) return;
         validator.RequireValid(plan);
         if (!range && !Palace())
@@ -319,6 +431,8 @@ public partial class MainWindow
         if (baseline == null || baseline.Save != context.Save || !ReferenceEquals(profile,state.ActiveProfile) ||
             baseline.Values.GetValueOrDefault("souls") is not { Confirmed: true } before)
         { Notice("未能读取灵魂余额，本次未开始。请重新同步存档。"); return; }
+        if(Palace() && StaleBoard())
+        { Notice("悬赏已到刷新时间，本次没有提交。请重新打开刷灵魂并查询。");return; }
         var completed=await StartDungeonPlanAsync(plan,source);
         if(accountUiClosed || AccountState.ResourceContext!=context || completed==null)return;
         if(completed.SoulDelta(baseline) is long delta)

@@ -33,18 +33,69 @@ public partial class MainWindow
         materialStopButton.SetResourceReference(Control.ForegroundProperty, "ErrorBrush");
         parent.Children.Add(materialStopButton);
     }
+    private string EffectiveRecoveryState()
+    {
+        if (materialTrialActive) return "active";
+        if (AccountState.ResourceContext is null) return "idle";
+        var backend = accountAdapter.BackendRecoveryState;
+        if (backend == "entered") return "entered";
+        if (backend is "trial-uncertain" or "daily-uncertain" || materialTrialNeedsReconnect) return "sync-required";
+        return "idle";
+    }
+
+    private bool RecoveryBlockingActions => EffectiveRecoveryState() is "entered" or "sync-required";
+
+    private async Task DisconnectAndReloginFromRecoveryAsync()
+    {
+        if (captureDirectory != null || accountUiClosed || materialTrialActive || readingResources || AccountState.Busy) return;
+        await accountSession.LogoutAsync();
+        if (accountUiClosed) return;
+        materialTrialNeedsReconnect = false;
+        LogLocal("已断开未结算会话，请在「账号存档」重新登录并核对上次结果。", true);
+        Go("account");
+    }
+
+    private void RefreshRecoveryBanner()
+    {
+        if (RecoveryBanner is null || RecoveryBannerText is null || RecoveryBannerAction is null) return;
+        var recovery = EffectiveRecoveryState();
+        if (recovery is not ("entered" or "sync-required") || AccountState.ResourceContext is null)
+        {
+            RecoveryBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        bool entered = recovery == "entered";
+        RecoveryBanner.Visibility = Visibility.Visible;
+        RecoveryBannerText.Text = entered
+            ? "上次副本尚未完成结算，当前无法自动同步；请断开连接并重新登录核对结果。"
+            : "上次运行结果待核实，部分操作已暂停；请先同步存档资源核对状态。";
+        RecoveryBannerAction.Content = entered ? "断开并重登" : "同步并解锁";
+        RecoveryBannerAction.IsEnabled = entered
+            ? captureDirectory == null && !materialTrialActive && !readingResources && !AccountState.Busy
+            : CanManualSyncResources;
+    }
+
     private string? CurrentPlanBlocker(RoutinePlan plan)
     {
         if (readOnlyUseBuild) return "本版本提供背包查看和本地工具。";
         if (materialTrialActive || readingResources || AccountState.Busy) return "当前正在执行或同步，请等待。";
-        if (DailyExecutionCatalog.PlanBlocker(plan) is { } reason) return reason;
+        var now = RoutineNow;
+        var current = VisibleRoutineCatalog.InSeason(plan, now);
+        if (!current.Tasks.Any(t => t.Enabled) && plan.Tasks.FirstOrDefault(t => t.Enabled) is { } inactive &&
+            VisibleRoutineCatalog.InactiveReason(inactive, now) is { } closed) return closed;
+        if (DailyExecutionCatalog.PlanBlocker(current, now) is { } reason) return reason;
         if (AccountState.ResourceContext is null || AccountState.Account is null) return "请先登录并进入目标存档。";
-        if (materialTrialNeedsReconnect) return "请在账号页同步存档资源，再安排下一次运行。";
-        return null;
+        return EffectiveRecoveryState() switch
+        {
+            "entered" => "上次副本尚未完成结算，请先点击「断开并重登」核对结果。",
+            "sync-required" => "上次运行结果待核实，请先点击「同步并解锁」或在账号页同步存档资源。",
+            _ => null
+        };
     }
     private Action? refreshPageActions;
     private void RefreshMaterialIndicators()
     {
+        RefreshRecoveryBanner();
         RefreshMonitorDrawer();
         RefreshInventoryAccess();
         refreshCaptureActions?.Invoke();
@@ -52,8 +103,11 @@ public partial class MainWindow
         TrySchedulePageSync();
         if (materialStartButton is not null)
         {
-            var blocker = readOnlyUseBuild ? "本版本提供背包查看和本地工具。" : DungeonExecutionCatalog.Blocker(Draft());
-            materialStartButton.IsEnabled = !materialTrialActive && !readingResources && !AccountState.Busy && AccountState.SelectedSave is not null && blocker is null;
+            var draft = Draft();
+            var blocker = readOnlyUseBuild ? "本版本提供背包查看和本地工具。"
+                : DungeonExecutionCatalog.Blocker(draft) ?? CurrentPlanBlocker(new RoutinePlan { Tasks = [draft] });
+            materialStartButton.IsEnabled = !materialTrialActive && !readingResources && !AccountState.Busy &&
+                AccountState.SelectedSave is not null && blocker is null;
             materialStartButton.ToolTip = blocker ?? "按当前地图、次数和间隔执行。";
         }
         if (StartPlanButton is not null)
@@ -72,7 +126,7 @@ public partial class MainWindow
         var run=executionRun;
         if (monitorStage is not null) monitorStage.Text = materialStopRequested && materialTrialActive ? "正在停止 · "+ExecutionPresentation.Progress(run) : ExecutionPresentation.Progress(run);
         if (monitorIdentity is not null) monitorIdentity.Text=MonitorOwner(AccountState);
-        FooterSummary.Text = materialTrialActive ? state.ActiveProfile.Name+"  /  "+run.Name : $"{state.ActiveProfile.Name}  /  {Plan.Name}  ·  已选 {Plan.Tasks.Count(t=>t.Enabled)} 项";
+        FooterSummary.Text = materialTrialActive ? state.ActiveProfile.Name+"  /  "+run.Name : $"{state.ActiveProfile.Name}  /  {Plan.Name}  ·  已选 {SelectedPlanCount} 项";
         FooterStatus.Text = materialTrialActive ? $"正在执行 · 第 {run.TaskIndex+1} / {run.Tasks.Count} 项" : materialStage;
     }
     private Task StartMaterialTrialAsync(TaskInstance source)
@@ -84,70 +138,133 @@ public partial class MainWindow
     private string? EligibilityBlocker(RoutinePlan plan)
     {
         var resolver = Badges;
+        HashSet<int>? projectedPassed = resolver.Data?.PassedMapIds is { } basePassed ? [.. basePassed] : null;
         foreach (var task in plan.Tasks.Where(t => t.Enabled))
         {
-            if (resolver.Resolve(task)?.Blocker is not { } reason) continue;
-            string name = DungeonExecutionCatalog.Find(task)?.Name ?? TaskLabel(task);
-            return $"{name} · {reason}";
+            var effectiveResolver = projectedPassed != null && resolver.Data != null
+                ? resolver with { Data = resolver.Data with { PassedMapIds = projectedPassed } }
+                : resolver;
+            if (effectiveResolver.Resolve(task)?.Blocker is { } reason)
+            {
+                string name = DungeonExecutionCatalog.Find(task)?.Name ?? TaskLabel(task);
+                return $"{name} · {reason}";
+            }
+            // Sequential mainline clearing unlocks the next mainline stage at runtime;
+            // each subsequent stage is still re-checked against live save state in preflight.
+            if (projectedPassed != null && task.Kind == "dungeon" && !task.Settings.DoNotClear &&
+                DungeonExecutionCatalog.Find(task) is { SpecialEntranceId: 0, ExecutionCategory: "standard", MapId: >= 1 and <= 66 } stage)
+            {
+                projectedPassed.Add(stage.MapId);
+                foreach (int next in stage.ContinuationMaps ?? []) projectedPassed.Add(next);
+            }
         }
         return null;
     }
 
-    private async Task<QuickCompletion?> StartDungeonPlanAsync(RoutinePlan plan,QuickOrigin? source=null)
+    private string CostLabel(TaskInstance task) => task.Kind == "dungeon"
+        ? DungeonExecutionCatalog.Find(task)?.Name ?? TaskLabel(task) : TaskLabel(task);
+
+    private async Task<QuickCompletion?> StartDungeonPlanAsync(RoutinePlan plan,QuickOrigin? source=null, string? confirmedCosts=null)
     {
         if (captureDirectory is not null || !EditsValid()) return null;
+        var fullPlan = plan;
+        plan = VisibleRoutineCatalog.InSeason(fullPlan, RoutineNow);
         validator.RequireValid(plan);
-        if (CurrentPlanBlocker(plan) is { } blocker) { AppDialog.ShowMessage(this,"暂时无法启动",blocker);return null; }
+        if (CurrentPlanBlocker(fullPlan) is { } blocker) { AppDialog.ShowMessage(this,"暂时无法启动",blocker);return null; }
         if (EligibilityBlocker(plan) is { } reason) { Notice(reason); return null; }
         var context=AccountState.ResourceContext!;var account=AccountState.Account!;
-        materialLastContext=context;materialTrialActive=true;materialStopRequested=false;materialTrialNeedsReconnect=true;
-        RefreshMonitorDrawer();
-        inventoryRefreshNeeded = inventoryReadback is not null;
-        inventoryMessage = null;
-        if (IsInventoryReadbackPage) RenderPage();
-        var stages=new DungeonOutput();var rewards=new TaskRewardTracker();var outputSteps=new HashSet<Guid>();
-        planRunner=new(new LiveDungeonBackend(accountAdapter,account,context.Save,() => AccountState.ResourceContext==context, result => { resourceReadback=result;shownResourceContext=context;accountSession.TryUpdateResources(context,result.Values);RefreshResourceIndicators(); }),
-            record => {
-                MaterialJournal.Write(record);
-                materialRun=record;
-                if(stages.Observe(record) is {} line)LogLocal(line.Text,line.Warning);
-            },record=>ExecutionJournal.Write(record with { QuickSource=source,QuestScope=record.Tasks.Any(t=>t.DailySteps?.Any(s=>s.QuestReceipt!=null)==true) ? QuestReceipt.Scope(context.Save) : null }),dailyBackend:new LiveDailyBackend(accountAdapter,account,context.Save,()=>AccountState.ResourceContext==context,(flow,step,id,ct)=>ForumSignInWindow.RunAsync(this,BrowserFolder,flow,step,id,ct)));
-        planRunner.Changed += run =>
+        var costs = PlanSafety.Preview(plan, CostLabel);
+        if (costs != null && costs != confirmedCosts)
         {
-            executionRun=run;materialStage=run.Stage;
-            var active=run.Tasks[run.TaskIndex];
-            if (active.DailySteps?.LastOrDefault() is {Status:not "pending"} latest && outputSteps.Add(latest.RunId))
-                AppendOutput($"{active.Name} · 第 {active.Attempts}/{active.Planned} 步 · "+ExecutionPresentation.StepLine(latest),
-                    latest.Status!="confirmed" && latest.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts") ||
-                    latest.PointStatus is "unknown" or "mismatch");
-            if(active.Kind=="dungeon" && stages.Summary(run) is {} recap)
-                LogLocal(recap.Text,recap.Warning);
-            if(rewards.Observe(run) is {} summary)
-                LogLocal(summary.Text,active.Status is "uncertain" or "not-eligible" or "rejected");
-            RefreshMaterialIndicators();
-        };
+            var profile = state.ActiveProfile;
+            var selected = plan.Tasks.Where(t => t.Enabled).Select(t => t.InstanceId).ToArray();
+            var review = AppDialog.Review(this, "确认消耗与存档变更",
+                $"本地档案 {profile.Name} · {IdentityLabel(account.DisplayName)} · {IdentityLabel(AccountState.SelectedSave?.CharacterName)}\n" +
+                $"{plan.Name} · 本次启用 {selected.Length} 项，可能另耗体力和挑战次数。\n\n" + costs,
+                "确认执行");
+            review.ShowDialog();
+            if (review.Choice != DialogChoice.Primary) return null;
+            plan = VisibleRoutineCatalog.InSeason(fullPlan, RoutineNow);
+            if (context != AccountState.ResourceContext || !ReferenceEquals(profile, state.ActiveProfile) ||
+                !selected.SequenceEqual(plan.Tasks.Where(t => t.Enabled).Select(t => t.InstanceId)) ||
+                costs != PlanSafety.Preview(plan, CostLabel))
+            { Notice("存档、活动档期或费用已变化，请重新确认。"); return null; }
+            if ((CurrentPlanBlocker(plan) ?? EligibilityBlocker(plan)) is { } changed)
+            { Notice(changed); return null; }
+        }
+        materialLastContext=context;materialTrialActive=true;materialStopRequested=false;
         try
         {
+            RefreshMaterialIndicators();
+            inventoryRefreshNeeded = inventoryReadback is not null;
+            inventoryMessage = null;
+            if (IsInventoryReadbackPage) RenderPage();
+            var stages=new DungeonOutput();var rewards=new TaskRewardTracker();var outputSteps=new HashSet<Guid>();
+            planRunner=new(new LiveDungeonBackend(accountAdapter,account,context.Save,() => AccountState.ResourceContext==context,() => RoutineNow, result => { resourceReadback=result;shownResourceContext=context;accountSession.TryUpdateResources(context,result.Values);RefreshResourceIndicators(); }),
+                record => {
+                    MaterialJournal.Write(record);
+                    materialRun=record;
+                    if(stages.Observe(record) is {} line)LogLocal(line.Text,line.Warning);
+                },record=>ExecutionJournal.Write(record with { QuickSource=source,QuestScope=record.Tasks.Any(t=>t.DailySteps?.Any(s=>s.QuestReceipt!=null)==true) ? QuestReceipt.Scope(context.Save) : null }),dailyBackend:new LiveDailyBackend(accountAdapter,account,context.Save,()=>AccountState.ResourceContext==context,(flow,step,id,ct)=>ForumSignInWindow.RunAsync(this,BrowserFolder,flow,step,id,ct)),clock:()=>RoutineNow);
+            planRunner.Changed += run =>
+            {
+                executionRun=run;materialStage=run.Stage;
+                var active=run.Tasks[run.TaskIndex];
+                if (active.DailySteps?.LastOrDefault() is {Status:not "pending"} latest && outputSteps.Add(latest.RunId))
+                    AppendOutput($"{active.Name} · 第 {active.Attempts}/{active.Planned} 步 · "+ExecutionPresentation.StepLine(latest),
+                        latest.Status!="confirmed" && latest.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts") ||
+                        latest.PointStatus is "unknown" or "mismatch");
+                if(active.Kind=="dungeon" && stages.Summary(run) is {} recap)
+                    LogLocal(recap.Text,recap.Warning);
+                if(rewards.Observe(run) is {} summary)
+                    LogLocal(summary.Text,active.Status is "uncertain" or "not-eligible" or "rejected");
+                RefreshMaterialIndicators();
+            };
             LogLocal($"开始执行：{plan.Name}，共 {plan.Tasks.Count(t=>t.Enabled)} 项任务。");
             var result=await planRunner.RunAsync(plan);
             if(result.Tasks.Count>1 || result.Reason!=null || source?.Slot is 0 or -1)
                 LogLocal($"{result.Name} · {ExecutionPresentation.Progress(result)} · 确认 {result.Confirmed} / 尝试 {result.Attempts} · {QuickCompletion.Duration(result)}。"+(result.Reason??""),result.Status is "uncertain" or "rejected" or "partial");
             GameResourceReadback? final = null;
-            if (!accountUiClosed && AccountState.ResourceContext == context && result.EndedAt is {} end &&
-                result.Status != "uncertain" && !result.Tasks.Any(task => task.Status == "uncertain"))
+            bool backendDirty = accountAdapter.BackendRecoveryState != "idle";
+            bool uncertainResult = result.Status == "uncertain" || result.Tasks.Any(task => task.Status == "uncertain");
+            if (!accountUiClosed && AccountState.ResourceContext == context)
             {
-                // Preflight observations can be recent but still predate the last settlement.
-                bool observedAfterRun = shownResourceContext == context && resourceReadback?.Save == context.Save &&
-                    resourceReadback.ObservedAt.ToUnixTimeMilliseconds() >= end.ToUnixTimeMilliseconds();
-                final = !observedAfterRun || IsResourceSnapshotStale(TimeSpan.FromSeconds(15))
-                    ? await ReadGameResourcesAsync(true, quiet: true) : resourceReadback;
-                if (AccountState.ResourceContext == context && final?.Save == context.Save &&
-                    final.ObservedAt.ToUnixTimeMilliseconds() >= end.ToUnixTimeMilliseconds()) materialTrialNeedsReconnect = false;
+                if (result.Attempts == 0 && !backendDirty && !uncertainResult)
+                {
+                    // Clean preflight block before any gameplay submission; never lock out the session.
+                    materialTrialNeedsReconnect = false;
+                    if (result.Status is "rejected" or "stopped" && !string.IsNullOrWhiteSpace(result.Reason))
+                        ShowToast(result.Reason, "error");
+                }
+                else if (result.EndedAt is {} end && !uncertainResult && !backendDirty)
+                {
+                    // Preflight observations can be recent but still predate the last settlement.
+                    bool observedAfterRun = shownResourceContext == context && resourceReadback?.Save == context.Save &&
+                        resourceReadback.ObservedAt.ToUnixTimeMilliseconds() >= end.ToUnixTimeMilliseconds();
+                    bool refreshed = !observedAfterRun || IsResourceSnapshotStale(TimeSpan.FromSeconds(15));
+                    final = refreshed ? await ReadGameResourcesAsync(true, quiet: true) : resourceReadback;
+                    bool verifiedPostRun = AccountState.ResourceContext == context && final?.Save == context.Save &&
+                        accountAdapter.BackendRecoveryState == "idle" &&
+                        (refreshed || final.ObservedAt.ToUnixTimeMilliseconds() >= end.ToUnixTimeMilliseconds());
+                    materialTrialNeedsReconnect = !verifiedPostRun;
+                }
+                else
+                {
+                    materialTrialNeedsReconnect = true;
+                    ShowToast(accountAdapter.BackendRecoveryState == "entered"
+                        ? "上次副本尚未完成结算，请点击「断开并重登」核对后再继续。"
+                        : result.Reason ?? "本次运行结果待核实，请点击「同步并解锁」核对后再继续。", "error");
+                }
             }
             return new(result,final);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        { LogLocal("执行已停止，运行记录未能完整保存；请核对本次结果。",true); return null; }
+        {
+            if (AccountState.ResourceContext == context && (executionRun is { Attempts: > 0 } || accountAdapter.BackendRecoveryState != "idle"))
+                materialTrialNeedsReconnect = true;
+            LogLocal("执行已停止，运行记录未能完整保存；请核对本次结果。",true);
+            return null;
+        }
         finally
         {
             InvalidateLiveStatus();
@@ -155,6 +272,7 @@ public partial class MainWindow
             if (!accountUiClosed)
             {
                 RefreshMonitor();
+                RefreshMaterialIndicators();
                 if (page == "events") SchedulePageSync();
                 if (IsInventoryReadbackPage || page is ("farming" or "account" or "history" or "daily" or "routine")) RenderPage();
             }
@@ -184,16 +302,32 @@ public partial class MainWindow
             return reply;
         }
     }
-    private sealed class LiveDungeonBackend(OfficialGameAccountAdapter adapter,GameAccountIdentity account,GameSaveKey save,Func<bool> current, Action<GameResourceReadback> observed) : IDungeonRoundBackend
+    private sealed class LiveDungeonBackend(OfficialGameAccountAdapter adapter,GameAccountIdentity account,GameSaveKey save,Func<bool> current, Func<RoutineMoment> clock, Action<GameResourceReadback> observed) : IDungeonRoundBackend
     {
         private GameResourceReadback? latest;
+        private string? ActivityReason(ExecutableDungeon map)
+        {
+            var variant=ActivityExecutionCatalog.Variants.FirstOrDefault(v=>v.ControlId==map.ControlId && v.Map.MapId==map.MapId);
+            return VisibleRoutineCatalog.ActivityBlocker(map.ControlId,clock(),variant?.Id ?? "default");
+        }
         public async Task<DungeonRoundPermit> PreflightAsync(ExecutableDungeon map,ExecutionSettings settings,CancellationToken token)
         {
             if (!current()) throw new InvalidOperationException("存档已改变，停止执行。");
-            if (map.StaminaCost==0 && map.QuotaLimit==0 && map.ActivityOperation=="") return DungeonRoundPermit.Free;
+            if (ActivityReason(map) is { } closed)
+                return new(false, "unknown", closed);
+            bool needsEligibility = !map.DoNotClear && (MapEligibilityCatalog.Find(map.MapId) is { NeedLevel: > 0 } or { PrevIds.Count: > 0 } or { ItemBagLimit: > 0 } ||
+                (map.ContinuationMaps ?? []).Any(id => MapEligibilityCatalog.Find(id) is { NeedLevel: > 0 } or { PrevIds.Count: > 0 } or { ItemBagLimit: > 0 }));
+            if (map.StaminaCost==0 && map.QuotaLimit==0 && map.ActivityOperation=="" && !needsEligibility) return DungeonRoundPermit.Free;
             var resources=await adapter.ReadResourcesAsync(account,save,true,token);
             if (!current() || resources.Save!=save) throw new InvalidOperationException("存档已改变，停止执行。");
             latest=resources;observed(resources);
+            foreach (int checkId in (map.PreparationMaps ?? []).Append(map.MapId).Concat(map.ContinuationMaps ?? []))
+            {
+                var check = MapEligibilityCatalog.Check(checkId, resources);
+                if (!check.Allowed)
+                    return new(false, check.Verified ? "insufficient" : "unknown", check.Detail ?? "未满足关卡进入条件，已停止刷取。");
+            }
+            if (map.StaminaCost==0 && map.QuotaLimit==0 && map.ActivityOperation=="") return DungeonRoundPermit.Free;
             if (map.ActivityOperation is "pan-tao-normal" or "pan-tao-nightmare")
             {
                 var resolved=await adapter.ResolveActivityAsync(account,save,map,token);
@@ -208,6 +342,9 @@ public partial class MainWindow
         private async Task<MaterialTrialReply> Send(ExecutableDungeon map,Guid id,bool begin,CancellationToken token)
         {
             if (!current()) throw new InvalidOperationException("存档已改变，停止执行。");
+            // Never interrupt settlement of an already entered round at midnight.
+            if (begin && ActivityReason(map) is { } closed)
+                throw new InvalidOperationException(closed);
             var reply=await adapter.MaterialTrialAsync(account,save,id,begin,token,map.MapId,map.DoNotClear,map.ReserveStamina,map.SpecialEntranceId,map.AllowActivityItems,map.AllowPointCurrency,map.PointBudgetRemaining,map.ExpectedPointCost);
             if(!current()) throw new InvalidOperationException("存档已改变，停止执行。");
             if(begin && reply.PointsSpent is { } spent && latest?.Values.TryGetValue("points",out var old)==true && old.Available>=spent)
@@ -316,10 +453,13 @@ public partial class MainWindow
             if (run.Reason is not null && !run.Tasks.Any(t=>t.EndReason==run.Reason)) stack.Children.Add(Text(run.Reason,12,false,"MutedBrush"));
             var gains=ExecutionPresentation.Gains(run.Tasks.SelectMany(t=>t.DailySteps??[]));
             var earnings=run.Drops.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}").Concat(gains.Select(g=>$"{ExecutionPresentation.GainName(g.Resource)} +{g.Amount:N0}")).ToArray();
-            AddRewards(stack, "累计收益", earnings, "暂无已确认的物品或积分明细。");
-            int unreadRounds = Math.Max(run.UnknownDropRounds,
-                roundDetails.Count(round => round.Confirmed && (round.Drops is null || round.PartialDropDetails)));
-            if (unreadRounds > 0) stack.Children.Add(Text($"有 {unreadRounds} 次奖励缺少明细，汇总按已读取的数量计算。",12,false,"WarningBrush"));
+            bool legacyShop=run.ExecutionFlowVersion<3 && run.Tasks.Any(t=>t.Name.Contains("神秘商店") && t.Confirmed>0);
+            AddRewards(stack, legacyShop ? "历史合计（含估算）" : "累计收益", earnings, "暂无已确认的物品或积分明细。");
+            if(legacyShop) stack.Children.Add(Text("旧记录的神秘商店物品按报价估算，未核实到账。",12,false,"WarningBrush"));
+            if (run.Tasks.Any(ExecutionPresentation.WestSettled))
+                stack.Children.Add(Text(ExecutionPresentation.WestRewardNote,12,false,"MutedBrush"));
+            if (DropHistory.Warning(run, roundDetails) is { } warning)
+                stack.Children.Add(Text(warning,12,false,"WarningBrush"));
             foreach(var task in run.Tasks.Where(t=>t.DailySteps is { Count:>0 }))
             {
                 var steps=new StackPanel();
@@ -332,7 +472,7 @@ public partial class MainWindow
             var detail = new StackPanel();
             foreach (var round in roundDetails)
                 detail.Children.Add(HistoryDetail(DungeonOutput.Describe(round).Text));
-            if (detail.Children.Count>0) stack.Children.Add(new Expander { Header="查看逐轮明细（保留最近 100 条阶段记录）",Content=detail,Margin=new Thickness(0,12,0,0) });
+            if (detail.Children.Count>0) stack.Children.Add(new Expander { Header="查看逐轮明细（最多保留最近 100 条阶段记录）",Content=detail,Margin=new Thickness(0,12,0,0) });
             var card=Card(stack);card.Margin=new Thickness(0,0,0,12);rows.Children.Add(card);
         }
         foreach (var r in records.Where(r=>r.BatchId is null))

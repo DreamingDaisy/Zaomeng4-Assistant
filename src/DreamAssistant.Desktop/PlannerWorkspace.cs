@@ -7,6 +7,8 @@ namespace DreamAssistant.Desktop;
 public partial class MainWindow
 {
     private StackPanel? planRows;
+    private Expander? archivedTasks;
+    private Button? planCapacity;
     private Button? selectVisible;
     private ScrollViewer? planScroll;
     private string planFacet = "全部";
@@ -58,25 +60,39 @@ public partial class MainWindow
         shortcuts.Children.Add(Button("＋ 日常任务", () => { routineGroup = "方案任务库"; Go("routine"); }, true));
         shortcuts.Children.Add(Button("＋ 副本刷取", () => Go("farming")));
         var dailyImport = Button("导入日常方案", () => ImportTemplate(false));
-        dailyImport.ToolTip = "新建非战斗方案，包含神秘商店、联盟贡献、签到和领奖等任务。保留当前方案。";
+        dailyImport.ToolTip = "新建日常方案，含神秘商店、联盟贡献、守卫须弥山、领取和投掷 4399 骰子。保留原方案，导入后按需勾选。";
         shortcuts.Children.Add(dailyImport);
         var fullImport = Button("导入全部活动", () => ImportTemplate(true));
-        fullImport.ToolTip = "按完整模板新建方案，包含日常、对战及副本任务。保留当前方案。";
+        fullImport.ToolTip = "按当前档期新建方案，包含日常、对战及副本任务。保留当前方案。";
         shortcuts.Children.Add(fullImport);
         var management = PlannerCommand("方案操作 ▾", "M1 2 L5 6 9 2", () => { });
         management.Click += (_, _) => ShowPlanMenu(management); shortcuts.Children.Add(management);
         Add(content, shortcuts, 0, 1);
 
         var filters = new StackPanel();
+        var currentTasks = VisibleRoutineCatalog.InSeason(Plan, RoutineNow).Tasks;
         var facets = new WrapPanel();
         foreach (string label in new[] { "全部", "日常任务", "副本刷取" })
         {
             string next = label;
-            int count = label == "全部" ? Plan.Tasks.Count : Plan.Tasks.Count(t => FeatureOrganization.TaskGroup(t) == label);
+            int count = label == "全部" ? currentTasks.Count : currentTasks.Count(t => FeatureOrganization.TaskGroup(t) == label);
             var chip = TabButton(label + "  " + count, () => { if (!EditsValid()) return; planFacet = next; RenderPage(); }, planFacet == label);
             facets.Children.Add(chip);
         }
-        filters.Children.Add(SegmentedTrack(facets));
+        var scope = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
+        Add(scope, SegmentedTrack(facets), 0);
+        planCapacity = Button("", () =>
+        {
+            if (archivedTasks?.Visibility != Visibility.Visible) return;
+            archivedTasks.IsExpanded = true;
+            UpdateLayout();
+            planScroll?.ScrollToVerticalOffset(archivedTasks.TranslatePoint(new Point(), planRows).Y);
+        });
+        planCapacity.VerticalAlignment = VerticalAlignment.Center;
+        planCapacity.Margin = new Thickness(8, 0, 0, 0);
+        planCapacity.Padding = new Thickness(10, 4, 10, 4);
+        Add(scope, planCapacity, 1);
+        filters.Children.Add(scope);
         var searchRow = Columns(new GridLength(1, GridUnitType.Star), new GridLength(12), GridLength.Auto, new GridLength(10), GridLength.Auto);
         var search = new TextBox { Text = dailyQuery, Tag = "搜索任务或目标地图…", MinWidth = 110 };
         UiProps.SetIconData(search, UiProps.Search);
@@ -108,7 +124,12 @@ public partial class MainWindow
         };
         Add(searchRow, batch, 4); filters.Children.Add(searchRow);
         filters.Margin = new Thickness(0, 0, 0, 12); Add(content, filters, 0, 2);
-        planRows = new StackPanel(); planScroll = Scroll(planRows); Add(content, planScroll, 0, 3);
+        planRows = new StackPanel();
+        archivedTasks = new Expander { Visibility = Visibility.Collapsed };
+        var planContent = new StackPanel();
+        planContent.Children.Add(planRows);
+        planContent.Children.Add(archivedTasks);
+        planScroll = Scroll(planContent); Add(content, planScroll, 0, 3);
         Add(root, content, 0, 1); RefreshTasks();
     }
 
@@ -131,7 +152,7 @@ public partial class MainWindow
         MenuAction(menu, "导入方案…", ImportPlan); MenuAction(menu, "导出当前方案…", ExportPlan);
         menu.PlacementTarget = anchor; menu.IsOpen = true;
     }
-    private IEnumerable<TaskInstance> VisibleTasks() => Plan.Tasks.Where(t =>
+    private IEnumerable<TaskInstance> VisibleTasks() => VisibleRoutineCatalog.InSeason(Plan, RoutineNow).Tasks.Where(t =>
         (planFacet == "全部" || FeatureOrganization.TaskGroup(t) == planFacet) && (!onlyEnabled || t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)) &&
         (TaskLabel(t) + Summary(t)).Contains(dailyQuery, StringComparison.OrdinalIgnoreCase));
     private void RefreshTasks(bool revealSelected = false)
@@ -140,6 +161,57 @@ public partial class MainWindow
         double offset = planScroll?.VerticalOffset ?? 0;
         planRows.Children.Clear(); rowSummaries.Clear();
         refreshPageActions = null;
+        var now = RoutineNow;
+        var active = VisibleRoutineCatalog.InSeason(Plan, now).Tasks;
+        var archived = Plan.Tasks.Except(active).ToList();
+        if (planCapacity != null)
+        {
+            planCapacity.Content = $"已用 {Plan.Tasks.Count}/500 · 非当期 {archived.Count} 项" +
+                (archived.Count == 0 ? "" : "  查看 ↓");
+            planCapacity.IsEnabled = archived.Count > 0;
+            planCapacity.ToolTip = $"剩余 {500-Plan.Tasks.Count} 个位置。非当期任务仍占用容量，移出后可撤销上次删除。";
+            ToolTipService.SetShowOnDisabled(planCapacity, true);
+        }
+        if (archivedTasks != null)
+        {
+            archivedTasks.Visibility = archived.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            archivedTasks.Header = $"非当期任务 {archived.Count} 项 · 占用方案容量，不参与全选和执行";
+            var history = new StackPanel();
+            foreach (var task in archived)
+            {
+                var body = new StackPanel();
+                var expanded = task.Kind == "dungeon" && selectedTask == task;
+                body.Children.Add(Text($"原顺序 {Plan.Tasks.IndexOf(task)+1} · {TaskLabel(task)} · " +
+                    (task.Enabled ? "原已勾选" : "原未勾选"), 13, true));
+                var title = AppDialog.Label(Summary(task));
+                rowSummaries[task.InstanceId] = title;
+                body.Children.Add(title);
+                body.Children.Add(AppDialog.Label(VisibleRoutineCatalog.InactiveReason(task, now) ?? ""));
+                if (QuickDailyPlan.ExtraCosts(task) is { } saved)
+                    body.Children.Add(AppDialog.Label("原设置 · " + saved));
+                var actions = new WrapPanel { Margin = new(0, 8, 0, 4) };
+                if (task.Kind == "dungeon") actions.Children.Add(Button(expanded ? "收起设置" : "查看或更换关卡", () =>
+                {
+                    if (!EditsValid()) return;
+                    selectedTask = expanded ? null : task;
+                    RefreshTasks();
+                }));
+                actions.Children.Add(Button("移出方案", () =>
+                {
+                    if (!Plan.Tasks.Contains(task) || VisibleRoutineCatalog.IsInSeason(task, RoutineNow))
+                    { RenderPage(); return; }
+                    RemovePlanTasks([task.InstanceId]);
+                }));
+                body.Children.Add(actions);
+                if (expanded)
+                {
+                    archivedTasks.IsExpanded = true;
+                    BuildPlanDungeonEditor(body, task);
+                }
+                history.Children.Add(Card(body, new(16, 12, 16, 12)));
+            }
+            archivedTasks.Content = history;
+        }
         var visible = VisibleTasks().ToList();
         if (selectVisible != null)
         {
@@ -151,8 +223,8 @@ public partial class MainWindow
         Border? selectedCard = null;
         if (visible.Count == 0)
         {
-            bool newPlan = Plan.Tasks.Count == 0;
-            var hint = Text(newPlan ? "可导入日常方案或全部活动，也可以逐项添加任务。" :
+            bool newPlan = active.Count == 0;
+            var hint = Text(newPlan && Plan.Tasks.Count > 0 ? "当前方案只有非当期任务。点击右上方容量按钮可查看或移出原配置。" : newPlan ? "可导入日常方案或全部活动，也可以逐项添加任务。" :
                 "换个关键词或分类，或关闭「只看已勾选」。", 12, false, "MutedBrush");
             var empty = Placeholder(newPlan ? "从一份日常开始，也可以只刷材料。" : "没有符合筛选条件的任务",
                 hint, "M5 3H9 M15 3H19V22H5V3 M9 1H15V5H9Z M8 11L10 13 14 9 M8 17H16");
@@ -168,7 +240,7 @@ public partial class MainWindow
             bool expanded = selectedTask?.InstanceId == task.InstanceId;
             var body = new StackPanel();
             var header = Columns(GridLength.Auto, new GridLength(30), new GridLength(1, GridUnitType.Star), GridLength.Auto);
-            var index = NeutralPill(MonoText((Plan.Tasks.IndexOf(task) + 1).ToString("00"), 12, true, expanded ? "AccentBrush" : "MutedBrush"));
+            var index = NeutralPill(MonoText((active.IndexOf(task) + 1).ToString("00"), 12, true, expanded ? "AccentBrush" : "MutedBrush"));
             index.Margin = new(0, 0, 14, 0);
             Add(header, index, 0);
             bool localSurvival = DailyExecutionCatalog.IsLocalSurvival(task);
@@ -207,11 +279,11 @@ public partial class MainWindow
                 body.Children.Add(Divider());
                 var bar = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
                 var tools = new WrapPanel();
-                var up = PlannerCommand("↑ 上移", "M5 11 V1 M1 5 L5 1 9 5", () => MoveTask(-1)); up.IsEnabled = Plan.Tasks.IndexOf(task) > 0; tools.Children.Add(up);
-                var down = PlannerCommand("↓ 下移", "M5 1 V11 M1 7 L5 11 9 7", () => MoveTask(1)); down.IsEnabled = Plan.Tasks.IndexOf(task) < Plan.Tasks.Count - 1; tools.Children.Add(down);
+                var up = PlannerCommand("↑ 上移", "M5 11 V1 M1 5 L5 1 9 5", () => MoveTask(-1)); up.IsEnabled = active.IndexOf(task) > 0; tools.Children.Add(up);
+                var down = PlannerCommand("↓ 下移", "M5 1 V11 M1 7 L5 11 9 7", () => MoveTask(1)); down.IsEnabled = active.IndexOf(task) < active.Count - 1; tools.Children.Add(down);
                 tools.Children.Add(Button("复制", () => { if (!EditsValid() || Plan.Tasks.Count >= 500) return; var copy = task.Copy(); Plan.Tasks.Insert(Plan.Tasks.IndexOf(task) + 1, copy); selectedTask = copy; MarkDirty(); RenderPage(); }));
                 Add(bar, tools, 0);
-                var remove = Button("移出方案", () => { if (!EditsValid()) return; Plan.Tasks.Remove(task); selectedTask = null; MarkDirty(); RenderPage(); });
+                var remove = Button("移出方案", () => RemovePlanTasks([task.InstanceId]));
                 remove.Style = Resource<Style>("DangerTintButton");
                 remove.Margin = new(0);
                 Add(bar, remove, 1);
@@ -234,8 +306,7 @@ public partial class MainWindow
         var profile = state.ActiveProfile;
         if (profile.Plans.Count >= 100) { Notice("已有 100 个方案，请先整理后再导入。"); return; }
         if (!TrySave()) return;
-        var plan = allActivities ? DailyExecutionCatalog.CreateCurrentTemplate(catalog)
-                                 : DailyExecutionCatalog.CreateNonCombatTemplate(catalog);
+        var plan = VisibleRoutineCatalog.Template(catalog, allActivities, RoutineNow);
         string title = allActivities ? "全部活动" : "日常方案";
         plan.Name = title;
         for (int suffix = 2; profile.Plans.Any(p => p.Name == plan.Name); suffix++)
@@ -256,6 +327,7 @@ public partial class MainWindow
     private void AddToCurrentPlan(TaskInstance task)
     {
         if (!EditsValid() || Plan.Tasks.Count >= 500) return;
+        if (VisibleRoutineCatalog.InactiveReason(task, RoutineNow) is { } reason) { Notice(reason); return; }
         validator.RequireValid(new RoutinePlan { Tasks = [task] });
         task.Enabled = true; Plan.Tasks.Add(task); selectedTask = task;
         planFacet = "全部"; dailyQuery = ""; onlyEnabled = false;
@@ -306,7 +378,7 @@ public partial class MainWindow
             menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
             foreach(var row in group)
             {
-                var item=new MenuItem {Header=row.Map.Name,InputGestureText=$"Lv.{RohanLevels.For(row.Map.MapId)}",ToolTip=$"关卡编号 {row.Map.MapId} · 本地配置等级"};
+                var item=new MenuItem {Header=row.Map.Name,InputGestureText=$"Lv.{RohanLevels.For(row.Map.MapId)}",ToolTip=$"关卡编号 {row.Map.MapId} · 本地配置等级\n可携带法宝 {RohanLevels.Equipment(row.Map.MapId)}"};
                 item.Click+=(_,_)=>{
                     target.SelectedValue=row.Target;
                     if(target.SelectedValue is int current && current==row.Target)tier.SelectedValue=row.Mode;
@@ -324,6 +396,18 @@ public partial class MainWindow
     private void BuildRecipeFields(StackPanel panel, TaskInstance task, Action changed)
     {
         var definition = catalog.Task(task.DefinitionId);
+        if (task.DefinitionId=="RCP-007")
+        {
+            panel.Children.Add(AppDialog.Label("本项只使用今日免费机会。自选答案请在生存大冒险的离线推衍中试算。"));
+            if (DailyExecutionCatalog.Blocker(task)!=null)
+                panel.Children.Add(Button("改用今日免费设置",()=>{
+                    if(!EditsValid())return;
+                    task.Daily=DailyExecutionCatalog.Defaults(task.Kind,task.DefinitionId);
+                    task.Settings=DailyExecutionCatalog.DefaultSettings(task.Kind,task.DefinitionId);
+                    changed(); RefreshTasks();
+                }));
+            return;
+        }
         var fields = new List<FrameworkElement>();
         var route=Text(DailyExecutionCatalog.RouteHint(task)??"",11,false,"AccentBrush");
         ComboBox? tier=null,rohanTarget=null;
@@ -345,7 +429,13 @@ public partial class MainWindow
                 choice.SelectionChanged += (_, _) =>
                 {
                     if (adjustingTier) return;
-                    if (choice.SelectedItem is not ChoiceOption option || !option.IsSelectable) return;
+                    if (choice.SelectedItem is not ChoiceOption { IsSelectable:true } option)
+                    {
+                        adjustingTier=true;
+                        choice.SelectedValue=task.Values[field.Key];
+                        adjustingTier=false;
+                        return;
+                    }
                     if (!EditsValid()) { choice.SelectedValue = task.Values[field.Key]; return; }
                     task.Values[field.Key] = option.Index;
                     if (tier!=null && field.Key=="target")
@@ -381,12 +471,21 @@ public partial class MainWindow
         FrameworkElement Choice<T>(string label, IEnumerable<T> items, T current, Action<T> change) where T : class
         {
             var combo = new ComboBox { ItemsSource = items, SelectedItem = current, MaxDropDownHeight = 330 };
-            combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is not T next || ReferenceEquals(next, current)) return; if (!EditsValid()) { combo.SelectedItem = current; return; } change(next); Edited(); RefreshTasks(); };
+            combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is not T next || ReferenceEquals(next, current)) return; if (!EditsValid()) { combo.SelectedItem = current; return; } var archived = !VisibleRoutineCatalog.IsInSeason(task, RoutineNow);
+                change(next);
+                if (archived && VisibleRoutineCatalog.IsInSeason(task, RoutineNow))
+                {
+                    task.Enabled = false;
+                    MarkDirty(); RenderPage();
+                    ShowToast("关卡已更换，请核对设置后重新勾选", "success");
+                    return;
+                }
+                Edited(); RefreshTasks(); };
             return Field(label, combo);
         }
         panel.Children.Add(FormGrid([
-            Choice("功能", catalog.Families, family, next => { selection.FamilyId = next.Id; selection.RegionId = next.Regions[0].Id; selection.StageId = PickerStages(next.Regions[0])[0].Id; ResetActivitySelection(task); }),
-            Choice("大图 / 分组", family.Regions, region, next => { selection.RegionId = next.Id; selection.StageId = PickerStages(next)[0].Id; ResetActivitySelection(task); }),
+            Choice("功能", catalog.Families, family, next => SwitchRegion(task,next)),
+            Choice("大图 / 分组", PickerRegions(family,region), region, next => SwitchRegion(task,family,next)),
             Choice("小图 / 关卡", PickerStages(region, stage), stage, next => { selection.StageId = next.Id; ResetActivitySelection(task); })
         ], 3));
         var variants=ActivityExecutionCatalog.Choices(stage.Id);

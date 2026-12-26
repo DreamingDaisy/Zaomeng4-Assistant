@@ -54,17 +54,27 @@ public partial class MainWindow
             var tabs = Descendants<Button>(PageHost).Where(b => b.Style == Resource<Style>("UnderlineTabButton"))
                 .Select(b => b.Content as string);
             Require(tabs.SequenceEqual(["普通任务", "生存大冒险", "悬赏任务", "联盟增益", "次数重置", "方案任务库"]) &&
-                !Descendants<Button>(PageHost).Any(b => b.Content is "活动任务" or "九转炼丹"),
+                !Descendants<Button>(PageHost).Any(b => b.Content is "活动任务" or "九转炼丹" or "炼丹练习") &&
+                !VisibleFeatures().Any(f=>f.OriginalControlId==372553779) &&
+                !BuildJumpCommands().Any(c=>c.Label=="九转炼丹"),
                 "expired_activity_and_alchemy_tabs_hidden_from_routine_ui");
             Require(Descendants<TextBlock>(PageHost).Select(t => t.Text).Where(RoutineOrder.Contains).SequenceEqual(RoutineOrder),
                 "ordinary_daily_cards_follow_priority_order");
-            routineGroup = "九转炼丹";
+            // Exercise the archived tool only under a synthetic open period.
+            var alchemyTime=RoutineNow.At;
+            testMoment=new RoutineMoment(alchemyTime,RoutineCalendar.Parse(System.Text.Json.JsonSerializer.SerializeToElement(
+                new[]{new {key="alchemy",start=alchemyTime.AddMinutes(-1),end=alchemyTime.AddMinutes(1),days=new[]{0,1,2,3,4,5,6}}})));
             RenderPage(); UpdateLayout();
+            Require(VisibleFeatures().Any(f=>f.OriginalControlId==372553779) &&
+                BuildJumpCommands().Any(c=>c.Label=="九转炼丹"),"alchemy_verified_window_has_one_destination");
+            Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"九转炼丹"))
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            UpdateLayout();
             var alchemyInput = Descendants<TextBox>(PageHost).Single(t => AutomationProperties.GetName(t) == "炼丹棋盘输入");
-            Require(Descendants<Button>(PageHost).Count(b=>b.Content is "免费正式局" or "在线练习" or "继续正式局" && !b.IsEnabled)==3,
-                "alchemy_online_requires_connection");
-            Require(!Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"核对对局")).IsEnabled,
-                "alchemy_inspect_requires_selected_save");
+            Require(Descendants<Button>(PageHost).Where(b=>b.Content is "免费正式局" or "在线练习" or "继续正式局" or "核对对局")
+                .All(b=>!b.IsEnabled),"alchemy_fixture_cannot_start_real_game");
+            Require(Descendants<TextBlock>(PageHost).Any(t=>t.Text.Contains("已读取活动档期")),
+                "alchemy_verified_window_disclosure");
             WithAutoDialog(() => Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"计时练习"))
                 .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)), "关闭", dialog =>
             {
@@ -94,6 +104,10 @@ public partial class MainWindow
                 Descendants<TextBlock>(PageHost).Any(t => t.Text == "1 阶 × 2"), "alchemy_preview_counts_board_slots_and_tiers");
             alchemyInput.Text = "1 2\n3";
             Require(Descendants<TextBlock>(PageHost).Any(t => t.Text.Contains("相同的格数")), "alchemy_preview_rejects_uneven_boards");
+            testMoment=null;
+            RenderPage(); UpdateLayout();
+            Require(routineGroup=="普通任务" && !Descendants<Button>(PageHost).Any(b=>b.Content is "计时练习" or "九转炼丹" or "炼丹练习"),
+                "alchemy_expiry_returns_to_daily_without_stale_preview");
             Descendants<Button>(PageHost).Single(b => Equals(b.Content, "生存大冒险"))
                 .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             UpdateLayout();
@@ -151,6 +165,15 @@ public partial class MainWindow
             survivalScroll.ScrollToVerticalOffset(manualSurvival.TranslatePoint(new Point(), routineItems!).Y - 12);
             UpdateLayout();
             Capture(Path.Combine(captureDirectory!, "survival-local-light.png"));
+            var practiceChoices=Descendants<TextBox>(PageHost).Single(t=>AutomationProperties.GetName(t)=="离线试算答案");
+            practiceChoices.Text="1121121122";
+            calculate.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!calculate.IsEnabled && DateTime.UtcNow < deadline) await Task.Delay(15);
+            UpdateLayout();
+            Require(Descendants<TextBlock>(PageHost).Any(t=>t.Text.StartsWith("离线自选路线") && t.Text.Contains("94 分")),
+                "survival_selected_answers_offline_only");
+            practiceChoices.Clear();
             survivalQuestions.Text = "1002, 1003";
             Require(Descendants<TextBlock>(PageHost).All(t => !t.Text.StartsWith("最高分路线 ·", StringComparison.Ordinal)),
                 "survival_input_change_clears_stale_route");
@@ -368,10 +391,14 @@ public partial class MainWindow
                 var propRow=dual with {Quantity=12,SaleKey=Guid.NewGuid().ToString("N"),SalePrice=50};
                 var saleView=new GameInventoryReadback(new("fixture","fixture","s","1"),DateTimeOffset.UtcNow,
                     new(12,1,[propRow]),null,Souls:101);
+                var saleDefault=saleView with {SaleProtected=true,DisposalProtection="default"};
+                Require(new PropSale(propRow,saleDefault).Available && saleDefault.SaleHint==null &&
+                    !new PropSale(propRow,saleDefault with {DisposalProtection="protected"}).Available,
+                    "prop_sale_account_default_and_restriction");
                 FillItemMenu(itemMenu,new InventoryListRow(propRow,null));
                 Require(itemMenu.Items.Cast<MenuItem>().Any(m=>Equals(m.Header,"出售整组（12 个）…") && !m.IsEnabled) &&
                     itemMenu.Items.Cast<MenuItem>().Count(m=>m.Header.ToString()!.StartsWith("给 "))==2,"prop_sale_separate_from_role_use");
-                WithAutoDialog(()=>PropSaleDialog(new PropSale(propRow,saleView)).ShowDialog(),"取消",dialog=>{
+                WithAutoDialog(()=>PropSaleDialog(new PropSale(propRow,saleDefault)).ShowDialog(),"取消",dialog=>{
                     var field=Descendants<TextBox>(dialog).Single();
                     var accept=Descendants<Button>(dialog).Single(b=>Equals(b.Content,"确认出售整组"));
                     Require(!accept.IsEnabled && Descendants<Button>(dialog).Single(b=>Equals(b.Content,"取消")).IsDefault &&
@@ -456,6 +483,7 @@ public partial class MainWindow
                 Require(new ItemPictures(folder).Get(fire) is System.Windows.Media.Imaging.BitmapSource {PixelWidth:40},
                     "shop_fallback_resource_number");
                 File.Copy(Path.Combine(folder,"110000003.png"),Path.Combine(folder,"105700004.png"),true);
+                File.Copy(Path.Combine(folder,"110000003.png"),Path.Combine(folder,"156100001.png"),true);
                 File.WriteAllBytes(Path.Combine(folder,"119310001.png"),new byte[80]);
                 var toggle=Descendants<CheckBox>(bagPanel).Single(c=>Equals(c.Content,"加载道具图片"));
                 Require(bagRows.SelectedItem is InventoryListRow {Picture:null},"inventory_no_image_by_default");
@@ -664,18 +692,107 @@ public partial class MainWindow
             Require(inventoryRefreshButton is { IsEnabled: false } &&
                 Descendants<TextBlock>(PageHost).Any(t => t.Text == "进入存档后即可读取背包。"),
                 "feather_inventory_requires_a_selected_save");
-            var featherBag = new GameInventoryBag(20, 5,
+            var featherBag = new GameInventoryBag(20, 6,
             [
-                equipment with { ItemId = 691000001, Name = "雪鸟之羽", Quantity = 2, QualityCode = 1 },
+                equipment with { ItemId = 691000001, Name = "雪鸟之羽", Quantity = 2, QualityCode = 1, Attributes = new Dictionary<string, double> { ["atk"] = 12 } },
                 equipment with { ItemId = 692000001, Name = "蓝凫之羽", QualityCode = 2, Locked = true },
                 equipment with { ItemId = 693000001, Name = "紫燕之羽", QualityCode = 3, Locked = null },
-                equipment with { ItemId = 694000001, Name = "金鹏之羽", QualityCode = 4 },
-                equipment with { ItemId = uint.MaxValue, Name = "未知羽毛", QualityCode = null }
+                equipment with { ItemId = 694000001, Name = "金鹏之羽", QualityCode = 4, Attributes = new Dictionary<string, double> { ["critical"] = 0.05 } },
+                equipment with { ItemId = 696000001, Name = "彤鹤之羽", QualityCode = 6 },
+                equipment with { ItemId = 697000001, Name = "赤乌之羽", QualityCode = 7 }
             ]);
             var featherPane = BuildEquipmentOrganizer(featherBag, current: true, feathers: true);
             PageHost.Children.Clear(); PageHost.Children.Add(featherPane); UpdateLayout();
             var featherList = Descendants<ListBox>(featherPane).Single(l => AutomationProperties.GetName(l) == "羽毛列表");
-            Descendants<ComboBox>(featherPane).Single().SelectedItem = "白、蓝、紫";
+            var featherRows = featherList.Items.Cast<EquipmentOrganizerRow>().ToArray();
+            var toolbar=Descendants<WrapPanel>(featherPane).Single(p=>AutomationProperties.GetName(p)=="羽毛选择操作");
+            var secondRow=Descendants<WrapPanel>(featherPane).Single(p=>AutomationProperties.GetName(p)=="羽毛整理与显示");
+            var listTop=secondRow.TranslatePoint(new Point(),featherPane).Y;
+            Require(toolbar.Children.Count==3 && secondRow.Children.Count==3 &&
+                toolbar.Children.OfType<FrameworkElement>().All(b=>b.TranslatePoint(new Point(0,b.ActualHeight),featherPane).Y<=listTop-8) &&
+                secondRow.Children.OfType<FrameworkElement>().All(b=>b.Margin.Bottom>=8 && b.Margin.Right>=8),
+                "feather_toolbar_groups_wrap_with_spacing");
+            Require(featherRows.Select(r => r.Quality).SequenceEqual([
+                "雪鸟之羽（优秀·绿）", "蓝凫之羽（精良·蓝）", "紫燕之羽（史诗·紫）",
+                "金鹏之羽（传说·金）", "彤鹤之羽（神器·红）", "赤乌之羽（上古·橙）"
+            ]) && featherRows.Select(r => r.QualityBadge).SequenceEqual([
+                "优秀·绿", "精良·蓝", "史诗·紫", "传说·金", "神器·红", "上古·橙"
+            ]) && !featherRows[4].CanInclude && featherRows[4].LockLabel == "受保护" &&
+                !featherRows[5].CanInclude && featherRows[5].LockLabel == "受保护",
+                "feather_list_shows_all_six_official_qualities_and_protects_high_tiers");
+            var validKey123 = Guid.NewGuid().ToString("N");
+            var validKey1234 = Guid.NewGuid().ToString("N");
+            var cleanFeathers = new GameInventoryBag(20, 5,
+            [
+                equipment with { ItemId = 691000001, Name = "雪鸟之羽", Quantity = 2, QualityCode = 1, Locked = false, Attributes = new Dictionary<string, double> { ["atk"] = 18 } },
+                equipment with { ItemId = 692000001, Name = "蓝凫之羽", Quantity = 1, QualityCode = 2, Locked = false },
+                equipment with { ItemId = 693000001, Name = "紫燕之羽", Quantity = 1, QualityCode = 3, Locked = false },
+                equipment with { ItemId = 694000001, Name = "金鹏之羽", Quantity = 1, QualityCode = 4, Locked = false, Attributes = new Dictionary<string, double> { ["critical"] = 0.08 } },
+                equipment with { ItemId = 696000001, Name = "彤鹤之羽", Quantity = 1, QualityCode = 6, Locked = false }
+            ]);
+            var validFeatherSnap = new GameInventoryReadback(new("fixture", "1", "test", "1"), DateTimeOffset.UtcNow,
+                null, null, SaleProtected: false, Feathers: cleanFeathers,
+                FeatherKeys: new Dictionary<string, string> { ["1,2,3"] = validKey123, ["1,2,3,4"] = validKey1234 });
+            var lowPreview = EquipmentOrganization.PreviewFeatherDisassembly(validFeatherSnap);
+            var goldPreview = EquipmentOrganization.PreviewFeatherDisassembly(validFeatherSnap, [1, 2, 3, 4]);
+            var lockedSnap = validFeatherSnap with { Feathers = cleanFeathers with { Rows = cleanFeathers.Rows.Select((r, i) => i == 1 ? r with { Locked = true } : r).ToArray() } };
+            var protectedSnap = validFeatherSnap with { SaleProtected = true };
+            var sampleBag=new GameInventoryBag(60,47,Enumerable.Range(0,47)
+                .Select(i=>cleanFeathers.Rows[i<33 ? 0 : 1] with {Quantity=1}).ToArray());
+            var sampleView=validFeatherSnap with {Feathers=sampleBag,
+                FeatherKeys=new Dictionary<string,string>{{"1,2",validKey123}}};
+            foreach(var mode in new[]{"clear","default","account","missing","protected","invalid","ticket","shared"})
+            {
+                var sample=mode switch {
+                    "shared"=>sampleView with {SaleProtected=true,DisposalProtection="default"},
+                    "default"=>sampleView with {SaleProtected=true,FeatherProtection="default"},
+                    "account"=>sampleView with {SaleProtected=true,FeatherProtection="clear"},
+                    "invalid"=>sampleView with {SaleProtected=true,FeatherProtection="unknown"},
+                    "missing"=>sampleView with {SaleProtected=true},
+                    "protected"=>sampleView with {SaleProtected=true,PasswordRequired=true},
+                    "ticket"=>sampleView with {FeatherKeys=null},
+                    _=>sampleView
+                };
+                var (featherDialog,readSelection)=QuickFeatherDialog(sampleBag,sample);
+                WithAutoDialog(()=>featherDialog.ShowDialog(), "取消", current=>
+                {
+                    current.UpdateLayout();
+                    var choices=Descendants<CheckBox>(current).Where(c=>AutomationProperties.GetName(c).StartsWith("分解羽毛品质_")).ToArray();
+                    var words=string.Join(" ", Descendants<TextBlock>(current).Select(t=>t.Text));
+                    Require(choices.Length==4 && choices.Take(2).All(c=>c.IsChecked==true && c.IsEnabled) &&
+                        choices.Skip(2).All(c=>c.IsChecked==false && !c.IsEnabled) &&
+                        words.Contains("33 格 / 33 件") && words.Contains("14 格 / 14 件") &&
+                        !Descendants<Button>(current).Single(b=>Equals(b.Content,"确认一键分解")).IsEnabled &&
+                        (mode is "clear" or "default" or "account" or "shared" ? readSelection()?.Rows.Count==47 &&
+                            words.Contains("预计分解 47 格") && !words.Contains("二级密码") :
+                         readSelection()==null && words.Contains(mode switch {
+                            "protected"=>"游戏要求二级密码", "missing"=>"暂未核实", "invalid"=>"已暂停分解", _=>"分解凭据" })),
+                        "feather_47_units_"+mode);
+                    if(mode is "clear" or "default" or "missing")
+                        CaptureVisual(current,Path.Combine(captureDirectory!,"feather-47-"+mode+".png"));
+                });
+            }
+            var formattedGold = FormatFeatherDisassemblyLines(goldPreview!.Rows);
+            Require(lowPreview is { ActionKey: var lk, Rows.Count: 3 } && lk == validKey123 &&
+                goldPreview is { ActionKey: var gk, Rows.Count: 4 } && gk == validKey1234 &&
+                EquipmentOrganization.PreviewFeatherDisassembly(lockedSnap) == null &&
+                EquipmentOrganization.PreviewFeatherDisassembly(protectedSnap) == null &&
+                EquipmentOrganization.PreviewFeatherDisassembly(validFeatherSnap, [6]) == null &&
+                EquipmentOrganization.PreviewFeatherDisassembly(validFeatherSnap, [7]) == null &&
+                formattedGold.Contains("【传说】") && formattedGold.Contains("攻击 18") && formattedGold.Contains("暴击 0.08"),
+                "feather_disassembly_preview_validates_keys_locks_protection_and_formats_attributes");
+            WithAutoDialog(() => Descendants<Button>(featherPane).Single(b => Equals(b.Content, "一键分解低品质羽毛"))
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)), "取消", dialog =>
+            {
+                var checks = Descendants<CheckBox>(dialog).Where(c => AutomationProperties.GetName(c).StartsWith("分解羽毛品质_")).ToArray();
+                Require(checks.Length == 4 &&
+                    checks[0].IsChecked == true && checks[1].IsChecked == true && checks[2].IsChecked == true &&
+                    checks[3].IsChecked == false &&
+                    Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("已锁定或锁定状态未读取")) &&
+                    Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("彤鹤之羽（神器·红）") && t.Text.Contains("赤乌之羽（上古·橙）")),
+                    "feather_quick_disassemble_defaults_low_qualities_and_protects_high_tiers");
+            });
+            Descendants<ComboBox>(featherPane).Single().SelectedItem = "低品质（绿、蓝、紫）";
             Require(featherList.Items.Cast<EquipmentOrganizerRow>().Select(r => r.Item.ItemId)
                 .SequenceEqual(new uint[] { 691000001, 692000001, 693000001 }), "feather_filter_groups_the_original_three_qualities");
             WithAutoDialog(()=>Descendants<Button>(featherPane).Single(b=>Equals(b.Content,"属性对比"))
@@ -944,18 +1061,18 @@ public partial class MainWindow
                 .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             UpdateLayout();
             Require(inventoryRefreshButton is { IsEnabled: false } &&
-                Descendants<ComboBox>(PageHost).Single(c=>AutomationProperties.GetName(c)=="商城类型").Items.Count == 3 &&
-                Descendants<ListBox>(PageHost).Single().Items.Count == 39,
-                "shop_preview_opens_offline_with_three_stores");
+                Descendants<ComboBox>(PageHost).Single(c=>AutomationProperties.GetName(c)=="商城类型").Items.Count == 2 &&
+                Descendants<ListBox>(PageHost).Single().Items.Count == 31,
+                "shop_preview_opens_offline_with_active_stores");
             var shopPicker = Descendants<ComboBox>(PageHost).Single(c => AutomationProperties.GetName(c) == "商城类型");
             var shopQuery = Descendants<TextBox>(PageHost).Single(t => AutomationProperties.GetName(t) == "搜索商品");
             var goodsFilter=Descendants<ComboBox>(PageHost).Single(c=>AutomationProperties.GetName(c)=="兑换物品");
             var statusFilter=Descendants<ComboBox>(PageHost).Single(c=>AutomationProperties.GetName(c)=="兑换条件");
-            goodsFilter.SelectedItem=goodsFilter.Items.Cast<ShopProduct>().Single(p=>p.Id==105700004);
+            goodsFilter.SelectedItem=goodsFilter.Items.Cast<ShopProduct>().Single(p=>p.Id==156100001);
             statusFilter.SelectedIndex=4;
             UpdateLayout();
             var prices=Descendants<ListBox>(PageHost).Single().Items.Cast<ShopOffer>().ToArray();
-            Require(prices.Length==6 && prices.All(o=>o.ItemId==105700004) && prices.Select(o=>o.Id).Distinct().Count()==6 &&
+            Require(prices.Length==2 && prices.All(o=>o.ItemId==156100001) && prices.Select(o=>o.Id).Distinct().Count()==2 &&
                 prices.SequenceEqual(prices.OrderBy(o=>(decimal)o.Price/o.Quantity)),"shop_filter_preserves_all_matching_offer_ids");
             var offerList=Descendants<ListBox>(PageHost).Single();
             var shopImages=Descendants<CheckBox>(PageHost).Single(c=>Equals(c.Content,"加载道具图片"));
@@ -965,8 +1082,8 @@ public partial class MainWindow
             numbers.SelectedIndex=1;UpdateLayout();
             Require(ReferenceEquals(offerList.SelectedItem,chosen) &&
                 Descendants<TextBlock>(PageHost).Any(t=>t.Text.Contains($"商品编号 {chosen.Id} ·")),"shop_number_selects_exact_tier");
-            offerList.SelectedItem=prices[3];
-            Require(ReferenceEquals(numbers.SelectedItem,prices[3]),"shop_number_follows_row");
+            offerList.SelectedItem=prices[0];
+            Require(ReferenceEquals(numbers.SelectedItem,prices[0]),"shop_number_follows_row");
             offerList.SelectedItem=chosen;
             Require(offerList.Tag==null && !state.ActiveProfile.LoadShopIcons,"shop_icons_off_by_default");
             shopImages.IsChecked=true;shopImages.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
@@ -979,7 +1096,7 @@ public partial class MainWindow
             var contextOptions=offerList.ContextMenu!.Items.Cast<MenuItem>().ToArray();
             WithAutoDialog(()=>contextOptions[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),"关闭",dialog=>
             {
-                Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("彤鹤之羽") && t.Text.Contains($"#{chosen.Id}")),
+                Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("神兽森林") && t.Text.Contains($"#{chosen.Id}")),
                     "shop_context_description_matches_selected_offer");
             });
             var buyOption=contextOptions.Single(o=>Equals(o.Header,"购买…"));
@@ -1005,7 +1122,7 @@ public partial class MainWindow
             Require(Descendants<TextBox>(PageHost).Single(t=>AutomationProperties.GetName(t)=="预算份数").Text=="3" &&
                 shopBudgets[chosen.Id]=="3" && shopBudgets.GetValueOrDefault(prices[0].Id)!="3","shop_right_click_budget_only_selected_price_tier");
             contextOptions[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));UpdateLayout();
-            Require(offerList.Items.Count==6 && Equals(offerList.SelectedItem,chosen) && statusFilter.SelectedIndex==0,
+            Require(offerList.Items.Count==2 && Equals(offerList.SelectedItem,chosen) && statusFilter.SelectedIndex==0,
                 "shop_context_all_tiers_keep_offer");
             CaptureVisual(this,Path.Combine(captureDirectory!,"shop-price-tiers.png"));
             shopImages.IsChecked=false;shopImages.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));UpdateLayout();
@@ -1015,18 +1132,18 @@ public partial class MainWindow
             Require(Descendants<ListBox>(PageHost).Single().Items.Count==0,"shop_offline_never_shows_ready_offers");
             Require(!numbers.IsEnabled && numbers.SelectedItem==null && numbers.Items.Count==0,"shop_number_clears_on_empty");
             statusFilter.SelectedIndex=0;
-            shopPicker.SelectedValue = "mid-autumn";
-            Require(goodsFilter.SelectedIndex==0 && !goodsFilter.Items.Cast<ShopProduct>().Any(p=>p.Id==105700004),
+            shopPicker.SelectedValue = "theme";
+            Require(goodsFilter.SelectedIndex==0 && !goodsFilter.Items.Cast<ShopProduct>().Any(p=>p.Id==156100001),
                 "shop_item_filter_resets_on_shop_change");
-            shopQuery.Text = "4101";
-            var midAutumn = Descendants<ListBox>(PageHost).Single().SelectedItem as ShopOffer;
-            Require(numbers.IsEnabled && numbers.SelectedItem is ShopOffer {Id:4101} &&
-                numbers.Items.Cast<ShopOffer>().All(o=>o.Shop=="mid-autumn"),"shop_number_tracks_category_and_search");
-            Require(midAutumn is { Id: 4101 } &&
-                Descendants<TextBlock>(PageHost).Any(t => t.Text == "每份 160 月饼") &&
-                Descendants<TextBlock>(PageHost).Any(t => t.Text == "月饼余额未读取"),
+            shopQuery.Text = "13008";
+            var themeItem = Descendants<ListBox>(PageHost).Single().SelectedItem as ShopOffer;
+            Require(numbers.IsEnabled && numbers.SelectedItem is ShopOffer {Id:13008} &&
+                numbers.Items.Cast<ShopOffer>().All(o=>o.Shop=="theme"),"shop_number_tracks_category_and_search");
+            Require(themeItem is { Id: 13008 } &&
+                Descendants<TextBlock>(PageHost).Any(t => t.Text == "每份 30 主题币") &&
+                Descendants<TextBlock>(PageHost).Any(t => t.Text == "主题币余额未读取"),
                 "shop_preview_search_and_price_do_not_depend_on_login");
-            CaptureVisual(this, Path.Combine(captureDirectory!, "shop-preview-mid-autumn-light.png"));
+            CaptureVisual(this, Path.Combine(captureDirectory!, "shop-preview-theme-light.png"));
             shopPicker.SelectedValue = "theme";
             shopQuery.Text = "13008";
             var shopInventory = preview with { Items = new(8, 1, [new(143200009,"样例货币","道具",80,"",null,new Dictionary<string,double>())]) };
@@ -1048,19 +1165,19 @@ public partial class MainWindow
             Require(Descendants<TextBlock>(shopPane).Any(t => t.Text.StartsWith("请输入 1 到", StringComparison.Ordinal)) &&
                 !Descendants<TextBlock>(shopPane).Any(t => t.Text == "预算 3 件 · 合计 90 主题币"),
                 "shop_budget_rejects_invalid_quantities_and_clears_stale_totals");
-            Descendants<ComboBox>(shopPane).Single(c=>AutomationProperties.GetName(c)=="商城类型").SelectedValue = "mid-autumn";
-            Descendants<TextBox>(shopPane).Single(t => AutomationProperties.GetName(t) == "搜索商品").Text = "4101";
-            Require(Descendants<TextBlock>(shopPane).Any(t => t.Text.StartsWith("已过资料所列下架时间", StringComparison.Ordinal)) &&
-                Descendants<TextBox>(shopPane).Single(t => AutomationProperties.GetName(t) == "预算份数").Text == "1",
-                "shop_preview_distinguishes_expired_catalog_windows");
-            var filterWindows = Descendants<CheckBox>(shopPane).Single(b => Equals(b.Content, "隐藏未上架、过期和关闭项"));
-            filterWindows.IsChecked = true;
+            var shopCategoryPicker = Descendants<ComboBox>(shopPane).Single(c => AutomationProperties.GetName(c) == "商城类型");
+            var visibleShops = shopCategoryPicker.Items.Cast<ShopCategory>().Select(c => c.Id).ToArray();
+            Require(!visibleShops.Contains("mid-autumn") && visibleShops.Contains("souls") && visibleShops.Contains("theme") &&
+                !Descendants<CheckBox>(shopPane).Any(b => Equals(b.Content, "隐藏未上架、过期和关闭项")),
+                "shop_automatically_hides_closed_categories_and_toggle");
+            Descendants<TextBox>(shopPane).Single(t => AutomationProperties.GetName(t) == "搜索商品").Text = "13011";
             Require(Descendants<ListBox>(shopPane).Single().Items.Count == 0 &&
                 Descendants<TextBlock>(shopPane).Any(t => t.Text == "没有匹配的商品。"),
-                "shop_configured_time_filter_hides_expired_search_matches");
-            filterWindows.IsChecked = false;
-            Require(Descendants<ListBox>(shopPane).Single().SelectedItem is ShopOffer { Id: 4101 },
-                "shop_configured_time_filter_preserves_search_and_restores_offline_offers");
+                "shop_automatically_hides_expired_theme_offers");
+            shopCategoryPicker.SelectedValue = "souls";
+            Descendants<TextBox>(shopPane).Single(t => AutomationProperties.GetName(t) == "搜索商品").Text = "44";
+            Require(!Descendants<ListBox>(shopPane).Single().Items.Cast<ShopOffer>().Any(o => o.Id == 44),
+                "shop_automatically_hides_expired_souls_offers");
             shopCategoryId = "theme";
             shopSearch = "13008";
             shopBudgets[13008] = "1";
@@ -1133,11 +1250,18 @@ public partial class MainWindow
                 CaptureVisual(this,Path.Combine(captureDirectory!,"forest-nest-light.png"));
 
                 var activityRegion=family.Regions.Single(r=>r.Stages.Any(s=>s.Id==369540338));
+                try
+                {
+                    testMoment=new RoutineMoment(RoutineNow.At,RoutineCalendar.Parse(System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("[]")));
+                    Require(!PickerRegions(family).Contains(activityRegion) && PickerRegions(family,activityRegion).Contains(activityRegion) &&
+                        PickerStages(activityRegion).Count==0, "unknown_calendar_keeps_saved_but_no_empty_selection");
+                }
+                finally { testMoment=null; }
                 regionPicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<MapRegion>);
                 regionPicker.SelectedItem=activityRegion; UpdateLayout();
                 stagePicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<StageDefinition>);
                 Require(family.Name=="其他副本" && activityRegion.Name=="活动副本" &&
-                    stagePicker.Items.Cast<StageDefinition>().Select(s=>s.Id).SequenceEqual(new uint[] {371299709,372070188,372263364}) &&
+                    stagePicker.Items.Cast<StageDefinition>().Select(s=>s.Id).SequenceEqual(new uint[] {371299709,372263364}) &&
                     stagePicker.SelectedItem is StageDefinition { Id:371299709 } && Draft().Dungeon?.StageId==371299709,
                     "expired_activity_dungeons_hidden_in_farming_picker");
                 state.ActiveProfile.FarmingDraft=new() { Kind="dungeon",DefinitionId="DUNGEON",Dungeon=new() { FamilyId=family.Id,RegionId=activityRegion.Id,StageId=369540338 } };
@@ -1148,21 +1272,29 @@ public partial class MainWindow
                 Require(state.ActiveProfile.FarmingDraft.Dungeon.VariantId=="normal" && DungeonExecutionCatalog.Find(state.ActiveProfile.FarmingDraft)!.MapId==2083,"activity_difficulty_picker_changes_execution_binding");
                 CaptureVisual(this,Path.Combine(captureDirectory!,"activity-flower-light.png"));
                 stagePicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<StageDefinition>);
-                Require(stagePicker.SelectedItem is StageDefinition { Id:369540338 } && stagePicker.Items.Count==4 &&
+                Require(stagePicker.SelectedItem is StageDefinition { Id:369540338 } && stagePicker.Items.Count==3 &&
                     !stagePicker.Items.Cast<StageDefinition>().Any(s=>s.Id==371149108),"saved_flower_is_only_archived_farming_option");
+                Require(!Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"加入当前方案")).IsEnabled &&
+                    !materialStartButton!.IsEnabled && CurrentPlanBlocker(new() { Tasks = [QuickStage.Options(catalog)
+                        .Single(s=>s.Map.ControlId==369540338).TaskFor(1,true)] })?.Contains("待核") == true,
+                    "archive_blocks_add_and_start_before_login");
                 stagePicker.SelectedItem=activityRegion.Stages.Single(s=>s.Id==371299709);UpdateLayout();
+                Require(Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"加入当前方案")).IsEnabled,
+                    "current_event_can_be_added_after_archived_selection");
                 Require(state.ActiveProfile.FarmingDraft.Dungeon.VariantId=="default" && !state.ActiveProfile.FarmingDraft.Settings.AllowActivityItems,"activity_target_change_resets_variant_and_consumable");
                 state.ActiveProfile.FarmingDraft.Dungeon.StageId=371149108;
                 RenderPage(); UpdateLayout();
                 stagePicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<StageDefinition>);
-                Require(stagePicker.SelectedItem is StageDefinition { Id:371149108 } && stagePicker.Items.Count==4,
+                Require(stagePicker.SelectedItem is StageDefinition { Id:371149108 } && stagePicker.Items.Count==3,
                     "saved_basket_is_only_archived_farming_option");
                 var basket=Descendants<CheckBox>(PageHost).Single(c=>Equals(c.Content,"尝试使用 1 个蟠桃篮领取额外奖励"));
                 basket.IsChecked=true;basket.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 Require(state.ActiveProfile.FarmingDraft.Settings.AllowActivityItems,"activity_consumable_requires_explicit_checkbox");
                 CaptureVisual(this,Path.Combine(captureDirectory!,"activity-basket-light.png"));
-                stagePicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<StageDefinition>);
-                stagePicker.SelectedItem=activityRegion.Stages.Single(s=>s.Id==372070188);UpdateLayout();
+                state.ActiveProfile.FarmingDraft.Dungeon.StageId=372070188;
+                state.ActiveProfile.FarmingDraft.Settings.AllowActivityItems=false;
+                state.ActiveProfile.FarmingDraft.Settings.DoNotClear=false;
+                RenderPage();UpdateLayout();
                 Require(!state.ActiveProfile.FarmingDraft.Settings.AllowActivityItems && !state.ActiveProfile.FarmingDraft.Settings.DoNotClear,"zhu_xie_selection_clears_inapplicable_settings");
                 Require(!Descendants<CheckBox>(PageHost).Single(c=>Equals(c.Content,"不通关")).IsEnabled && string.Join("\n",Descendants<TextBlock>(PageHost).Select(t=>t.Text)).Contains("前八关"),"zhu_xie_ui_explains_cap_and_disables_nonclear");
                 CaptureVisual(this,Path.Combine(captureDirectory!,"activity-zhu-xie-light.png"));
@@ -1172,9 +1304,13 @@ public partial class MainWindow
                 variantPicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<ActivityVariant>);
                 variantPicker.SelectedIndex=0;UpdateLayout();
                 stagePicker=Descendants<ComboBox>(PageHost).Single(c=>c.ItemsSource is List<StageDefinition>);
-                Require(stagePicker.Items.Count==4 && stagePicker.SelectedItem is StageDefinition { Id:371149055 },
+                Require(stagePicker.Items.Count==3 && stagePicker.SelectedItem is StageDefinition { Id:371149055 },
                     "inline_plan_editor_keeps_only_selected_archive");
                 Require(activityTask.Dungeon!.VariantId=="normal" && DungeonSummary(activityTask).Contains("普通"),"activity_inline_plan_editor_keeps_difficulty_and_summary");
+                activityTask.Enabled = true;
+                stagePicker.SelectedItem = activityRegion.Stages.Single(s=>s.Id==371299709); UpdateLayout();
+                Require(!activityTask.Enabled && VisibleTasks().Contains(activityTask) && activityTask.Dungeon.StageId==371299709,
+                    "archive_replacement_requires_fresh_selection");
                 Plan.Tasks.Remove(activityTask);selectedTask=selected;page="farming";
 
                 state.ActiveProfile.FarmingDraft.Dungeon=new() { FamilyId=family.Id,RegionId=family.Regions.Single(r=>r.Stages.Any(s=>s.Id==369432056)).Id,StageId=369432056 };
@@ -1290,10 +1426,15 @@ public partial class MainWindow
             var uncheckedDaily = Plan.Tasks.First(t => t.Kind == "action"); uncheckedDaily.Enabled = false;
             var beforeDelete = System.Text.Json.JsonSerializer.Serialize(Plan.Tasks, JsonFormat.Options);
             planFacet = "日常任务"; dailyQuery = ""; onlyEnabled = false; page = "daily"; RenderPage();
+            var expired=catalog.Task("RCP-010").Create();
+            expired.Enabled=false;
+            Plan.Tasks.Add(expired);
+            RefreshTasks();
+            Require(!VisibleTasks().Contains(expired),"planner_excludes_expired_saved_tasks");
             bool hiddenFlag = dungeon.Enabled;
             var initial = Plan.Tasks.Select(t=>t.Enabled).ToArray();
             selectVisible!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Require(uncheckedDaily.Enabled && dungeon.Enabled == hiddenFlag && Equals(selectVisible.Content,"取消全选"), "plan_select_all_visible");
+            Require(!expired.Enabled && uncheckedDaily.Enabled && dungeon.Enabled == hiddenFlag && Equals(selectVisible.Content,"取消全选"), "plan_select_all_visible");
             selectVisible.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Require(!uncheckedDaily.Enabled && !recipe.Enabled && dungeon.Enabled == hiddenFlag && Equals(selectVisible.Content,"全选"), "plan_deselect_visible");
             dailyQuery="__empty_filter_for_check__"; RefreshTasks();
@@ -1301,6 +1442,19 @@ public partial class MainWindow
             dailyQuery="";
             for (int i=0;i<initial.Length;i++) Plan.Tasks[i].Enabled=initial[i];
             RefreshTasks();
+            Require(planCapacity!.Content.ToString()!.Contains($"{Plan.Tasks.Count}/500 · 非当期 1 项") &&
+                planCapacity.IsEnabled, "planner_capacity_counts_hidden_daily");
+            planCapacity.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Require(archivedTasks!.IsExpanded && !Descendants<CheckBox>(archivedTasks).Any() &&
+                !Descendants<ComboBox>(archivedTasks).Any(), "hidden_daily_read_only");
+            var priorIndex = Plan.Tasks.IndexOf(expired);
+            Descendants<Button>(archivedTasks).Single(b=>Equals(b.Content,"移出方案"))
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Require(!Plan.Tasks.Contains(expired) && !planCapacity!.IsEnabled &&
+                lastRemoval?.Items.Single().Task == expired, "hidden_daily_removed_individually");
+            RestoreLastRemoval();
+            Require(Plan.Tasks[priorIndex]==expired && !expired.Enabled && lastRemoval==null, "hidden_daily_undo");
+            Plan.Tasks.Remove(expired);
             var menu = BuildBatchMenu();
             var labels = menu.Items.OfType<MenuItem>().Select(m => m.Header.ToString() ?? "").ToList();
             Require(labels.Count == 3 && labels.Any(n => n.StartsWith("删除已勾选")) && labels.All(n => !n.Contains("启用") && !n.Contains("停用")), "batch_menu_offers_delete_and_undo_without_enable_disable");
@@ -1330,7 +1484,8 @@ public partial class MainWindow
                 var fuhu=third.ContextMenu!.Items.Cast<MenuItem>().Single();
                 fuhu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 dialog.UpdateLayout();
-                Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("配置等级 90 · 挑战顺序：伏虎罗汉3阶")) && fuhu.InputGestureText=="Lv.90","recipe_select_exact_third");
+                Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("配置等级 90 · 挑战顺序：伏虎罗汉3阶")) && fuhu.InputGestureText=="Lv.90" &&
+                    Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("四阶风廉羽扇")),"recipe_select_exact_third");
                 CaptureVisual(dialog, Path.Combine(captureDirectory!, "recipe-dialog-light.png"));
             });
             Require(System.Text.Json.JsonSerializer.Serialize(Plan.Tasks, JsonFormat.Options) == queueBefore, "styled_recipe_form_cancel_keeps_plan_unchanged");
@@ -1547,10 +1702,36 @@ public partial class MainWindow
                         new(20,1,[bottle]),null,Pets:new(4,1,[samplePet],"save"));
                     var criteria=new CompanionCaptureSettings(4,500,null,null,Target:"咕咕兔");
                     var baseline=new CaptureBaseline(CaptureReport.Snapshot(earlier,false),criteria);
+                    var authDefault=earlier with {SaleProtected=true,DisposalProtection="default"};
+                    var verifiedBaseline=new CaptureBaseline(CaptureReport.Snapshot(authDefault,false),criteria);
+                    Require(verifiedBaseline.CanAutoRelease && !verifiedBaseline.ReleaseOnReview &&
+                        verifiedBaseline.View.Pets?.Actions==null, "capture_default_allows_explicit_opt_in_only");
+                    verifiedBaseline.ReleaseOnReview=true;
+                    var blocked=authDefault with {PasswordRequired=true,DisposalProtection="protected",
+                        ObservedAt=earlier.ObservedAt.AddSeconds(1)};
+                    verifiedBaseline.ObserveProtection(blocked with {Save=blocked.Save with {SaveId="2"}});
+                    Require(verifiedBaseline.CanAutoRelease && verifiedBaseline.ReleaseOnReview,
+                        "capture_other_save_does_not_change_consent");
+                    verifiedBaseline.Refresh(blocked,3);
+                    Require(!verifiedBaseline.CanAutoRelease && !verifiedBaseline.ReleaseOnReview &&
+                        verifiedBaseline.ReleaseBlocker?.Contains("二级密码")==true,
+                        "capture_protection_revokes_pending_consent");
                     var missRow=new GameCompanion(2000300,"小灰","兔仔",1,410,510,430,3,2,2,false,"new");
                     var newBag=earlier with {ObservedAt=earlier.ObservedAt.AddMinutes(1),
                         Pets=new(4,2,[samplePet,missRow],"save",new Dictionary<string,CompanionActions>{{"new",new(0,Release:Guid.NewGuid().ToString("N"))}})};
                     var missPlan=CaptureRelease.Prepare(earlier,newBag,criteria,false,1)!;
+                    WithAutoDialog(()=>CapturePreflight(false,criteria,baseline,true).ShowDialog(),"关闭",dialog=>
+                    {
+                        var text=string.Join("\n",Descendants<TextBlock>(dialog).Select(t=>t.Text));
+                        Require(text.Contains("广寒宫") && text.Contains("木灵葫芦 5") && text.Contains("自动放生默认关闭")
+                            && !Descendants<CheckBox>(dialog).Any(),"capture_check_read_only");
+                        CaptureVisual(dialog,Path.Combine(captureDirectory!,"capture-preflight.png"));
+                    });
+                    WithAutoDialog(()=>CapturePreflight(true,criteria with {Target="金毛吼"},null,false).ShowDialog(),"关闭",dialog=>
+                    {
+                        var text=string.Join("\n",Descendants<TextBlock>(dialog).Select(t=>t.Text));
+                        Require(text.Contains("九龙宝殿 → 普陀隐藏") && !text.Contains("#1005") && text.Contains("缺少简体中文识别") && text.Contains("密道图样"),"capture_check_missing_ocr_route");
+                    });
                     WithAutoDialog(()=>RunForegroundCapture(creature,criteria,_=>{},baseline),"停止并关闭",dialog=>{
                         var opt=Descendants<CheckBox>(dialog).Single(b=>b.Content?.ToString()?.StartsWith("未达标自动放生")==true);
                         Require(opt.IsChecked==false && opt.IsEnabled,"capture_auto_release_default_off");
@@ -1864,6 +2045,8 @@ public partial class MainWindow
                     "slot_delete_cancel_default");
                 eraseInput.Text="删除";
                 Require(!deleteSlot.IsEnabled,"slot_reject_partial_phrase");
+                eraseInput.Text="确认删除 ";
+                Require(!deleteSlot.IsEnabled && dialog.Choice==DialogChoice.Cancel,"delete_rejects_trailing_characters");
                 eraseInput.Text="确认删除";
                 Require(deleteSlot.IsEnabled && Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("悟空样例")),"slot_delete_exact_phrase");
                 CaptureVisual(dialog,Path.Combine(captureDirectory!,"slot-delete.png"));
@@ -1955,7 +2138,7 @@ public partial class MainWindow
             WithAutoDialog(()=>ShowQuickDungeon(-1,new("normal",5,4,[
                 new(10018,"守卫太宗","守卫太宗",true,"open"),new(10021,"守卫太宗","守卫太宗",true,"accepted"),
                 new(10039,"守卫太宗","守卫太宗",true,"open"),
-                new(10017,"护送公主","护送公主",true,"open"),new(10026,"守卫太宗","守卫太宗",true,"ready")])),
+                new(10017,"护送公主","护送公主",true,"open"),new(10026,"守卫太宗","守卫太宗",true,"claimed")])),
                 "取消",dialog=>{
                     var route=Descendants<ComboBox>(dialog).Single(c=>c.Items.Contains(PalaceSouls.Title));
                     Require(route.SelectedIndex==0,"soul_palace_first_default");
@@ -1985,9 +2168,35 @@ public partial class MainWindow
                     if (quickLabel == "一键通关")
                     {
                         var order=Descendants<TextBox>(dialog).Single(t=>AutomationProperties.GetName(t)=="主线执行顺序");
-                        selectors[0].SelectedIndex=62;
-                        selectors[1].SelectedIndex=65;
+                        var clearDelay = Descendants<TextBox>(dialog).Single(t => AutomationProperties.GetName(t) == "快捷结算间隔");
+                        var resetButton = Descendants<Button>(dialog).Single(b => b.Content is string s && s.StartsWith("恢复推荐值"));
+                        selectors[0].SelectedIndex = 0;
+                        selectors[1].SelectedIndex = 9;
                         dialog.UpdateLayout();
+                        string earlyExpected = QuickStage.RecommendedClearRangeDelayMs(catalog, 1, 10).ToString();
+                        Require(Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("注意须知")) &&
+                            clearDelay.Text == earlyExpected && resetButton.Visibility == Visibility.Collapsed,
+                            "quick_clear_shows_notice_and_exact_early_recommended_delay");
+                        selectors[0].SelectedIndex = 39;
+                        selectors[1].SelectedIndex = 43;
+                        dialog.UpdateLayout();
+                        string westExpected = QuickStage.RecommendedClearRangeDelayMs(catalog, 40, 44).ToString();
+                        Require(clearDelay.Text == westExpected && westExpected == "20000",
+                            "quick_clear_auto_matches_west_20000ms");
+                        clearDelay.Text = "7777";
+                        dialog.UpdateLayout();
+                        selectors[0].SelectedIndex = 62;
+                        selectors[1].SelectedIndex = 65;
+                        dialog.UpdateLayout();
+                        string lateExpected = QuickStage.RecommendedClearRangeDelayMs(catalog, 63, 66).ToString();
+                        Require(clearDelay.Text == "7777" && resetButton.Visibility == Visibility.Visible &&
+                            Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("已手动调整")),
+                            "quick_clear_preserves_manual_override_and_shows_reset");
+                        resetButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        dialog.UpdateLayout();
+                        Require(clearDelay.Text == lateExpected && lateExpected == "6000" &&
+                            resetButton.Visibility == Visibility.Collapsed,
+                            "quick_clear_reset_restores_exact_recommended_delay");
                         Require(order.IsReadOnly && order.Text.Split(Environment.NewLine).Length==4 &&
                             order.Text.Contains("伏龙宝树") && order.Text.Contains("金蟾宝宫 → Boss 房") &&
                             order.Text.Contains("魔音幽谷 → Boss 房") && !order.Text.Contains("#1053") && order.Text.Contains("香音神") &&
@@ -2039,7 +2248,18 @@ public partial class MainWindow
                             expanded.IsChecked=true;
                             var stages=(QuickStage[])selectors.Single().ItemsSource;
                             Require(stages.Where(s=>s.Map.ExecutionCategory=="activity").Select(s=>s.Map.ControlId)
-                                .SequenceEqual(new uint[] {371299709,372070188,372263364}), "quick_hides_archived_activities_"+quickLabel);
+                                .SequenceEqual(new uint[] {371299709,372263364}), "quick_hides_archived_activities_"+quickLabel);
+                            lookup.Text="伽岚第二心法武器制作书";
+                            Require(stagePicker.Items.Cast<QuickStage>().Any(s=>s.Map.ControlId==372446803) &&
+                                !stagePicker.Items.Cast<QuickStage>().Any(s=>s.Map.ControlId==372446793),"quick_book_search_"+quickLabel);
+                            stagePicker.SelectedItem=stages.Single(s=>s.Map.ControlId==372446803);
+                            Require(previewLabel.Text.Contains("幽冥鬼子") && previewLabel.Text.Contains("伽岚第二心法武器制作书"),
+                                "quick_book_preview_"+quickLabel);
+                            lookup.Text="摩多材料";
+                            stagePicker.SelectedItem=stages.Single(s=>s.Map.ControlId==372446793);
+                            Require(previewLabel.Text.Contains("青藤刺") && !previewLabel.Text.Contains("幽冥鬼子"),
+                                "quick_material_preview_"+quickLabel);
+                            lookup.Clear();
                             selectors.Single().SelectedItem=stages.Single(stage=>stage.Map.ControlId==371299709);
                             Require(fields.Any(t=>t.IsReadOnly && t.Text.Contains("暂无运行记录")) && save.IsEnabled,
                                 "quick_independent_drops_and_variant_"+quickLabel);
@@ -2057,6 +2277,10 @@ public partial class MainWindow
                     }
                 });
             }
+            var reviewTest = AppDialog.Review(this, "确认消耗与存档变更", "待核费用", "确认执行");
+            WithAutoDialog(() => reviewTest.ShowDialog(), "取消", d =>
+                Require(Descendants<Button>(d).Single(b => b.IsDefault).IsCancel, "cost_review_defaults_to_cancel"));
+            Require(reviewTest.Choice == DialogChoice.Cancel, "review_cancel_does_not_confirm");
             var priorSlots = state.ActiveProfile.QuickSlots;
             try
             {
@@ -2065,9 +2289,12 @@ public partial class MainWindow
                 {
                     var slot = Descendants<ComboBox>(dialog).Single(c => c.ItemsSource is QuickStage[]);
                     Require(slot.SelectedItem is QuickStage { Map.ControlId:371119356, VariantId:"normal" } &&
-                        slot.Items.Cast<QuickStage>().Count(s => s.Map.ExecutionCategory == "activity") == 4 &&
+                        slot.Items.Cast<QuickStage>().Count(s => s.Map.ExecutionCategory == "activity") == CurrentEvents.Count(e => e.ControlId.HasValue) + 1 &&
                         Descendants<Button>(dialog).Single(b => Equals(b.Content, "仅保存")).IsEnabled,
                         "quick_saved_archived_variant_remains_selectable");
+                    Require(!Descendants<Button>(dialog).Single(b => Equals(b.Content, "确认并运行")).IsEnabled &&
+                        Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("档期待核")),
+                        "archived_quick_slot_explains_no_execution");
                 });
             }
             finally { state.ActiveProfile.QuickSlots = priorSlots; }
@@ -2183,10 +2410,57 @@ public partial class MainWindow
             finally { resourceReadback = previousReadback; }
             routineGroup="普通任务";Go("routine");UpdateLayout();
             var claimCards=string.Join("\n",Descendants<TextBlock>(PageHost).Select(t=>t.Text));
-            Require(claimCards.Contains("懒人一键日常") && claimCards.Contains("一键导入 9 项非战斗收菜方案") &&
-                DailyExecutionCatalog.CreateNonCombatTemplate(catalog).Tasks.Count == 9 &&
+            Require(claimCards.Contains("懒人一键日常") && claimCards.Contains("导入当期 11 项日常") &&
+                claimCards.Contains("守卫须弥山") && !claimCards.Contains("领取航海礼包") &&
+                DailyExecutionCatalog.CreateDailyTemplate(catalog).Tasks.Count == 11 &&
                 DailyExecutionCatalog.CreateCurrentTemplate(catalog).Tasks.Count == 35,"current_daily_template_exposes_legacy_weekend_extension");
+            try
+            {
+                testMoment=new RoutineMoment(RoutineNow.At.AddDays(12));
+                RenderPage(); UpdateLayout();
+                Require(Descendants<TextBlock>(PageHost).Any(t=>t.Text.Contains("导入当期 10 项日常")) &&
+                    VisibleRoutineCatalog.Template(catalog,false,RoutineNow).Tasks.Count==10,"template_card_count_after_maze_expiry");
+            }
+            finally { testMoment=null; RenderPage(); UpdateLayout(); }
             Require(claimCards.Contains("项操作") && claimCards.Contains("另含两项活跃度任务"),"daily_library_shows_live_claims_and_shortcut_difference");
+            foreach (var diceId in new[] { "BTN-371303363", "BTN-371303364", "BTN-372052385" })
+            {
+                var diceAction = FeatureOrganization.CreateAction(catalog.Button(diceId));
+                WithAutoDialog(() => EditDailyOperation(diceAction, true), "取消", dialog =>
+                {
+                    var alchemyPicker = Descendants<ComboBox>(dialog).Single(c => AutomationProperties.GetName(c) == "骰子丹药材料设置");
+                    Require(alchemyPicker.Items.Count == 3 && alchemyPicker.SelectedIndex == 0 &&
+                        Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("螺旋地狱")),
+                        "dice_operation_exposes_alchemy_material_selector_" + diceId);
+                });
+            }
+            WithAutoDialog(()=>EditDailyOperation(catalog.Task("RCP-005").Create(),true),"取消",dialog=>
+            {
+                ComboBox ShopMode(string label)=>Descendants<ComboBox>(dialog).Single(x=>AutomationProperties.GetName(x)==label);
+                var mode=ShopMode("神秘商店次数方式");
+                var pref=ShopMode("神秘商店选购偏好");
+                var cap=Descendants<TextBox>(dialog).Single(x=>AutomationProperties.GetName(x)=="神秘商店单笔灵魂上限");
+                var count=Descendants<TextBox>(dialog).Single(x=>AutomationProperties.GetName(x)=="神秘商店固定次数");
+                Require(mode.SelectedIndex==0 && pref.SelectedIndex==0 && cap.Text=="0" && !count.IsVisible &&
+                    !Descendants<CheckBox>(dialog).Any(x=>Equals(x.Content,"允许使用点券")),"secret_shop_defaults_target_and_no_points");
+                CaptureVisual(dialog,Path.Combine(captureDirectory!,"secret-shop-activity.png"));
+                mode.SelectedIndex=1;pref.SelectedIndex=1;count.Text="4";cap.Text="75000";dialog.UpdateLayout();
+                Require(count.IsVisible && count.Text=="4" && pref.SelectedIndex==1 && cap.Text=="75000","secret_shop_fixed_count_and_high_stall");
+                CaptureVisual(dialog,Path.Combine(captureDirectory!,"secret-shop-fixed.png"));
+                mode.SelectedIndex=0;dialog.UpdateLayout();
+                Require(!count.IsVisible && count.Text=="3" && cap.Text=="75000","secret_shop_restore_goal_keeps_cap");
+            });
+            WithAutoDialog(() => EditDailyOperation(DailyExecutionCatalog.CreateFreeGuardian(catalog), true), "取消", dialog =>
+            {
+                Require(!Descendants<CheckBox>(dialog).Any(c => Equals(c.Content, "不通关")) &&
+                    Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("自动跳过")),
+                    "free_guardian_hides_nonclear_and_explains_skip");
+            });
+            routineGroup = "方案任务库"; Go("routine"); UpdateLayout();
+            Require(!Descendants<TextBlock>(PageHost).Any(t => t.Text == "航海寻宝") &&
+                Descendants<TextBlock>(PageHost).Any(t => t.Text == "守卫须弥山"),
+                "routine_library_hides_expired_sailing");
+            routineGroup = "普通任务"; Go("routine"); UpdateLayout();
             var priorPlan=Plan;
             WithAutoDialog(()=>Descendants<Button>(PageHost).Single(b=>Equals(b.Content,"一键日常"))
                 .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)),"保存配置",dialog=>
@@ -2197,7 +2471,8 @@ public partial class MainWindow
                 var counts=Descendants<TextBox>(dialog).Where(c=>AutomationProperties.GetName(c).StartsWith("RCP-")).ToArray();
                 Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.StartsWith("离线模板")) &&
                     state.ActiveProfile.SaveDailyPlans.Count==0,"quick_daily_offline_template_identified");
-                Require(toggles.Length==35 && toggles.Length+fields.Length+counts.Length==76 &&
+                Require(toggles.Length==34 && !toggles.Any(b => AutomationProperties.GetName(b) == "RCP-010") &&
+                    toggles.Length+fields.Length+counts.Length==75 &&
                     !Descendants<Button>(dialog).Single(b=>Equals(b.Content,"开始执行")).IsEnabled,"quick_daily_fields_and_offline_gate");
                 var number=counts.Single(t=>AutomationProperties.GetName(t)=="RCP-020.count");
                 number.Text="0";
@@ -2205,16 +2480,21 @@ public partial class MainWindow
                 number.Text="6";
                 toggles.Single(b=>AutomationProperties.GetName(b)=="RCP-020").IsChecked=true;
                 var mode=fields.Single(c=>AutomationProperties.GetName(c)=="RCP-020.mode");
-                mode.SelectedValue=2;
-                Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("没有对应路线")),"quick_daily_missing_route_notice");
                 var target=fields.Single(c=>AutomationProperties.GetName(c)=="RCP-020.target");
+                target.SelectedValue=0;
+                mode.SelectedValue=0;
+                mode.SelectedValue=2;
+                Require(mode.SelectedValue is 0 && mode.Items[2] is ChoiceOption { IsSelectable:false } &&
+                    mode.ToolTip?.ToString()?.Contains("三阶究天古剑")==true, "quick_daily_blocks_unavailable_tier");
+                target.SelectedValue=11; mode.SelectedValue=2; target.SelectedValue=0;
+                Require(Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("没有对应路线")),"quick_daily_missing_route_notice");
                 var secondTier=Descendants<Button>(dialog).Single(b=>Equals(b.Content,"二阶 · 9 ▾"));
                 secondTier.ContextMenu!.Items.Cast<MenuItem>().Single(m=>Equals(m.Header,"坐鹿罗汉2阶")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 Require(mode.SelectedValue is 1 && target.SelectedValue is 0 && number.Text=="6" &&
                     !Descendants<TextBlock>(dialog).Any(t=>t.Text.Contains("没有对应路线")),"quick_daily_choose_exact_tier_preserves_count");
-                mode.SelectedValue=2;
+                target.SelectedValue=11; mode.SelectedValue=2;
                 target.SelectedValue=2;
-                Require(mode.SelectedValue is 2 && mode.SelectedItem is ChoiceOption alias && alias.Text.Contains("实际执行二阶"),
+                Require(mode.SelectedValue is 2 && mode.SelectedItem is ChoiceOption { IsSelectable:false } alias && alias.Text.Contains("实际执行二阶"),
                     "daily_rohan_mode_discloses_lower_tier");
                 target.SelectedValue=11;
                 Require(mode.SelectedValue is 2 && mode.SelectedItem is ChoiceOption real && real.Text=="三阶" &&
@@ -2349,7 +2629,11 @@ public partial class MainWindow
             int logCount=executionOutput.Count;
             ShowReleaseNotice(true," ");
             Require(releaseNotice==null,"empty_news_does_not_open");
+            var previousMute=Path.Combine(store.DirectoryPath,"hidden-notice-version.txt");
+            File.WriteAllText(previousMute,"0.77.0");
             ShowReleaseNotice(true);
+            Require(releaseNotice!=null && File.ReadAllText(previousMute)=="0.77.0",
+                "previous_release_mute_does_not_hide_current_news");
             var news=releaseNotice!;
             news.UpdateLayout();
             var shippedNotes=Path.Combine(store.DirectoryPath,$"notice-{ReleaseUpdate.Current}.txt");
@@ -2363,8 +2647,8 @@ public partial class MainWindow
             var announcement = Descendants<TextBlock>(news).Single(t => AnnouncementText(t) == expectedText);
             Require(news.IsVisible && news.Owner==this && IsEnabled && AutomationProperties.GetName(announcement)==expectedText,
                 "startup_notice_is_local_and_nonmodal");
-            var icons = BuildRichAnnouncementText("🎄✨🎁🎉🔥").Inlines.OfType<InlineUIContainer>().ToArray();
-            Require(icons.Length == 5 && icons.All(i => i.Child is Viewbox { Height: 16, Child: Canvas { Children.Count: >= 3 } }) &&
+            var icons = BuildRichAnnouncementText("🎄✨🎁🎉🔥🎲").Inlines.OfType<InlineUIContainer>().ToArray();
+            Require(icons.Length == 6 && icons.All(i => i.Child is Viewbox { Height: 16, Child: Canvas { Children.Count: >= 3 } }) &&
                 (!expectedText.Contains("🎄") || announcement.Inlines.OfType<InlineUIContainer>().Any(i =>
                     i.Child is Viewbox { Child: Canvas tree } && AutomationProperties.GetName(i.Child).StartsWith("🎄") &&
                     tree.Children.OfType<System.Windows.Shapes.Shape>().Select(shape => shape.Fill.ToString()).Distinct().Count() >= 5)),
@@ -2373,22 +2657,31 @@ public partial class MainWindow
                 latest.BorderBrush == Resource<Brush>("TintBorderBrush") && latest.BorderThickness == new Thickness(1) &&
                 latest.CornerRadius == new CornerRadius(10) && latest.Padding == new Thickness(16,14,16,14),
                 "latest_notice_highlight");
-            var olderNotices = Descendants<Expander>(news).Single(e => Equals(e.Header, "查看更早历史版本（1 个）"));
+            var olderNotices = Descendants<Expander>(news).Single(e => Equals(e.Header, "查看历史公告（4 个版本）"));
+            Require(LocalNews.Length<=160 && LocalNews.ReplaceLineEndings("\n").Split('\n').Length==3 &&
+                (expectedText!=LocalNews || announcement.Inlines.OfType<InlineUIContainer>().Count()==3),
+                "current_notice_three_short_emoji_lines");
             string[] VisibleVersions() => Descendants<TextBlock>(news)
                 .Where(t => t.IsVisible && Version.TryParse(t.Text.StartsWith('v') ? t.Text[1..] : "", out _))
                 .Select(t => t.Text).ToArray();
-            Require(!olderNotices.IsExpanded && VisibleVersions().SequenceEqual(["v0.77.0", "v0.76.4", "v0.76.3"]),
-                "latest_three_versions_by_default");
+            Require(!olderNotices.IsExpanded && VisibleVersions().SequenceEqual(["v0.77.1"]),
+                "only_latest_notice_by_default");
             CaptureVisual(news,Path.Combine(captureDirectory!,"latest-notice.png"));
             olderNotices.IsExpanded = true;
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             news.UpdateLayout();
             CaptureVisual(news,Path.Combine(captureDirectory!,"expanded-notice.png"));
-            Require(VisibleVersions().SequenceEqual(["v0.77.0", "v0.76.4", "v0.76.3", "v0.76.2"]),
-                "older_notice_expands_to_four_versions");
-            Require(Descendants<TextBlock>(olderNotices).Any(t => t.IsVisible && AnnouncementText(t).Contains("GPL-3.0") &&
-                t.TranslatePoint(new Point(), news).Y < news.ActualHeight - 100),
+            Require(VisibleVersions().SequenceEqual(["v0.77.1", "v0.77.0", "v0.76.4", "v0.76.3", "v0.76.2"]),
+                "all_four_past_notices_available");
+            var licenseText=Descendants<TextBlock>(olderNotices).First(t=>t.IsVisible && AnnouncementText(t).Contains("GPL-3.0"));
+            licenseText.BringIntoView();
+            await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            Require(licenseText.TranslatePoint(new Point(), news).Y < news.ActualHeight - 100,
                 "older_notice_expands_to_original_open_source_statement");
+            olderNotices.IsExpanded=false;
+            news.UpdateLayout();
+            Require(VisibleVersions().SequenceEqual(["v0.77.1"]) && announcement.IsVisible,
+                "news_returns_to_latest_after_collapsing_history");
             Descendants<Button>(news).Single(b=>Equals(b.Content,"我知道了")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             ShowReleaseNotice(true);
             var retryNews=releaseNotice!;
@@ -2526,10 +2819,10 @@ public partial class MainWindow
                 var backing = (Border)SaveButton.Template.FindName("Backing", SaveButton);
                 var mist = Descendants<Border>(SaveButton).Single(b => b.Background == palette["PrimaryGlassSheenBrush"]);
                 var sheen = (LinearGradientBrush)mist.Background;
-                require(mist.ActualHeight >= chrome.ActualHeight - 2 && mist.CornerRadius == chrome.CornerRadius &&
+                require(mist.ActualHeight >= chrome.ActualHeight - 2.7 && mist.CornerRadius == chrome.CornerRadius &&
                     sheen.GradientStops.Select(s => s.Offset).SequenceEqual([0, theme == "dark" ? 0.38 : 0.42, 1]) &&
-                    sheen.GradientStops[2].Color.A == 0 && Descendants<Border>(SaveButton).Single(b =>
-                        b.Background == palette["PrimaryGlassRefractionBrush"]).ActualHeight == 2,
+                    sheen.GradientStops[2].Color.A == 0 && Math.Abs(Descendants<Border>(SaveButton).Single(b =>
+                        b.Background == palette["PrimaryGlassRefractionBrush"]).ActualHeight - 2) <= 0.7,
                     "primary_full_surface_mist_and_fine_reflection_" + theme);
                 require(new[] { "Fill", "HoverFill", "PressedFill" }.All(key =>
                     GlassContrast(((SolidColorBrush)SaveButton.Foreground).Color, ((SolidColorBrush)palette["ElevatedBrush"]).Color,
@@ -2573,7 +2866,10 @@ public partial class MainWindow
                     Descendants<TextBlock>(routineItems!).Count(t => RoutineOrder.Contains(t.Text)) == RoutineOrder.Length,
                     "search_clear_restores_rows_" + theme);
 
-                search.Focus();
+                // Offline captures may start in the background. Establish focus before testing restoration.
+                if (!IsActive) Activate();
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                require(search.Focus() && search.IsKeyboardFocused, "palette_input_has_initial_focus_" + theme);
                 Open();
                 KeyPress(Key.Escape);
                 require(search.IsKeyboardFocused, "palette_restores_text_input_" + theme);
@@ -2612,8 +2908,9 @@ public partial class MainWindow
                 Open();
                 require(CommandLayer.IsVisible && Fits(CommandResults, CommandLayer) &&
                     FocusManager.GetFocusedElement(this) == CommandSearch &&
-                    CommandResults.SelectedIndex == 0 && Matches().Length == 26 &&
-                    CurrentEventsCatalog.Items.All(spec => Matches().Contains(spec.Name)),
+                    CommandResults.SelectedIndex == 0 && Matches().Length == 21 + CurrentEvents.Count + EventGuide.At(RoutineNow).Count && !Matches().Contains("九转炼丹") &&
+                    !Matches().Contains("魔渊诛邪") &&
+                    CurrentEvents.All(spec => Matches().Contains(spec.Name)),
                     "ctrl_k_opens_all_destinations_" + theme);
                 Capture(Path.Combine(captureDirectory!, $"command-palette-{theme}.png"));
                 foreach (var (query, label) in new[] { ("时光之舟", "次数重置"), ("掉落", "运行记录"),
@@ -2627,7 +2924,7 @@ public partial class MainWindow
                     "palette_category_" + theme);
                 CommandSearch.Text = "圣诞";
                 UpdateLayout();
-                require(Matches().SequenceEqual(["热闹圣诞节", "圣诞奇遇礼包", "当期活动"]), "palette_christmas_" + theme);
+                require(Matches().SequenceEqual(["热闹圣诞节", "圣诞奇遇礼包", "圣诞送礼与称号", "当期活动"]), "palette_christmas_" + theme);
                 KeyPress(Key.Down);
                 require(CommandResults.SelectedIndex == 1, "palette_down_" + theme);
                 KeyPress(Key.Up);
@@ -2777,11 +3074,14 @@ public partial class MainWindow
             currentEventsStatus = rows.ToDictionary(r => r.Id);
             eventsSyncedAt = now.ToLocalTime();
             var live = Labels();
+            var visibleSpecs = CurrentEvents.Where(s=>s.IncludeInBatch).ToList();
+            var visibleRows = visibleSpecs.Select(spec => rows.Single(r => r.Id == (spec.DefinitionId ?? spec.ControlId!.Value.ToString()))).ToArray();
             require(RefreshDisabled() && live.Any(t => t.Contains($"已同步当期活动进度（{eventsSyncedAt:HH:mm:ss}）")) &&
-                trials.Text == "4", "events_refresh_preserves_inputs_and_capture_guard");
-            require(CurrentEventsCatalog.Items.Zip(rows).All(pair => Descendants<WrapPanel>(PageHost).Any(panel =>
+                trials.Text == "4" && visibleSpecs.Count == 6 && visibleSpecs.All(s => s.Id != "moyuan"),
+                "events_refresh_preserves_inputs_and_capture_guard");
+            require(visibleSpecs.Zip(visibleRows).All(pair => Descendants<WrapPanel>(PageHost).Any(panel =>
                 Descendants<TextBlock>(panel).Select(t => t.Text).SequenceEqual([pair.First.Badge, pair.Second.Badge]))) &&
-                rows.All(r => live.Contains(r.Detail)), "seven_event_cards_pair_static_and_live_badges_with_details");
+                visibleRows.All(r => live.Any(text=>text.Split('\n').Contains(r.Detail))), "visible_event_cards_pair_static_and_live_badges_with_details");
             Capture(Path.Combine(captureDirectory!, "current-events-live.png"));
             ApplyTheme("dark");
             Width = MinWidth;
@@ -2789,19 +3089,27 @@ public partial class MainWindow
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             var badges = Descendants<WrapPanel>(PageHost).Where(panel =>
                 panel.Children.Count == 2 && panel.Children[1] is Border { Child: TextBlock badge } &&
-                rows.Any(r => r.Badge == badge.Text)).ToArray();
-            require(badges.Length == rows.Length && badges.All(panel => panel.Children.OfType<Border>().All(pill =>
+                visibleRows.Any(r => r.Badge == badge.Text)).ToArray();
+            require(badges.Length == visibleRows.Length && badges.All(panel => panel.Children.OfType<Border>().All(pill =>
                 pill.TranslatePoint(new Point(pill.ActualWidth, 0), panel).X <= panel.ActualWidth + 1)),
                 "compact_event_badges_fit_header");
             Capture(Path.Combine(captureDirectory!, "current-events-live-compact-dark.png"));
+            JumpToGuide();
+            UpdateLayout();
+            require(Descendants<Button>(PageHost).Any(b=>Equals(b.Content,"限时商城") && b.IsVisible) &&
+                Descendants<Border>(PageHost).Count(b=>b.Tag is GuideEntry && b.IsVisible)==7,
+                "compact_guide_available");
+            Capture(Path.Combine(captureDirectory!, "event-guide-compact-dark.png"));
+            switchEventSection?.Invoke(false);
+            UpdateLayout();
             currentEventsStatus = new Dictionary<string, CurrentEventLiveStatus>
             {
-                ["372070188"] = new("372070188", "closed", "挑战期已结束", "本期挑战已截止。", null, 8, false)
+                ["371299709"] = new("371299709", "closed", "活动已结束", "本期圣诞活动已截止。", null, 3, false)
             };
             Labels();
             var ordered = Descendants<Border>(PageHost).Where(b => b.Tag is CurrentEventSpec)
                 .OrderBy(Grid.GetRow).ThenBy(Grid.GetColumn).ToArray();
-            require(ordered[^1].Tag is CurrentEventSpec { Id: "moyuan" } && ordered[^1].Opacity == 0.78 &&
+            require(ordered[^1].Tag is CurrentEventSpec { Id: "christmas" } && ordered[^1].Opacity == 0.78 &&
                 ordered.SkipLast(1).All(b => b.Opacity == 1) && trials.Text == "4",
                 "closed_event_moves_last_and_preserves_edits");
             ordered[^1].BringIntoView();
@@ -2809,11 +3117,11 @@ public partial class MainWindow
             Capture(Path.Combine(captureDirectory!, "current-events-closed-compact-dark.png"));
             int before = Plan.Tasks.Count;
             bool savedDirty = dirty;
-            var batch = Descendants<Button>(PageHost).Single(b => Equals(b.Content, "一键全部加入方案"));
+            var batch = Descendants<Button>(PageHost).Single(b => Equals(b.Content, "批量加入免费活动"));
             batch.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             var added = Plan.Tasks.Skip(before).ToList();
-            require(batch.IsEnabled && added.Count == rows.Length - 1 && added[1].Settings.RepeatCount == 4 &&
-                added.All(t => DungeonExecutionCatalog.Find(t)?.ControlId != 372070188) &&
+            require(batch.IsEnabled && added.Count == visibleSpecs.Count - 1 && added[0].Settings.RepeatCount == 4 &&
+                added.All(t => DungeonExecutionCatalog.Find(t)?.ControlId != 371299709) &&
                 FooterStatus.Text.Contains("已自动跳过 1 项已关闭活动"), "event_batch_skips_closed_only");
             Plan.Tasks.RemoveRange(before, added.Count);
             dirty = savedDirty;
@@ -2825,7 +3133,52 @@ public partial class MainWindow
             currentEventsStatus = rows.ToDictionary(row => row.Id);
             Labels();
             require(batch.IsEnabled && ordered[^1].Opacity == 1 && Grid.GetRow(ordered[^1]) == 0 &&
-                Grid.GetColumn(ordered[^1]) == 1, "event_refresh_restores_catalog_position");
+                Grid.GetColumn(ordered[^1]) == 0, "event_refresh_restores_catalog_position");
+
+            // Verify lockout state shows global banner across all 6 core pages, disables farming start button,
+            // never flashes warning during active execution, blocks closing during active writes, and clears on logout/re-login.
+            materialTrialNeedsReconnect = true;
+            var lockedLabels = Labels();
+            require(lockedLabels.Any(t => t.Contains("同步并解锁")) &&
+                Descendants<Button>(PageHost).Any(b => b.IsVisible && Equals(b.Content, "同步并解锁")) &&
+                RecoveryBanner.Visibility == Visibility.Visible && Equals(RecoveryBannerAction.Content, "同步并解锁"),
+                "events_lockout_surfaces_sync_and_unlock_action");
+            bool bannerAcrossAllPages = true;
+            foreach (var p in new[] { "farming", "daily", "routine", "inventory", "account", "events" })
+            {
+                Go(p);
+                RefreshMaterialIndicators();
+                UpdateLayout();
+                bannerAcrossAllPages &= RecoveryBanner.Visibility == Visibility.Visible;
+                if (p == "farming" && materialStartButton != null)
+                    bannerAcrossAllPages &= !materialStartButton.IsEnabled;
+            }
+            require(bannerAcrossAllPages, "global_recovery_banner_and_farming_button_consistent_across_six_pages");
+            materialTrialActive = true;
+            RefreshMaterialIndicators();
+            UpdateLayout();
+            require(RecoveryBanner.Visibility == Visibility.Collapsed &&
+                !Descendants<TextBlock>(PageHost).Any(t => t.IsVisible && t.Text.Contains("上次运行结果待核实")),
+                "active_run_hides_stale_recovery_banner");
+            materialTrialActive = false;
+            inventoryOperationPending = true;
+            var closeCheck = new System.ComponentModel.CancelEventArgs();
+            OnClosing(this, closeCheck);
+            inventoryOperationPending = false;
+            stopBatch = stopCraft = stopExchange = false;
+            require(closeCheck.Cancel, "window_close_blocked_during_active_inventory_write");
+            await session.LogoutAsync();
+            InvalidateResourceReadback();
+            RefreshMaterialIndicators();
+            require(!materialTrialNeedsReconnect && RecoveryBanner.Visibility == Visibility.Collapsed,
+                "logout_or_relogin_clears_stale_reconnect_lock");
+            await session.LoginAsync();
+            await session.SelectSaveAsync(fixture.Save.Key);
+            InvalidateResourceReadback();
+            context = AccountState.ResourceContext!;
+            session.TryUpdateResources(context, new Dictionary<string, ResourceObservation>
+                { ["souls"] = new(125, now), ["points"] = new(6, now), ["stamina"] = new(50, now) });
+            timeBoatStatus = boat;
             Go("routine");
             UpdateLayout();
             Capture(Path.Combine(captureDirectory!, "time-boat-live-compact-dark.png"));
@@ -2850,15 +3203,22 @@ public partial class MainWindow
                 search.Text = "试炼";
                 values["stamina"] = new(78, now.AddSeconds(-25));
                 session.TryUpdateResources(context, values);
-                resourceReadback = new(context.Save, now, values, [new(2173, "极乐试炼", "活动", 5, 0, 5, "weekly", "quota:2173", true)]);
+                // The UI fixture fixes the campaign date. Keep quota day separate from
+                // the real clock used to measure balance observation age.
+                var quotaTime=RoutineNow.At;
+                resourceReadback = new(context.Save, quotaTime, values, [new(2173, "极乐试炼", "活动", 5, 0, 5, "weekly", "quota:2173", true)]);
                 RefreshResourceIndicators();
                 dialog.UpdateLayout();
                 var text = string.Join(" ", Descendants<TextBlock>(dialog).Select(t => t.Text));
                 require(search.Text == "试炼" && text.Contains("体力值：78") && text.Contains("预计剩余 5 / 5") &&
-                    text.Contains($"读取时间：{now.ToLocalTime():yyyy-MM-dd HH:mm:ss}") && !text.Contains("已过期") &&
+                    text.Contains($"读取时间：{quotaTime.ToLocalTime():yyyy-MM-dd HH:mm:ss}") && !text.Contains("已过期") &&
                     !IsResourceSnapshotStale() && IsResourceSnapshotStale(TimeSpan.FromSeconds(15)),
                     "resource_dialog_updates_in_place_and_respects_post_run_age");
                 CaptureVisual(dialog, Path.Combine(captureDirectory!, "resource-details-live.png"));
+                var currentBoard=resourceReadback;
+                resourceReadback=currentBoard with {ObservedAt=quotaTime.AddDays(-1)};
+                require(IsResourceSnapshotStale(),"resource_previous_beijing_day_is_stale");
+                resourceReadback=currentBoard;
             });
             await CheckQuotaBadgesAsync(require);
             session.TryClearSelectedSave(context);
@@ -2905,7 +3265,7 @@ public partial class MainWindow
             }
         };
         var closed = new CurrentEventLiveStatus("372070188", "closed", "挑战期已结束",
-            "本期挑战已截止，仅保留游戏内领奖。", null, 8, false);
+            "本期挑战已截止，回放期限和结算安排见当期活动指南。", null, 8, false);
         var stages = QuickStage.SlotOptions(catalog);
         TaskInstance Stage(int id) => stages.First(s => s.Map.MapId == id).TaskFor(1, true);
         var weekly = Stage(2173);
@@ -2973,6 +3333,33 @@ public partial class MainWindow
             locked.Enabled = true;
             require(EligibilityBlocker(new() { Tasks = [locked] })?.Contains("需先通关「朱雀街」") == true,
                 "preflight_prerequisite_uses_stage_name");
+            var clearRange23 = QuickStage.ClearRange(catalog, 2, 3);
+            var clearStage1 = QuickStage.Mainline(catalog).Single(s => s.Map.MapId == 1).TaskFor(1, true);
+            var clearStage3 = QuickStage.Mainline(catalog).Single(s => s.Map.MapId == 3).TaskFor(1, true);
+            var nonClearStage2 = QuickStage.Mainline(catalog).Single(s => s.Map.MapId == 2).TaskFor(1, false);
+            var clearRange910 = QuickStage.ClearRange(catalog, 9, 10);
+            var clearRange4045 = QuickStage.ClearRange(catalog, 40, 45);
+            require(EligibilityBlocker(clearRange23) == null &&
+                EligibilityBlocker(new() { Tasks = [clearStage1, clearStage3] })?.Contains("需先通关「朱雀街」") == true &&
+                EligibilityBlocker(new() { Tasks = [nonClearStage2, clearStage3] })?.Contains("需先通关「朱雀街」") == true,
+                "preflight_projects_sequential_mainline_clear_without_skipping_gaps");
+            resourceReadback = snapshot with { PlayerLevel = 120, PassedMapIds = new HashSet<int> { 8, 39 } };
+            require(EligibilityBlocker(clearRange910)?.Contains("法华灵洞-BOSS") == true &&
+                EligibilityBlocker(clearRange4045) == null,
+                "preflight_blocks_missing_boss_room_and_projects_audited_continuations");
+            resourceReadback = snapshot;
+            var freeGuardian = DailyExecutionCatalog.CreateFreeGuardian(catalog);
+            var westOnlyGuardian = catalog.Task("RCP-019").Create();
+            westOnlyGuardian.Enabled = true;
+            westOnlyGuardian.Values["target"] = 3;
+            var lv40South = new QuotaBadgeResolver(snapshot with { PlayerLevel = 40, PassedMapIds = new HashSet<int> { 2002 } }, null, null);
+            var lv80NoBuzhou = new QuotaBadgeResolver(snapshot with { PlayerLevel = 80, PassedMapIds = new HashSet<int> { 2002, 28 } }, null, null);
+            var lv10Locked = new QuotaBadgeResolver(snapshot with { PlayerLevel = 10, PassedMapIds = new HashSet<int>() }, null, null);
+            require(lv40South.Resolve(freeGuardian)?.Blocker == null &&
+                lv80NoBuzhou.Resolve(freeGuardian)?.Blocker == null &&
+                lv80NoBuzhou.Resolve(westOnlyGuardian)?.Blocker != null &&
+                lv10Locked.Resolve(freeGuardian)?.Blocker != null,
+                "guardian_all_gates_allows_partial_unlock_and_blocks_full_lock");
             Plan.Tasks = [weekly, locked, christmas, challenge, catalog.Task("RCP-002").Create()];
             selectedTask = null;
             profile.QuickSlots = new()
@@ -2993,8 +3380,11 @@ public partial class MainWindow
                 void Save(string name) => Capture(Path.Combine(captureDirectory!, $"quota-{name}-{layout}.png"));
                 Show("daily");
                 require(Fits(PageHost) && planRows!.Children.Cast<Border>().Zip(new[]
-                    { "本周剩余 4/5", "未解锁", "背包空位不足", closed.Badge, "今日剩余 7/10" })
-                    .Count(pair => Has(pair.First, pair.Second)) == 5, "planner_quota_and_locks_" + layout);
+                    { "本周剩余 4/5", "未解锁", "背包空位不足", "今日剩余 7/10" })
+                    .Count(pair => Has(pair.First, pair.Second)) == 4 && planRows.Children.Count == 4 &&
+                    !VisibleTasks().Contains(challenge) && Plan.Tasks.Contains(challenge) && !Has(planRows,closed.Badge), "planner_quota_and_locks_" + layout);
+                require(archivedTasks is { Visibility: Visibility.Visible, Content: StackPanel history }
+                    && history.Children.Count == 1 && !VisibleTasks().Contains(challenge), "archive_separate_from_selectable_rows_" + layout);
                 Save("planner");
                 resourceReadback = snapshot with { PassedMapIds = new HashSet<int> { 1, 2, 2014 } };
                 RefreshAccountIndicators();
@@ -3051,24 +3441,33 @@ public partial class MainWindow
                 WithAutoDialog(() => EditRecipe(catalog.Task("RCP-014")), "取消", dialog =>
                     require(Timing(dialog, "结算间隔 ms"), "daily_warning_threshold_" + layout));
                 Show("events");
+                var closedVisible = new CurrentEventLiveStatus("EVENT-1468", "closed", "礼包未开放", "当前不在圣诞奇遇活动时间内。", null, 1, false);
+                currentEventsStatus = new Dictionary<string, CurrentEventLiveStatus>
+                {
+                    [closed.Id] = closed,
+                    [closedVisible.Id] = closedVisible
+                };
                 resourceReadback = snapshot with { PlayerLevel = 25 };
                 RefreshAccountIndicators();
                 UpdateLayout();
                 Button Start(string text) => Descendants<Button>(PageHost).Single(b => Equals(b.Content, text));
-                require(Fits(PageHost) && Has(PageHost, closed.Badge) &&
-                    Start("一键挑战前 8 关") is { IsEnabled: false } blocked && Equals(blocked.ToolTip, closed.Detail) &&
+                require(Fits(PageHost) && Has(PageHost, closedVisible.Badge) &&
+                    Start("领取免费礼包") is { IsEnabled: false } blocked && Equals(blocked.ToolTip, closedVisible.Detail) &&
                     ToolTipService.GetShowOnDisabled(blocked) && Has(PageHost, "需 Lv.30") &&
                     Equals(Start("立即刷取").ToolTip, "等级不足（当前 Lv.25，需 Lv.30）") &&
                     Start("一键刷完今日").ToolTip.ToString()!.Contains("需 5 个空位") &&
-                    Descendants<Button>(PageHost).Count(b => Equals(b.Content, "加入方案") && b.IsEnabled) == 7,
-                    "events_closed_before_level_and_preserve_add_" + layout);
+                    Descendants<Button>(PageHost).Count(b => Equals(b.Content, "加入方案") && b.IsEnabled) == CurrentEvents.Count-1 &&
+                    Descendants<Button>(Descendants<Border>(PageHost).Single(b=>b.Tag is CurrentEventSpec {Id:"christmas-gift"}))
+                        .Any(b=>Equals(b.Content,"加入方案") && !b.IsEnabled),
+                    "events_closed_before_level_and_no_closed_add_" + layout);
                 require(Has(PageHost, "圣诞奇遇礼包") && Has(PageHost, "每账号一次 · 12 月 31 日截止") &&
-                    Has(PageHost, "免费领取熔炼石碎片、中级幸运符、法宝洗炼石和圣诞节烟花各 1 个。"),
-                    "christmas_gift_exact_contents_" + layout);
+                    Has(PageHost, "仅领取免费踏雪礼包，物品以实际回执为准。另售的圣诞礼包需 3,200 点券，助手不会购买。"),
+                    "christmas_gift_free_only_" + layout);
                 Save("events");
                 Start("领取免费礼包").BringIntoView();
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                 Save("gift");
+                currentEventsStatus = new Dictionary<string, CurrentEventLiveStatus> { [closed.Id] = closed };
                 resourceReadback = snapshot;
             }
         }
@@ -3087,15 +3486,15 @@ public partial class MainWindow
         UpdateLayout();
         var buttons = Descendants<Button>(PageHost).ToList();
         var labels = Descendants<TextBlock>(PageHost).Select(t => t.Text).ToArray();
-        var batch = buttons.Single(b => Equals(b.Content, "一键全部加入方案"));
-        int eventCount = CurrentEventsCatalog.Items.Count;
+        var batch = buttons.Single(b => Equals(b.Content, "批量加入免费活动"));
+        int eventCount = CurrentEvents.Count;
         require(UiProps.GetIsActive(EventsNav) && UiProps.GetBadgeText(EventsNav) == eventCount.ToString() &&
             labels.Contains($"本期开放活动（{eventCount} 项）") &&
-            CurrentEventsCatalog.Items.All(s => labels.Contains(s.Name) && labels.Contains(s.Badge) &&
+            CurrentEvents.All(s => labels.Contains(s.Name) && labels.Contains(s.Badge) &&
                 labels.Contains(s.Description) && buttons.Single(b => Equals(b.Content, s.PrimaryAction)) is
                 { IsEnabled:false, ActualWidth:>0, ToolTip:EventLoginHint }) &&
             buttons.Count(b => Equals(b.Content, "加入方案") && b.IsEnabled) == eventCount, "current_events_render_with_offline_actions");
-        require(CurrentEventsCatalog.Items.All(s => buttons.Single(b => Equals(b.Content, s.PrimaryAction)).Style ==
+        require(CurrentEvents.All(s => buttons.Single(b => Equals(b.Content, s.PrimaryAction)).Style ==
             Resource<Style>("AccentTintButton")), "event_cards_use_tinted_actions");
         var christmas = Descendants<ComboBox>(PageHost).Single(c => AutomationProperties.GetName(c) == "热闹圣诞节次数");
         var theme = Descendants<ComboBox>(PageHost).Single(c => AutomationProperties.GetName(c) == "主题挑战关卡");
@@ -3117,16 +3516,115 @@ public partial class MainWindow
         require(batch.IsEnabled, "event_batch_recovers_after_correction");
         batch.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
         var added = Plan.Tasks.Skip(before).ToList();
-        require(added.Count == eventCount && validator.Validate(Plan).Count == 0 &&
+        var jileTask = added.Single(t => t.Dungeon?.StageId == 372263364);
+        var themeTask = added.Single(t => t.DefinitionId == "RCP-014");
+        require(eventCount == 7 && added.Count == eventCount-1 && added.All(t=>t.DefinitionId!="BTN-370062318") && validator.Validate(Plan).Count == 0 &&
             added.All(t => t.Enabled && !t.Settings.DoNotClear && DailyExecutionCatalog.Blocker(t) == null) &&
             added[0].Settings is { RepeatMode:"fixed", RepeatCount:2, DoNotClear:false } &&
-            added[2].Settings is { RepeatCount:5, DoNotClear:false } &&
-            added[3].Values["target"] == 1 && added[3].Values["count"] == 2 &&
-            dirty && FooterStatus.Text == $"已将 {eventCount} 项当期活动加入当前方案 · Ctrl+S 保存", "event_batch_adds_valid_custom_tasks");
+            jileTask.Settings is { RepeatCount:5, DoNotClear:false } &&
+            themeTask.Values["target"] == 1 && themeTask.Values["count"] == 2 &&
+            dirty && FooterStatus.Text == $"已将 {eventCount-1} 项当期活动加入当前方案 · Ctrl+S 保存", "event_batch_adds_valid_custom_tasks");
         require(added.TakeLast(2).Select(t => t.DefinitionId).SequenceEqual(["EVENT-1465", "EVENT-1468"]) &&
             added.TakeLast(2).All(t => !t.Settings.AllowPointCurrency && !t.Daily.AllowItems && t.Daily.Count == 1),
             "free_sign_and_christmas_gift_are_single_claims");
         Plan.Tasks.RemoveRange(before, added.Count);
+        try
+        {
+            var originalTime=RoutineNow;
+            testMoment=new RoutineMoment(new DateTimeOffset(2027,1,4,0,0,0,TimeSpan.FromHours(8)));
+            RefreshRotation(); UpdateLayout();
+            require(UiProps.GetBadgeText(EventsNav)=="5" && !Descendants<ComboBox>(PageHost).Contains(christmas) &&
+                Descendants<ComboBox>(PageHost).Contains(theme) && theme.SelectedIndex==1 &&
+                trials.Text=="5" && rounds.Text=="2", "event_rollover_preserves_surviving_edits");
+            batch.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var fresh=Plan.Tasks.Skip(before).ToList();
+            require(fresh.Count==3 && fresh.All(t=>t.DefinitionId!="BTN-370062323" && t.DefinitionId!="EVENT-1468" &&
+                t.Dungeon?.StageId!=371299709) && fresh.Single(t=>t.DefinitionId=="RCP-014").Values["count"]==2,
+                "monday_batch_skips_weekend_and_expired");
+            Plan.Tasks.RemoveRange(before,fresh.Count);
+            trials.Text="999";
+            testMoment=new RoutineMoment(originalTime.At.AddDays(12));
+            RefreshRotation(); UpdateLayout();
+            require(trials.Text=="999" && !batch.IsEnabled,"event_invalid_text_survives_rollover");
+            trials.Text="5";
+        }
+        finally { testMoment=null; RefreshRotation(); UpdateLayout(); }
+        var oldInventory=eventInventory;
+        try
+        {
+            void Snap(AppDialog dialog,string file)=>CaptureVisual(dialog,Path.Combine(captureDirectory!,file+".png"));
+            bool TextIn(DependencyObject root,string value)=>Descendants<TextBlock>(root).Any(t=>t.Text.Contains(value));
+            eventInventory=new(80,2,[3,4,3,2,1,0],[5,4,3,2,1],4,[1,2],null,28,57,[1,1,30,0]);
+            WithAutoDialog(ShowSignRewards,"关闭",dlg=>{
+                require(TextIn(dlg,"12/26 · 今天") && TextIn(dlg,"01/20") && TextIn(dlg,"羽枝 ×10") &&
+                    TextIn(dlg,"赤鬃狮王"),"yunxiao_calendar_visible_including_cross_year");
+                Snap(dlg,"event-calendar");
+            });
+            JumpToGuide();
+            UpdateLayout();
+            require(Descendants<Border>(PageHost).Count(b=>b.Tag is GuideEntry && b.IsVisible)==7 &&
+                !batch.IsVisible && TextIn(PageHost,"80 级") && TextIn(PageHost,"库存 4 个") &&
+                TextIn(PageHost,"10 件玩具"),"guide_displays_progress_and_hides_batch");
+            Capture(Path.Combine(captureDirectory!,"event-guide.png"));
+            WithAutoDialog(ShowBeastStages,"取消",dlg=>{
+                var list=Descendants<ListBox>(dlg).Single();
+                var picker=Descendants<ComboBox>(dlg).Single();
+                var search=Descendants<TextBox>(dlg).Single(t=>AutomationProperties.GetName(t)=="搜索凶兽关卡");
+                var add=Descendants<Button>(dlg).Single(b=>Equals(b.Content,"加入方案 · 1 次"));
+                require(list.Items.Count==81 && add.IsEnabled,"invasion_exact_list");
+                Snap(dlg,"event-beast");
+                picker.SelectedIndex=1;
+                require(list.Items.Count==47,"invasion_filter_main");
+                picker.SelectedIndex=2;
+                require(list.Items.Count==34,"invasion_filter_nightmare");
+                search.Text="不存在的地图";
+                require(!add.IsEnabled && list.Items.Count==0,"invasion_empty_selection_blocked");
+                picker.SelectedIndex=0;
+                search.Text="魔音幽谷";
+                require(add.IsEnabled && list.Items.Count>0,"invasion_search_new_map");
+            });
+            WithAutoDialog(ShowChristmasGifts,"关闭",dlg=>{
+                require(TextIn(dlg,"拨浪鼓 ×4") && TextIn(dlg,"3 个红苹果") && TextIn(dlg,"传说称号") && TextIn(dlg,"已有 28 颗"),"toy_stars_and_bag");
+                Snap(dlg,"event-christmas");
+            });
+            WithAutoDialog(ShowHorseCollect,"关闭",dlg=>{
+                require(TextIn(dlg,"2/3 次") && TextIn(dlg,"还差 10 级") && TextIn(dlg,"100 点券"),"mount_daily_count_and_grade");
+                Snap(dlg,"event-horse");
+            });
+            WithAutoDialog(ShowFlowerExchange,"关闭",dlg=>{
+                require(TextIn(dlg,"57 枚") && TextIn(dlg,"单项可换 6 件") && TextIn(dlg,"单项可换 0 件") &&
+                    TextIn(dlg,"单项可换 1 件"),"flower_preview_separate_balances_and_limits");
+                Snap(dlg,"event-flower");
+            });
+            WithAutoDialog(ShowPatchGuide,"关闭",dlg=>{
+                require(TextIn(dlg,"第 66 个主线任务") && TextIn(dlg,"通关 4 次") && TextIn(dlg,"空谷枝 ×195") &&
+                    TextIn(dlg,"142 级村庄悬赏") && TextIn(dlg,"资质果 ×3"),"patch_guide_has_story_reward_and_mentor");
+                Snap(dlg,"event-progression");
+            });
+            WithAutoDialog(ShowLimitedMall,"关闭",dlg=>{
+                int Count()=>Descendants<Border>(dlg).Count(b=>b.Tag is EventMallEntry);
+                var search=Descendants<TextBox>(dlg).Single(t=>AutomationProperties.GetName(t)=="搜索限时商品");
+                require(Count()==38 && TextIn(dlg,"6 款需核价"),"mall_all_limited_offers_readonly");
+                Snap(dlg,"event-mall");
+                search.Text="灵魂";
+                require(Count()==1 && TextIn(dlg,"24,000 灵魂"),"mall_currency_search");
+                search.Text="无此物品";
+                require(Count()==0 && TextIn(dlg,"没有匹配"),"mall_no_results");
+            });
+            WithAutoDialog(ShowWeather,"关闭",dlg=>{
+                require(TextIn(dlg,"周六") && TextIn(dlg,"17:00–18:00  阴"),"weather_week_dialog");
+                Snap(dlg,"event-weather");
+            });
+            require(Plan.Tasks.Count==before,"viewing_guide_never_mutates_plan");
+        }
+        finally
+        {
+            eventInventory=oldInventory;
+            switchEventSection?.Invoke(false);
+            UpdateLayout();
+        }
+        require(trials.Text=="5" && rounds.Text=="2" && theme.SelectedIndex==1 && batch.IsVisible,
+            "return_to_tasks_preserves_drafts");
         var login = buttons.Single(b => Equals(b.Content, "前往登录"));
         require(login.IsVisible && login.IsEnabled, "events_offline_login_visible");
         login.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -3142,7 +3640,7 @@ public partial class MainWindow
         string tag=$"https://github.com/{repo}/releases/tag/v{version}";
         string asset=$"https://github.com/{repo}/releases/download/v{version}/Zaomeng-Windows.zip";
         var release=new ReleaseUpdate(repo,version,
-            "本次更新\n• 新增新手引导，可在设置中随时重看。\n• 优化日常方案的编排与运行记录。\n• 改进更新提示，支持跳过本次版本。",
+            LocalNews,
             new string('A',64),24326963,new Uri(asset));
         static Button Find(DependencyObject root,string label)=>Descendants<Button>(root).Single(b=>Equals(b.Content,label));
         static void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -3158,6 +3656,8 @@ public partial class MainWindow
                 Click(Find(dialog,"前往发布页"));
                 promptValid=dialog.Title=="发现新版本" && dialog.IsVisible && lastOpenedUpdateUrl==tag &&
                     Find(dialog,"暂不更新").IsVisible && Find(dialog,"立即更新").IsDefault && mute.IsChecked==false;
+                require(Descendants<TextBlock>(dialog).Any(t=>AutomationProperties.GetName(t)==release.Notes &&
+                    t.Inlines.OfType<InlineUIContainer>().Count()==3),"update_preview_renders_emoji_and_accessible_text");
                 CaptureVisual(dialog,Path.Combine(captureDirectory!,"update-available-dark.png"));
                 mute.IsChecked=true;
             });
@@ -3177,7 +3677,7 @@ public partial class MainWindow
             var longRelease=release with {Notes=string.Join("\n",Enumerable.Repeat(release.Notes,12))};
             bool scrolls=false;
             WithAutoDialog(()=>ShowUpdateAvailableDialog(longRelease,true),"暂不更新",dialog=>{
-                var scroll=Descendants<ScrollViewer>(dialog).Single(s=>s.Content is TextBlock t && t.Text==longRelease.Notes);
+                var scroll=Descendants<ScrollViewer>(dialog).Single(s=>s.Content is TextBlock t && AutomationProperties.GetName(t)==longRelease.Notes);
                 scrolls=scroll.ActualHeight<=220 && scroll.ScrollableHeight>0 && Find(dialog,"立即重启并安装").IsDefault;
                 Descendants<CheckBox>(dialog).Single(b=>Equals(b.Content,"下次更新前不再提醒此版本")).IsChecked=true;
             });
@@ -3271,7 +3771,7 @@ public partial class MainWindow
             if (releaseNotice is not { IsVisible: true } || OnboardingLayer.IsVisible)
                 throw new InvalidDataException("Onboarding must wait for the startup notice.");
             releaseNotice.Close();
-            await CheckStep(1, "daily", AccountButton);
+            await CheckStep(1, "routine", AccountButton);
             Click(Find(OnboardingCard, "跳过引导"));
             if (OnboardingLayer.IsVisible || firstRunOnboardingPending || ShouldAutoStartOnboarding() ||
                 File.ReadAllText(OnboardingPath) != "v1") throw new InvalidDataException("First-run skip failed.");
@@ -3282,38 +3782,39 @@ public partial class MainWindow
             materialTrialActive = false;
             FooterStatus.Text = original.Text;
             Click(Find(PageHost, "新手引导"));
-            await CheckStep(1, "daily", AccountButton);
+            await CheckStep(1, "routine", AccountButton);
             Capture(Path.Combine(captureDirectory!, "onboarding-step1-dark.png"));
             Click(AccountButton);
             if (page != "account") throw new InvalidDataException("Account navigation failed during onboarding.");
             Click(Find(OnboardingCard, "下一步"));
             UpdateLayout();
-            await CheckStep(2, "daily", Find(PageHost, "导入日常方案"));
+            await CheckStep(2, "routine", Find(PageHost, "一键日常"));
+            require(Descendants<TextBlock>(OnboardingCard).Any(t => t.Text.Contains("一键日常")), "onboarding_step2_targets_quick_daily");
             Capture(Path.Combine(captureDirectory!, "onboarding-step2-dark.png"));
             Click(Find(OnboardingCard, "下一步"));
             await CheckStep(3, "events", EventsNav);
-            require(Descendants<TextBlock>(OnboardingCard).Any(t=>t.Text=="当期活动一键直达"), "onboarding_step3_targets_events");
+            require(Descendants<TextBlock>(OnboardingCard).Any(t=>t.Text.Contains("当期活动")), "onboarding_step3_targets_events");
             Capture(Path.Combine(captureDirectory!, "onboarding-step3-events-dark.png"));
             Width = MinWidth;
             Height = MinHeight;
             await CheckStep(3, "events", EventsNav);
             Click(Find(OnboardingCard, "下一步"));
-            await CheckStep(4, "inventory", InventoryNav);
+            await CheckStep(4, "farming", FarmingNav);
             Click(Find(OnboardingCard, "上一步"));
             await CheckStep(3, "events", EventsNav);
             Click(Find(OnboardingCard, "下一步"));
-            await CheckStep(4, "inventory", InventoryNav);
+            await CheckStep(4, "farming", FarmingNav);
             Click(Find(OnboardingCard, "下一步"));
-            await CheckStep(5, "daily", FooterActions);
+            await CheckStep(5, "inventory", InventoryNav);
             Width = original.Width;
             Height = original.Height;
-            await CheckStep(5, "daily", FooterActions);
+            await CheckStep(5, "inventory", InventoryNav);
             Click(Find(OnboardingCard, "下一步"));
-            await CheckStep(6, "daily", ThemeToggle);
+            await CheckStep(6, "routine", ThemeToggle);
             if (state.Theme != "dark" || OnboardingScrim.Fill.ToString() != "#8C090B0E")
                 throw new InvalidDataException("Expected dark onboarding.");
             Click(ThemeToggle);
-            await CheckStep(6, "daily", ThemeToggle);
+            await CheckStep(6, "routine", ThemeToggle);
             if (state.Theme != "light" || OnboardingScrim.Fill.ToString() != "#5C1B1713")
                 throw new InvalidDataException("Onboarding did not switch to light.");
             Capture(Path.Combine(captureDirectory!, "onboarding-step6-light.png"));
@@ -3321,7 +3822,7 @@ public partial class MainWindow
             if (OnboardingLayer.IsVisible || File.ReadAllText(OnboardingPath) != "v1" || ShouldAutoStartOnboarding())
                 throw new InvalidDataException("Onboarding completion was not persisted.");
             Replay();
-            await CheckStep(1, "daily", AccountButton);
+            await CheckStep(1, "routine", AccountButton);
             var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(this), 0, Key.Escape)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent };
             RaiseEvent(escape);

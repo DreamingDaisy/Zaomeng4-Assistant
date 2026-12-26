@@ -42,6 +42,10 @@ class PackageStream:
         self.max_body = max_body
         self._pending = bytearray()
 
+    @property
+    def has_partial_frame(self) -> bool:
+        return bool(self._pending)
+
     def feed(self, chunk: bytes) -> list[Package]:
         self._pending.extend(chunk)
         result = []

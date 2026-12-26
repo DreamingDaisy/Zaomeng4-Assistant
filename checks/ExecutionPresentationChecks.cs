@@ -80,6 +80,27 @@ internal static class ExecutionPresentationChecks
                 Require(b.Sends==1 && result.Status=="partial");
             }
         });
+        check("guardian_all_continues_after_exhaustion_but_single_stops",()=>
+        {
+            var task = DailyExecutionCatalog.CreateFreeGuardian(catalog);
+            new PlanValidator(catalog).RequireValid(new RoutinePlan { Tasks=[task] });
+            Require(task.Enabled && task.Values["target"]==4 && task.Values["count"]==1 &&
+                task.Settings is { AllowPointCurrency:false, DoNotClear:false, OnInsufficient:"skip", PointBudget:0 } &&
+                !task.Daily.DisassembleFeathers && DailyExecutionCatalog.EntryMaps(task).SequenceEqual([2034,2054,2067,2126]));
+            Require(new[]{"城南","城东","城北","城西","三才祖巫"}.All(DailyExecutionCatalog.RouteHint(task)!.Contains));
+            foreach(var firstOnly in new[]{true,false})
+            {
+                var b = new Backend {RejectOutcome="NoAvailableAttempts",FirstOnly=firstOnly};
+                var result = new DungeonPlanRunner(b,_=>{},_=>{},(_,_)=>Task.CompletedTask,b)
+                    .RunAsync(new(){Tasks=[task]}).GetAwaiter().GetResult();
+                Require(b.Sends==4 && result.Status=="completed" && result.Confirmed==(firstOnly?3:0));
+            }
+            task.Values["target"]=1;
+            var single = new Backend {RejectOutcome="NoAvailableAttempts"};
+            new DungeonPlanRunner(single,_=>{},_=>{},(_,_)=>Task.CompletedTask,single)
+                .RunAsync(new(){Tasks=[task]}).GetAwaiter().GetResult();
+            Require(single.Sends==1);
+        });
         check("spent_star_skips_only_that_step_in_both_entry_points",()=>
         {
             foreach(var task in new[]{catalog.Task("RCP-001").Create(),FeatureOrganization.CreateAction(catalog.Button("BTN-370062310"))})
@@ -157,7 +178,7 @@ internal static class ExecutionPresentationChecks
         check("daily_gain_history_roundtrips_and_older_history_stays_unknown",()=>
         {
             var t=catalog.Task("RCP-002").Create();t.Enabled=true;var backend=new Backend();
-            var journal=new DungeonExecutionJournal(Path.Combine(root,"gain-history"));
+            var journal=new DungeonExecutionJournal(Path.Combine(root,"gain-history-"+Guid.NewGuid().ToString("N")));
             new DungeonPlanRunner(backend,_=>{},journal.Write,(_,_)=>Task.CompletedTask,backend).RunAsync(new(){Tasks=[t]}).GetAwaiter().GetResult();
             var record=journal.Read().Single();Require(ExecutionPresentation.Gains(record.Tasks[0].DailySteps!).Single().Amount==600);
             var old=new DailyStepRecord(Guid.NewGuid(),"竞技场","confirmed",200,[]);
@@ -188,7 +209,7 @@ internal static class ExecutionPresentationChecks
         public Task<DungeonRoundPermit> PreflightAsync(ExecutableDungeon map,ExecutionSettings settings,CancellationToken token)=>Task.FromResult(DungeonRoundPermit.Free);
         public Task<MaterialTrialReply> BeginAsync(ExecutableDungeon map,Guid id,CancellationToken token)=>Task.FromResult(new MaterialTrialReply(id,"entered",null,null));
         public Task<MaterialTrialReply> SettleAsync(ExecutableDungeon map,Guid id,CancellationToken token)=>Task.FromResult(new MaterialTrialReply(id,"confirmed",null,1,[new(1,"测试材料",2)]));
-        public Task<DailyWorkflow> PrepareAsync(TaskInstance task,Guid executionId,CancellationToken token)=>Task.FromResult(new DailyWorkflow("synthetic","斗宠大会",[],Enumerable.Range(1,3).Select(n=>new DailyStep("斗宠大会 · 第"+n+"次","",JsonSerializer.SerializeToElement(new{}),"runtime",0)).ToArray()));
+        public Task<DailyWorkflow> PrepareAsync(TaskInstance task,Guid executionId,CancellationToken token)=>Task.FromResult(new DailyWorkflow("synthetic","斗宠大会",[],Enumerable.Range(1,DailyExecutionCatalog.IsAllGuardian(task)?4:3).Select(n=>new DailyStep("斗宠大会 · 第"+n+"次","",JsonSerializer.SerializeToElement(new{}),"runtime",0)).ToArray()));
         public Task<DailyStepReply> ExecuteAsync(DailyWorkflow flow,int step,Guid executionId,Guid id,CancellationToken token)
         {
             Sends++;

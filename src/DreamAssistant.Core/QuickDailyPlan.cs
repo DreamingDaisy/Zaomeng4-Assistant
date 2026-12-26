@@ -10,6 +10,16 @@ public static class QuickDailyPlan
         return plan;
     }
 
+    // Run a copy so an enabled but hidden seasonal entry cannot run silently.
+    // Persist the original full draft, including historical selections.
+    public static RoutinePlan ForExecution(RoutinePlan draft, RoutineMoment now)
+    {
+        var plan = draft.Copy(draft.Name);
+        foreach (var task in plan.Tasks)
+            if (!VisibleRoutineCatalog.IsVisible(task.DefinitionId, now)) task.Enabled = false;
+        return plan;
+    }
+
     // In earlier builds the quick list omitted survival. Only upgrade the
     // exact previous layout and keep every saved selection as it was.
     internal static void IncludeSurvival(Catalog catalog, RoutinePlan plan)
@@ -36,16 +46,7 @@ public static class QuickDailyPlan
         var plan=profile.QuickDaily?.Copy("一键日常")??Create(catalog);
         if(save==null || profile.QuickDaily==null)return plan;
         // An offline template carries choices, never authorization for another save.
-        foreach(var task in plan.Tasks)
-        {
-            var d=task.Daily;
-            task.Settings.AllowPointCurrency=task.Settings.AllowActivityItems=false;
-            task.Settings.PointBudget=0;
-            d.AllowItems=d.AllowContribution=d.AllowSouls=d.AllowCooldownPurchase=false;
-            d.ItemLimit=d.ContributionBudget=0;d.SoulBudget=0;
-            d.DisassembleFeathers=d.UpgradeDifficulty=false;
-            d.PetTeam=["","",""];
-        }
+        foreach(var task in plan.Tasks) PlanSafety.ResetPermissions(task);
         return plan;
     }
 
@@ -73,9 +74,12 @@ public static class QuickDailyPlan
     {
         var notes=new List<string>();
         if(task.Settings.AllowPointCurrency)notes.Add($"点券上限 {task.Settings.PointBudget:N0}");
+        if(task.Settings.AllowActivityItems)notes.Add("允许消耗活动道具（数量以实际关卡为准）");
         if(task.Daily.AllowItems)notes.Add($"道具上限 {task.Daily.ItemLimit:N0}");
         if(task.Daily.AllowContribution)notes.Add($"贡献上限 {task.Daily.ContributionBudget:N0}");
-        if(task.Daily.DisassembleFeathers)notes.Add("每次挑战后分解白蓝紫羽毛");
+        if(task.Daily.DisassembleFeathers)notes.Add("通关后分解雪鸟、蓝凫、紫燕之羽");
+        if(task.Daily.ReceiveAlchemyMaterials is bool receive)
+            notes.Add("保存骰子与螺旋地狱共用设置，"+(receive?"允许":"关闭")+"丹药材料掉落");
         if(task.Daily.UpgradeDifficulty)notes.Add("挑战前提升难度");
         return notes.Count==0?null:string.Join("、",notes);
     }

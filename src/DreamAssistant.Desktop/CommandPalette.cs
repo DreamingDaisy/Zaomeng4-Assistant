@@ -12,6 +12,7 @@ public partial class MainWindow
         public string Keywords => Label switch
         {
             "生存大冒险" => "答题 冒险 生存",
+            "九转炼丹" => "炼丹练习 沙盘 离线",
             "当期活动" => "圣诞 活动 云霄 极乐 主题 周末",
             "次数重置" => "时光之舟 重置",
             "悬赏任务" => "悬赏 神域 化蛇 大盗",
@@ -36,19 +37,25 @@ public partial class MainWindow
             number++;
             yield return new("页面", (string)nav.Content, () => Go((string)nav.Tag), number <= 6 ? $"Ctrl+{number}" : null);
         }
-        foreach (string group in new[] { "生存大冒险", "次数重置", "悬赏任务" })
+        foreach (string group in new[] { "生存大冒险", "次数重置", "悬赏任务", "九转炼丹" })
         {
+            if (group=="九转炼丹" && !AlchemyOpen) continue;
             yield return new("页面", group, () =>
             {
-                if (!EditsValid()) return;
+                if (group=="九转炼丹" && !AlchemyOpen || !EditsValid()) return;
                 routineQuery = "";
                 routineGroup = group;
                 Go("routine");
             });
         }
-        foreach (var spec in CurrentEventsCatalog.Items)
+        foreach (var spec in CurrentEvents)
             yield return new("当期活动", spec.Name, () => JumpToEvent(spec));
 
+        yield return new("活动指南","须弥山天气",()=>JumpToGuide());
+        foreach(var guide in EventGuide.At(RoutineNow))
+            yield return new("活动指南",guide.Name,()=>JumpToGuide(guide.Id));
+        if(EventGuide.ShowCalendar(RoutineNow))
+            yield return new("活动指南","签到日历",ShowSignRewards);
         yield return new("快捷操作", "一键日常", ShowQuickDaily);
         yield return new("快捷操作", "导入日常方案", () => ImportTemplate(false));
         yield return new("快捷操作", "保存配置", () => TrySave(), "Ctrl+S");
@@ -65,6 +72,7 @@ public partial class MainWindow
         // Keep any edited event counts when jumping within this page.
         if (page != "events") Go("events");
         if (page != "events") return;
+        if(showEventGuide)switchEventSection?.Invoke(false);
         PageHost.UpdateLayout();
         var target = Descendants<Border>(PageHost).FirstOrDefault(card => Equals(card.Tag, spec));
         target?.BringIntoView();
