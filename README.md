@@ -22,31 +22,33 @@
 
 内置 **玄墨深色（默认）** 与 **宣纸浅色** 两套主题，顶栏一键切换，并支持 `Ctrl+K` 快速直达各个功能页。
 
-### 当期活动 · 任务与指南（玄墨深色）
-![当期活动专区（玄墨深色）](docs/images/hero-current-events-dark.png)
+以下截图使用离线示例数据，活动档期和剩余次数以游戏内显示为准。
 
-### 宣纸浅色主题 · 活动进度与剩余次数一目了然
-![当期活动实时状态（宣纸浅色）](docs/images/current-events-live-light.png)
+### 活动任务 · 查看剩余次数，批量加入免费活动（玄墨深色）
+![活动任务页显示各项剩余次数、签到进度和批量加入免费活动的入口](docs/images/hero-current-events-dark.png)
+
+### 活动指南 · 查看须弥山天气、活动档期和背包进度（宣纸浅色）
+![活动指南显示须弥山天气、骑装采集次数和凶兽入侵适用关卡入口](docs/images/current-events-live-light.png)
 
 <table>
   <tr>
     <td width="50%">
-      <strong>副本刷取 · 查看主要掉落物，主线自动续打 Boss</strong><br/>
-      <img src="docs/images/farming-drops-dark.png" alt="副本刷取与主要掉落预览" />
+      <strong>副本刷取 · 查看主要掉落和凶兽入侵提示</strong><br/>
+      <img src="docs/images/farming-drops-dark.png" alt="噩梦副本彼岸花海的主要掉落、续打首领和凶兽入侵提示" />
     </td>
     <td width="50%">
-      <strong>生存大冒险 · 每天免费一键高分答题</strong><br/>
-      <img src="docs/images/survival-auto-dark.png" alt="生存大冒险一键自动答题" />
+      <strong>生存大冒险 · 使用每日免费次数自动答题</strong><br/>
+      <img src="docs/images/survival-auto-dark.png" alt="生存大冒险的免费答题入口和加入执行方案按钮" />
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>快速跳转 · Ctrl+K 搜功能，悬赏日常随时查</strong><br/>
-      <img src="docs/images/command-palette-dark.png" alt="Ctrl+K 快速跳转命令面板" />
+      <strong>快速跳转 · 按 Ctrl+K 搜索页面和活动</strong><br/>
+      <img src="docs/images/command-palette-dark.png" alt="快速跳转面板列出常用页面和对应快捷键" />
     </td>
     <td width="50%">
-      <strong>物资管理 · 批量整理装备、横向对比属性</strong><br/>
-      <img src="docs/images/hero-inventory-dark.png" alt="物资管理与装备整理" />
+      <strong>物资管理 · 按品质整理装备，预览可腾出的格数</strong><br/>
+      <img src="docs/images/hero-inventory-dark.png" alt="装备背包按品质生成清单，右侧预览所选装备和预计腾出的格数" />
     </td>
   </tr>
 </table>
