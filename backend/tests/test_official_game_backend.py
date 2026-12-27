@@ -99,6 +99,33 @@ class CodecTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(problems, [])
 
+    def test_scene_requests_stay_json_when_legacy_protobuf_schema_is_advertised(self):
+        client, server = b.load_schemas()
+        cases = {
+            "scene.playerHandler.rewardGiftByFree": {"type": 19, "pNum": 1, "activeId": 451, "cdkey": ""},
+            "scene.taskHandler.startTask": {"taskId": 110001},
+            "scene.taskHandler.handoverTask": {"taskId": 110001},
+            b.ROUTE_SCENE: {},
+        }
+        connection = b.PomeloConnection.__new__(b.PomeloConnection)
+        connection.client = b.RequestCodec(client)
+        connection.routes = {}
+        connection.pending, connection.retired, connection.next_id = {}, {}, 0
+        connection.pending_lock = threading.Lock()
+        sent = []
+
+        def send(data):
+            frame, = b.PackageStream().feed(data)
+            message = decode_message(frame.body)
+            sent.append((message.route, json.loads(message.body)))
+            connection.pending[message.id][1].put_nowait({"code": 200})
+
+        connection._send = send
+        for route, body in cases.items():
+            with self.subTest(route=route):
+                self.assertEqual(connection.request(route, body), {"code": 200})
+                self.assertEqual(sent[-1], (route, body))
+
     def test_live_json_reply_with_advertised_protobuf_schema(self):
         _, schemas = b.load_schemas()
         decoder = PomeloProtobuf(schemas)

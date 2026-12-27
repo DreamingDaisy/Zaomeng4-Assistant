@@ -466,12 +466,15 @@ class PomeloConnection:
         try:
             compressed = route in self.routes
             encoded_route = self.routes[route].to_bytes(2, "big") if compressed else bytes((len(route.encode("utf-8")),)) + route.encode("utf-8")
-            # The current live gate advertises a legacy uid/double schema but
-            # accepts JSON requests. A protobuf request elicits JSON code 500.
-            # Use the verified normal routing format; never retry an account
-            # authorization or scene-entry request under a different encoding.
-            encoded_body = compact(body) if route == ROUTE_GATE else self.client.encode_body(route, body)
-            trace("RequestSent", route=route, format="json" if encoded_body.startswith(b"{") else "protobuf", bytes=len(encoded_body))
+            # The live servers advertise legacy request schemas but only accept
+            # JSON. A protobuf request elicits JSON code 500, on the gate as
+            # well as on scene routes (rewardGiftByFree, startTask), and the
+            # old schemas also drop fields such as the reward type. Never retry
+            # a request under a different encoding.
+            encoded_body = compact(body)
+            if len(encoded_body) > MAX_BODY:
+                raise BackendError("ProtocolInvalid")
+            trace("RequestSent", route=route, format="json", bytes=len(encoded_body))
             self._send(package(4, bytes((int(compressed),)) + varint(ident) + encoded_route + encoded_body))
             try:
                 result = target.get(timeout=timeout)

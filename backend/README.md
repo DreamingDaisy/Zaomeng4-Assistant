@@ -974,7 +974,9 @@ request produced JSON code 500. The verified JSON request produced code 200 and
 a connector whose pinned TLS/Pomelo handshake also succeeded. These checks used
 only the fixed synthetic routing UID 1, with no real account or authorization.
 
-The transport therefore sends this routing request as JSON. Response decoding
+The transport therefore sends every request as JSON. Scene routes with an old
+advertised schema (`rewardGiftByFree`, `startTask`, ...) showed the same code
+500 when sent as protobuf, which also dropped `type` and `cdkey`. Response decoding
 recognizes bounded JSON objects even for advertised proto routes; non-JSON data
 still uses the negotiated protobuf schema. Malformed, duplicate, oversized,
 over-nested and nonfinite JSON values are rejected. Account authorization or
