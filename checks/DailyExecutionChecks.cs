@@ -26,6 +26,207 @@ static class DailyExecutionChecks
                 else Require(result.Attempts==0 && result.Tasks[0].DailySteps!.Count==0);
             }
         });
+        Test("wanted_rejection_stops_batch_and_alias_but_not_other_board",async()=>
+        {
+            foreach (var normal in new[]{true,false})
+            foreach (var size in new[]{5,6})
+            {
+                var task = Daily(catalog,normal?"RCP-017":"RCP-018");
+                var other = Daily(catalog,normal?"RCP-018":"RCP-017");
+                int id=normal?10031:11001;
+                var board=normal?"normal":"shenyu";
+                var alias=new WantedRow(id,QuestReward.Wanted(id,board)!.TaskName,"",true,"open")
+                    .SelectedTask(board) ?? throw new InvalidOperationException("Missing wanted task fixture");
+                foreach (var direct in new[]{false,true})
+                {
+                    var backend=new Backend { WantedSteps=size, RefuseFirst=true };
+                    var plan=new RoutinePlan {Tasks=direct?[alias,task,other]:[task,alias,other]};
+                    var run=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(plan);
+                    Require(run.Status=="partial" && run.Tasks[0].Attempts==1 && run.Tasks[1].Attempts==0 &&
+                        run.Tasks[1].EndReason?.Contains("跳过重复操作")==true && run.Tasks[2].Confirmed==size &&
+                        backend.DailyCalls.Count==1+size && run.Tasks.All(DailyHistory.Valid));
+                }
+            }
+        });
+        Test("wanted_empty_result_is_one_query_and_skip_without_reward_warning",async()=>
+        {
+            foreach (var def in new[]{"RCP-017","RCP-018"})
+            {
+                var b = new Backend { RefuseFirst=true, WantedSteps=6, Refusal="NoMatchingWanted", OverrideCode=0 };
+                var tracker = new TaskRewardTracker();
+                TaskRewardSummary? summary = null;
+                var run=await new DungeonPlanRunner(b,_=>{},r=>summary=tracker.Observe(r)??summary,Delay,b)
+                    .RunAsync(new(){Tasks=[Daily(catalog,def)]});
+                Require(run.Status=="completed" && run.Confirmed==0 && run.Attempts==1 && b.DailyCalls.Count==1 &&
+                    ExecutionPresentation.IsSkipped(run.Tasks.Single()) && run.Stage.Contains("已跳过") &&
+                    !run.Stage.Contains("已完成") && !run.Stage.Contains("已用完") &&
+                    summary is {Skipped:true} && !summary.Text.Contains("奖励") && !summary.Text.Contains("0 / 1") &&
+                    summary.Text.Contains("本次操作未执行") && DailyHistory.Valid(run.Tasks[0]));
+            }
+        });
+        Test("wanted_skip_does_not_stop_independent_actions_or_mask_remote_failures",async()=>
+        {
+            foreach(var code in new[]{0,500})
+            {
+                var b = new Backend {RefuseFirst=true,WantedSteps=5,Refusal="NoMatchingWanted",OverrideCode=code};
+                var run=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b)
+                    .RunAsync(new(){Tasks=[Daily(catalog,"RCP-017"),Daily(catalog,"RCP-008")]});
+                if(code==0)
+                    Require(run.Status=="completed" && run.Tasks[1].Confirmed==1 && run.Confirmed==1);
+                else
+                    Require(run.Status=="uncertain" && run.Tasks[1].Attempts==0);
+            }
+        });
+        check("wanted_empty_board_only_accepts_a_clean_no_action_receipt",()=>
+        {
+            var flow=DailyExecutionCatalog.Find(Daily(catalog,"RCP-017"))!;
+            var row=new DailyStepReply(Guid.NewGuid(),flow.Key,0,"rejected",0,null,"NoMatchingWanted",
+                Detail:"本次筛选没有可接取任务，今日剩余 1 次。");
+            DailyStepReply Parse(DailyStepReply r)=>OfficialGameAccountAdapter.ParseDailyReply(
+                JsonSerializer.SerializeToElement(r,JsonFormat.Options),flow,0,row.RunId);
+            Require(Parse(row).Outcome=="NoMatchingWanted");
+            foreach(var wrong in new[]{row with {Code=500},row with {Status="confirmed",Code=200},
+                row with {Detail=null},row with {Costs=[new("souls",1)]},row with {StopSameOperation=true},
+                row with {PointStatus="unknown",PointsSpent=null},row with {UnknownRewardParts=1}})
+            {
+                try { Parse(wrong); }
+                catch(InvalidDataException){continue;}
+                throw new InvalidDataException("A skipped selection cannot report settlement or a charge.");
+            }
+        });
+        Test("repeat_action_rejection_stops_current_and_alias_only",async()=>
+        {
+            foreach (var (first,alias,planSize) in new[]{
+                ("RCP-002","BTN-370062311",10),("BTN-370062311","RCP-002",10),
+                ("RCP-003","BTN-370062317",10),("BTN-370062317","RCP-003",10),
+                ("RCP-012","RCP-012",3),("BTN-371240294","BTN-371240294",200)})
+            foreach (int fail in new[]{0,1})
+            {
+                var b=new Backend { RepeatFixture=true, RejectCall=fail+1 };
+                var other=Daily(catalog,"RCP-008");
+                var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(
+                    new(){Tasks=[Daily(catalog,first),Daily(catalog,alias),other]});
+                var row=result.Tasks[0];
+                Require(result.Status=="partial" && row.Attempts==fail+1 && row.Planned==planSize &&
+                    row.Confirmed==fail && row.Status==(fail==0?"not-eligible":"partial") &&
+                    row.DailySteps![^1].Code==500 && row.EndReason!.Contains("停止") &&
+                    result.Tasks[1].Attempts==0 && result.Tasks[1].EndReason!.Contains("跳过重复操作") &&
+                    !result.Tasks[1].EndReason!.Contains("周末双倍") && result.Tasks[2].Confirmed==1 &&
+                    b.DailyCalls.Count==fail+2 && result.Tasks.All(DailyHistory.Valid));
+            }
+        });
+        Test("repeated_success_and_independent_targets_still_run",async()=>
+        {
+            var b=new Backend { RepeatFixture=true };
+            var runner=new DungeonPlanRunner(b,_=>{},_=>{},Delay,b);
+            var result=await runner.RunAsync(new(){Tasks=[Daily(catalog,"RCP-002"),Daily(catalog,"RCP-003"),
+                Daily(catalog,"RCP-012"),Daily(catalog,"BTN-371240294")]});
+            Require(result.Status=="completed" && result.Confirmed==223);
+            foreach(var t in new[]{Daily(catalog,"RCP-001"),DailyExecutionCatalog.CreateFreeGuardian(catalog)})
+            {
+                var backend=new Backend {RepeatFixture=true,RefuseFirst=true};
+                var run=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new(){Tasks=[t]});
+                var n=t.DefinitionId=="RCP-001"?3:4;
+                Require(run.Status=="partial" && run.Attempts==n && run.Confirmed==n-1);
+            }
+        });
+        Test("local_team_check_allows_another_row_but_server_completion_stops_duplicates",async()=>
+        {
+            foreach(var (reason,code,remote) in new[]{("PetTeamInvalid",0,false),("ConditionNotMet",0,false),
+                ("ConditionNotMet",0,true),("AlreadyCompleted",500,true)})
+            {
+                var b=new Backend {RepeatFixture=true,RefuseFirst=true,Refusal=reason,OverrideCode=code,RemoteStop=remote};
+                var run=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(
+                    new(){Tasks=[Daily(catalog,"RCP-003"),Daily(catalog,"BTN-370062317")]});
+                Require(run.Tasks[0].Attempts==1 && run.Tasks[1].Attempts==(remote?0:10) &&
+                    (run.Status=="completed")== (reason=="AlreadyCompleted"));
+            }
+        });
+        check("pet_arena_stop_flag_requires_an_actual_refusal",()=>
+        {
+            var flow=DailyExecutionCatalog.Find(Daily(catalog,"RCP-003"))!;
+            var id=Guid.NewGuid();
+            var row=new DailyStepReply(id,flow.Key,0,"rejected",0,null,"ConditionNotMet"){StopSameOperation=true};
+            DailyStepReply Parse(DailyStepReply value)=>OfficialGameAccountAdapter.ParseDailyReply(
+                JsonSerializer.SerializeToElement(value,JsonFormat.Options),flow,0,id);
+            Require(Parse(row).StopSameOperation);
+            try { Parse(row with { Status="confirmed",Code=200,Outcome=null }); }
+            catch(InvalidDataException){ return; }
+            throw new InvalidOperationException("Accepted a stop marker on a successful operation.");
+        });
+        Test("repeat_refusal_honors_stop_or_skip_and_resets_each_run",async()=>
+        {
+            foreach(var policy in new[]{"stop","skip"})
+            {
+                var b=new Backend {RepeatFixture=true,RefuseFirst=true,Refusal="InsufficientResources"};
+                var row=Daily(catalog,"BTN-371240294");row.Settings.OnInsufficient=policy;
+                var plan=new RoutinePlan {Tasks=[row,row.Copy(),Daily(catalog,"RCP-008")]};
+                var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(plan);
+                Require(result.Status=="partial" && result.Tasks[0].Attempts==1 &&
+                    result.Tasks[1].Attempts==0 && result.Tasks[2].Confirmed==(policy=="stop"?0:1));
+                var again=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(new(){Tasks=[row]});
+                Require(again.Status=="completed" && again.Confirmed==200);
+            }
+        });
+        Test("unverified_purchase_or_quest_cannot_resume_on_balance_refresh_alone",async()=>
+        {
+            foreach(var task in new[]{Daily(catalog,"BTN-371240294"),
+                new DailyQuest(20002,"测试日常","daily",true,true,"","").Draft("claim"),
+                new DailyQuest(110071,"测试支线","side",true,true,"","").Draft("claim")})
+            {
+                var b=new Backend {Recover=true,UnknownAt=0};
+                var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(
+                    new(){Tasks=[task,Daily(catalog,"RCP-008")]});
+                Require(result.Status=="uncertain" && result.Tasks[1].Attempts==0 && b.Refreshes==0);
+            }
+        });
+        Test("selected_quest_rejects_other_quest_receipt_before_journaling_rewards",async()=>
+        {
+            foreach (var target in new[]{20002,110071})
+            foreach (var mismatch in new[]{false,true})
+            {
+                var task=new DailyQuest(target,"测试",target==20002?"daily":"side",true,true,"","").Draft("claim");
+                var b=new Backend {QuestId=mismatch?20004:target};
+                var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(
+                    new(){Tasks=[task,Daily(catalog,"RCP-008")]});
+                var step=result.Tasks[0].DailySteps!.Single();
+                if(mismatch)
+                    Require(result.Status=="uncertain" && result.Confirmed==0 && result.Drops.Count==0 &&
+                        step.QuestReceipt==null && step.Rewards==null && step.Detail!.Contains("编号") &&
+                        result.Tasks[1].Attempts==0);
+                else Require(result.Status=="completed" && step.QuestReceipt?.TaskId==target);
+            }
+        });
+        check("wanted_and_weekend_details_show_one_reason_with_original_code",()=>
+        {
+            foreach(var stage in new[]{"普通悬赏 #10031 · 接取被拒绝","神域悬赏 · 查询列表被拒绝","周末双倍领取被拒","游戏未接受本次操作"})
+            {
+                var step=new DailyStepRecord(Guid.NewGuid(),"执行","rejected",500,null,"ConditionNotMet",
+                    Detail:stage+"（代码 500），请核对。");
+                var line=ExecutionPresentation.StepLine(step);
+                Require(line.Contains(stage) && line.Split("500").Length==2 && !line.Contains("游戏未接受操作"));
+                Require(ExecutionPresentation.StepLine(step with {Detail=null}).Contains("游戏未接受操作（代码 500）"));
+            }
+        });
+        Test("wanted_partial_and_no_attempts_never_repeat_selection",async()=>
+        {
+            foreach (var outcome in new[]{"Partial","StateUnverified","AlreadyCompleted","NoAvailableAttempts"})
+            {
+                var b=new Backend { WantedSteps=6, RefuseFirst=true, Refusal=outcome };
+                var run=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(new(){Tasks=[Daily(catalog,"RCP-018")]});
+                Require(b.DailyCalls.Count==1 && run.Tasks[0].Attempts==1 &&
+                    (run.Status=="completed")== (outcome is "AlreadyCompleted" or "NoAvailableAttempts"));
+            }
+        });
+        Test("weekend_refusal_does_not_reclaim_or_block_unrelated_daily",async()=>
+        {
+            var b=new Backend {RefuseFirst=true};
+            var t=Daily(catalog,"BTN-370062323");
+            var run=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b).RunAsync(
+                new(){Tasks=[t,t.Copy(),Daily(catalog,"RCP-006")]});
+            Require(run.Status=="partial" && run.Tasks[0].Attempts==1 && run.Tasks[1].Attempts==0 &&
+                run.Tasks[1].EndReason?.Contains("周末双倍")==true && run.Tasks[2].Confirmed>0);
+        });
         Test("native_competition_defaults_add_no_extra_round_delay",async()=>
         {
             foreach(var id in new[]{"RCP-002","RCP-003","BTN-370062311","BTN-370062317"})
@@ -206,9 +407,28 @@ static class DailyExecutionChecks
     {
         public bool Full;
         public string? MazeScenario, ShopSkip;
+        public int WantedSteps,QuestId,RejectCall;
+        public int? OverrideCode;
+        public bool RepeatFixture,RemoteStop;
+        public bool RefuseFirst;
+        public string Refusal="ConditionNotMet";
         public Task<DailyWorkflow> PrepareAsync(TaskInstance task,Guid executionId,CancellationToken token)
         {
             var flow=DailyExecutionCatalog.Find(task)!;
+            if(RepeatFixture)
+            {
+                var op=DailyExecutionCatalog.Definition(task)?.Operation;
+                var count=op switch
+                {
+                    "spend-souls" or "arena" or "pet-arena" or "likes" => DailyExecutionCatalog.Definition(task)!.DefaultCount,
+                    _ when task.DefinitionId=="RCP-001"=>3,
+                    _ when DailyExecutionCatalog.IsAllGuardian(task)=>4,
+                    _=>0
+                };
+                if(count>0)flow=flow with {Steps=Enumerable.Repeat(flow.Steps[0],count).ToArray()};
+            }
+            if(WantedSteps>0 && task.DefinitionId is "RCP-017" or "RCP-018")
+                flow=flow with {Key="wanted-test",Steps=Enumerable.Repeat(flow.Steps[0],WantedSteps).ToArray()};
             if(ShopSkip!=null && DailyExecutionCatalog.Definition(task)?.Operation=="secret-shop")
                 flow=flow with {Key="shop-test",Steps=Enumerable.Repeat(flow.Steps[0],3).ToArray()};
             if(MazeScenario!=null && DailyExecutionCatalog.Definition(task)?.Operation=="maze")
@@ -224,6 +444,15 @@ static class DailyExecutionChecks
         {
             if(Full)throw new SessionHistoryFullException();
             DailyCalls.Add(step);if(step==0)Order.Add(flow.Key);BeforeDaily?.Invoke();
+            if(RefuseFirst && DailyCalls.Count==1 || DailyCalls.Count==RejectCall)
+                return Task.FromResult(new DailyStepReply(id,flow.Key,step,"rejected",
+                    OverrideCode ?? (Refusal is "AlreadyCompleted" or "NoAvailableAttempts" ? 0 : 500),null,Refusal,Detail:"本次操作未执行。"){StopSameOperation=RemoteStop});
+            if(QuestId>0 && DailyCalls.Count==1)
+            {
+                MaterialDrop[] items=[new(102000015,"桃木枝",2)];
+                return Task.FromResult(new DailyStepReply(id,flow.Key,step,"confirmed",200,items,
+                    QuestReceipt:new(QuestId,40002,items)));
+            }
             if(flow.Key=="shop-test")
                 return Task.FromResult(new DailyStepReply(id,flow.Key,step,"rejected",0,null,ShopSkip,Detail:"库存或今日购买条件提示"));
             if(flow.Key=="maze-test")

@@ -497,15 +497,90 @@ def likes(j):
             return
     raise Condition('ConditionNotMet')
 
+def _check_fire_purchase(j, reply, identity, before, owned, item, price):
+    from inventory_actions import matching_quantity
+    from resource_projection import number, wire_uint
+    from reward_decoding import CATEGORIES
+
+    def stop(reason):
+        j.details.append('至臻之火购买未核实。'+reason+'已停止，请核对背包和灵魂，勿重复购买。')
+        raise Uncertain()
+
+    if j.ctx.record.get('_id')!=identity:
+        stop('存档已变化。')
+    goods=wire_uint(reply.get('goodsId'))
+    count=wire_uint(reply.get('goodsNum'))
+    if 'goodsId' in reply and goods!=45:
+        stop('商品编号与所选商品不符。')
+    if 'goodsNum' in reply and count is None:
+        stop('购买记录格式异常。')
+    if ('itemId' in reply and wire_uint(reply['itemId'])!=item or
+            'itemNum' in reply and wire_uint(reply['itemNum'])!=1):
+        stop('到账物品或数量不符。')
+    # Check actual grants even when the order acknowledgement looks right.
+    # Snapshot fields (e.g. the wallet in add) are not additional rewards.
+    grants={k:reply[k] for k in CATEGORIES if k in reply}
+    rows=None
+    if grants:
+        rows,partial=decode_rewards(grants)
+        if partial or rows and (len(rows)!=1 or rows[0]['itemId']!=item or rows[0]['quantity']!=1):
+            stop('到账明细与至臻之火 1 件不符。')
+    if 'itemsBag' in reply:
+        after=matching_quantity(reply,item)
+        if owned is None or after!=owned+1:
+            stop('回执中的背包增量不符。')
+    amounts=[reply[k] for k in ('spirit','totalSpirit') if k in reply]
+    if isinstance(reply.get('add'),dict) and 'totalSpirit' in reply['add']:
+        amounts.append(reply['add']['totalSpirit'])
+    expected=before-price
+    if any(number(value)!=expected for value in amounts):
+        stop(f'灵魂余额与预计支出 {price:,} 不符。')
+    if 'gem' in reply and (number(reply['gem']) is None or
+            reply['gem']!=j.ctx.resources['values'].get('points')):
+        j.point_status='unknown'
+        stop('点券余额变化未核实。')
+
+    # Shop.xml 45 is an unlimited, one-item offer. backBuyGeneral can
+    # provide a cumulative goodsNum, so never multiply the grant by it.
+    # Preserve the verified legacy triplet; otherwise obtain one fresh
+    # observation of the same save. Never send another order as a probe.
+    if goods!=45 or count!=1 or not amounts or (grants and not rows):
+        try:
+            j.ctx.refresh()
+            refreshed=j.ctx.record
+            balance=number(j.ctx.resources['values'].get('souls'))
+            after=matching_quantity(refreshed,item)
+        except Exception:
+            stop('同档回读失败。')
+        if (refreshed.get('_id')!=identity or balance!=expected or owned is None or after!=owned+1
+                or 'spirit' in refreshed and number(refreshed['spirit'])!=expected):
+            stop('未能同时确认同一存档的扣款和到账。')
+        j.details.append('已按同一存档的余额和背包变化核实。')
+
+
 def spend(j):
+    from inventory_actions import matching_quantity
     check_shop_row(j,'shop-offers',45)
-    row=config('shop')[0];price=int(row['consumeSpirit'])
-    reply=j.act('scene.itemHandler.generalShop',{'num':1,'type':0,'goodsId':45},costs={'souls':price})
-    # Purchase acknowledgement is not a bag replacement. Report the fixed
-    # purchased item only when the server confirms the exact goods and count.
-    if reply.get('goodsId')==45 and reply.get('goodsNum')==1:
-        j.read_rewards({'items':[{'id':int(row['itemId']),'count':1}]})
-    else:j.read_rewards(reply)
+    rows=[r for r in config('shop') if r.get('id')=='45']
+    if (len(rows)!=1 or rows[0].get('itemId')!='105700004' or rows[0].get('type')!='0'
+            or rows[0].get('num')!='1' or rows[0].get('consumeSpirit')!='5000000'):
+        raise Condition('StateUnverified',detail='至臻之火的商品配置未核实，未提交购买。')
+    item,price=int(rows[0]['itemId']),int(rows[0]['consumeSpirit'])
+    if not hasattr(j,'_fire_owned'):
+        try:j.ctx.refresh()
+        except Exception:
+            raise Condition('StateUnverified',detail='未核实购买前的存档余额，未提交购买。') from None
+        j._fire_owned=matching_quantity(j.ctx.record,item)
+    identity=j.ctx.record.get('_id')
+    if not identity:raise Condition('StateUnverified',detail='未核实购买存档，未提交购买。')
+    before=integer(j.ctx.resources['values'].get('souls'))
+    if 'spirit' in j.ctx.record and integer(j.ctx.record['spirit'])!=before:
+        raise Condition('StateUnverified',detail='存档与资源余额不一致，未提交购买。')
+    j.act('scene.itemHandler.generalShop',{'num':1,'type':0,'goodsId':45},costs={'souls':price},
+          check_receipt=lambda reply:_check_fire_purchase(j,reply,identity,before,j._fire_owned,item,price))
+    if j._fire_owned is not None:j._fire_owned+=1
+    j.observed_costs['souls']=price
+    j.read_rewards({'items':[{'id':item,'count':1}]})
 
 def activity(j,route,body,projection=None):
     reply=j.act(route,body,projection)

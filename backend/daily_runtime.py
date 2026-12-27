@@ -183,15 +183,19 @@ class Context:
         self.validate();self.session.read_resources(True);self.validate();return self.resources
     def reenter_phase(self):
         self.validate();self.session.reenter_daily_phase();self.validate();return self.resources
-    def send(self,route,body):
+    def receive(self,route,body):
+        """Return a bound reply without projecting an unchecked receipt."""
         self.validate()
         reply=self.session.connection.request(route,body)
         self.validate()
         if not isinstance(reply,dict) or type(reply.get('code')) is not int:raise Uncertain()
-        if reply['code']==200:merge_balances(self.scene,getattr(self.session,'resources',None),reply)
         if reply['code']!=200:
             from daily_conditions import rejected_condition
             self.session.daily_tasks.trace('DailyRejected',route=route,code=reply['code'],reason=rejected_condition(reply)[1])
+        return reply
+    def send(self,route,body):
+        reply=self.receive(route,body)
+        if reply['code']==200:merge_balances(self.scene,getattr(self.session,'resources',None),reply)
         return reply
     def query(self,route,body):
         reply=self.send(route,body)
@@ -218,6 +222,7 @@ class Job:
         self.guardian_halted = False
         self.dice_settings_verified = False
         self.secret_pending = self.secret_stale_bag = False
+        self.repeat_blocked = False
         self.result=None;self.confirmed_parts=0;self.reward_parts=[];self.unknown_rewards=0;self.observed_costs=Counter();self.step_points=0;self.point_status='free';self.details=[];self.gains=Counter()
     def note(self,label,value):
         self.details.append(f'{label}：{integer(value)}')
@@ -242,14 +247,23 @@ class Job:
         rows, partial = decode_rewards(reply, projection)
         if partial:self.unknown_rewards+=1
         if rows is not None:self.reward_parts.append(rows)
-    def act(self,route,body,projection=None,points=0,costs=None,*,verify_souls=False):
+    def act(self,route,body,projection=None,points=0,costs=None,*,verify_souls=False,check_receipt=None):
         self.point_permission(points)
         for resource,n in (costs or {}).items():self.permission(resource,n)
         before_souls=integer(self.ctx.resources.get('values',{}).get('souls')) if costs and costs.get('souls') else None
         if before_souls is not None and before_souls<costs['souls']:raise Condition('InsufficientResources')
         before=(self.ctx.resources or {}).get('values',{}).get('points')
         if points:self.point_status='unknown'
-        reply=self.ctx.send(route,body)
+        if check_receipt is None:
+            reply=self.ctx.send(route,body)
+        else:
+            # Validate the task/product before applying a wallet or reward
+            # from the reply. A failed check follows a submitted operation.
+            reply=getattr(self.ctx,'receive',self.ctx.send)(route,body)
+            if reply['code']==200:
+                try:check_receipt(reply)
+                except Condition as exc:raise Uncertain() from exc
+                merge_balances(self.ctx.scene,self.ctx.resources,reply)
         # Some daily purchase replies omit the wallet. Re-entering the same
         # save is a normal readback here (arena battle entry defers its wallet
         # readback until after endBattle in daily_competition).
@@ -509,6 +523,8 @@ class Job:
         status='confirmed';code=200;outcome=None
         try:
             if isinstance(self.ctx,Context):self.ctx.validate()
+            if self.repeat_blocked:
+                raise Condition('StateUnverified',detail='上一次操作未通过核对，本批已停止，未重复提交。')
             windows=getattr(getattr(self.ctx,'session',None),'activity_windows',None)
             if windows is not None:
                 from activity_calendar import blocked
@@ -529,6 +545,15 @@ class Job:
                 why='等待服务器回复超时' if isinstance(exc,TimeoutError) or str(exc)=='TimedOut' else '连接中断或回执无法核实'
                 self.details.append(why+'，请先核对游戏记录，勿重复提交。')
         if status!='confirmed' and self.confirmed_parts:outcome='Partial'
+        # These workflows repeat one operation. Each unrelated target in a
+        # multi-map workflow (e.g. 福禄寿 and 守卫须弥山) keeps its own check.
+        if (self.definition.get('operation') in ('spend-souls','arena','pet-arena','likes')
+                and (status=='uncertain' or status=='rejected' and code)):
+            self.repeat_blocked=True
+            if status=='rejected':
+                reason='。'.join(part.rstrip('。') for part in self.details if part)
+                message=f'游戏未接受本次操作（代码 {code}），已停止本批同类操作。'
+                self.details=[message+(reason+'。' if reason else '')]
         try:rows=merge(self.reward_parts) if self.reward_parts else [] if self.unknown_rewards==0 and status=='confirmed' else None
         except Uncertain:rows=None;self.unknown_rewards+=1
         if status!='confirmed' and rows:outcome='Partial'
@@ -539,10 +564,13 @@ class Job:
         raw_detail = detail.encode('utf-16-le', errors='replace')
         if len(raw_detail) > 512:
             detail = raw_detail[:510].decode('utf-16-le', errors='ignore') + '…'
-        return dict(questReceipt=self.quest_receipt if status=='confirmed' and rows is not None else None,runId=run_id,workflow='prepared:'+self.execution_id,step=index,status=status,code=code,rewards=rows,outcome=outcome,
+        result = dict(questReceipt=self.quest_receipt if status=='confirmed' and rows is not None else None,runId=run_id,workflow='prepared:'+self.execution_id,step=index,status=status,code=code,rewards=rows,outcome=outcome,
             pointsSpent=self.step_points,pointStatus=self.point_status,unknownRewardParts=self.unknown_rewards,partialDropDetails=bool(rows and self.unknown_rewards),
             costs=[dict(resource=k,amount=n) for k,n in self.observed_costs.items()],detail=detail or None,
             gains=[dict(resource=k,amount=n) for k,n in self.gains.items() if n>0])
+        if self.repeat_blocked and status=='rejected':
+            result['stopSameOperation']=True
+        return result
 
 def validate_request(request):
     if set(request)-{'id','command','executionId','kind','definitionId','values','options','settings'}:raise ValueError('daily preparation fields')

@@ -223,6 +223,46 @@ class MaterialTests(unittest.TestCase):
             r=request();r.update(mapId=513,reserveStamina=60)
             reply=m.MaterialTrial().begin(r,lambda *_:self.fail('entered without sufficient verified stamina'),resources)
             self.assertEqual(reply['status'],'rejected');self.assertEqual(reply['error'],error)
+    def test_equipment_entity_replaces_picked_placeholder_once_per_type_and_round(self):
+        # Two observed 玄武门 rounds. Both returned four equipment rows.
+        # Pick tokens, final entity IDs and synthetic role data are unrelated.
+        from collections import Counter
+        total=Counter()
+        for n,ids in enumerate(([200001001,201004001,201004001,211001001],
+                                [200004001,200004001,200001001,211001001])):
+            trial=m.MaterialTrial()
+            r=dict(request(),mapId=1)
+            rows=[dict(monsterId=1,index=i,equip={str(item):[f'pick-{i}']})
+                  for i,item in enumerate(ids)]
+            response=dict(code=200,drops=dict(id=1,copyId=n+1,newDrops=rows))
+            self.assertEqual(trial.begin(r,lambda *_:response)['status'],'entered')
+            eq=[dict(id=item,entityId=f'gear-{i}') for i,item in enumerate(ids)]
+            def settle(route, body):
+                self.assertCountEqual(body['pickItems'],[f'pick-{i}' for i in range(4)])
+                return dict(code=200,add=dict(newEquips=eq[::-1]))
+            result=trial.settle(r['runId'],settle)
+            self.assertEqual(result['status'],'confirmed')
+            self.assertEqual(result['rewardRows'],4)
+            self.assertFalse(result['partialDropDetails'])
+            got={row['itemId']:row['quantity'] for row in result['drops']}
+            self.assertEqual(got,Counter(ids))
+            total.update(got)
+        self.assertEqual(total,{200001001:2,201004001:2,211001001:2,200004001:2})
+
+    def test_equipment_receipt_deduplicates_entities_and_preserves_other_pick_types(self):
+        pending=[dict(itemId=200001001,quantity=2),dict(itemId=102000015,quantity=5)]
+        def check(entities):
+            return m.settled_materials(dict(code=200,add=dict(newEquips=entities)),pending)
+        one=dict(id=200001001,entityId="one")
+        extra=dict(id=200004001,entityId="other")
+        for size in (1,2,3):
+            rows=[dict(id=200001001,entityId=str(i),count=999) for i in range(size)]
+            got,partial=check(rows+rows+[extra])
+            self.assertFalse(partial)
+            self.assertEqual({d['itemId']:d['quantity'] for d in got},
+                             {200001001:max(2,size),200004001:1,102000015:5})
+        self.assertEqual(check([one,dict(extra,entityId="one")]),(None,True))
+
     def test_settlement_equipment_missing_from_entry_is_counted_once(self):
         reply={'code':200,'add':{'newEquips':[{'id':103000015,'entityId':'eq-a','count':888},{'id':103000015,'entityId':'eq-b'}]}}
         self.assertEqual(m.settled_materials(reply,[],set())[0][0]['quantity'],2)

@@ -20,6 +20,42 @@ public static class AccountSessionChecks
             Require(session.Snapshot.SelectedSave?.Key==adapter.Saves[0].Key,"could not reenter without login");
         });
 
+        AsyncCheck("inventory_balances_merge_only_new_observations_in_the_same_save_epoch", async () =>
+        {
+            var adapter = new TestAdapter();
+            using var session = new AccountSessionCoordinator(adapter);
+            await session.LoginAsync();
+            await session.SelectSaveAsync(adapter.Saves[0].Key);
+            var context = session.Snapshot.ResourceContext!;
+            var now = DateTimeOffset.UtcNow;
+            var old = now.AddMinutes(-3);
+            session.TryUpdateResources(context, new Dictionary<string,ResourceObservation> {
+                ["souls"] = new(140, old), ["stamina"] = new(50, now), ["points"] = new(9, old),
+                ["sweep-stamina"] = new(10, old) });
+            var read = new GameInventoryReadback(context.Save, now, null, null, Souls:150)
+                { BalanceObservedAt = now.AddSeconds(-1), Stamina = 45 };
+            Require(session.TryUpdateInventoryBalances(context, read), "new soul amount was ignored");
+            var balances = session.Snapshot.Resources!.Observations;
+            Require(balances["souls"] == new ResourceObservation(150, now.AddSeconds(-1)) &&
+                balances["stamina"] == new ResourceObservation(50, now) &&
+                balances["points"] == new ResourceObservation(9, old) &&
+                balances["sweep-stamina"] == new ResourceObservation(10, old), "old or missing balance was refreshed");
+            var revision = session.Snapshot.Revision;
+            Require(!session.TryUpdateInventoryBalances(context, read with { Souls=200 }) &&
+                !session.TryUpdateInventoryBalances(context, read with { BalanceObservedAt=now.AddMinutes(1) }) &&
+                !session.TryUpdateInventoryBalances(context, read with { BalanceObservedAt=null }) &&
+                !session.TryUpdateInventoryBalances(context, read with { Save=context.Save with { AccountId="other" }, Points=0 }) &&
+                !session.TryUpdateInventoryBalances(context, read with { Points=-1, Stamina=9007199254740992 }) &&
+                session.Snapshot.Revision == revision, "stale or invalid balance accepted");
+            var latest = read with { BalanceObservedAt=now, Points=0, Souls=null };
+            Require(session.TryUpdateInventoryBalances(context, latest) &&
+                session.Snapshot.Resources!.Observations["points"] == new ResourceObservation(0, now), "zero balance ignored");
+            Require(session.TryClearSelectedSave(context), "could not detach save");
+            await session.SelectSaveAsync(context.Save);
+            Require(!session.TryUpdateInventoryBalances(context, latest) && session.Snapshot.Resources == null,
+                "same save from previous epoch overwrote current data");
+        });
+
         AsyncCheck("account_login_reads_true_list_and_distinguishes_same_names", async () =>
         {
             var adapter = new TestAdapter();

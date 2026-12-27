@@ -34,8 +34,20 @@ public sealed record TimeBoatStatus(
 public sealed record CurrentEventLiveStatus(
     string Id, string State, string Badge, string Detail,
     [property: JsonRequired] int? Remaining, [property: JsonRequired] int? Limit,
-    [property: JsonRequired] bool Completed, int? SignedDays = null)
+    [property: JsonRequired] bool Completed, int? SignedDays = null, bool ClaimBlocked = false)
 {
+    public const string WeekendId = "BTN-370062323";
+    // Optional for older workers and observations without a finite end time.
+    public int? RefreshAfterMs { get; init; }
+
+    public bool NeedsWeekendRefresh(DateTimeOffset observedAt, DateTimeOffset now)
+    {
+        if (Id != WeekendId || (State != "active" && !ClaimBlocked)) return false;
+        var age = now - observedAt;
+        return observedAt == default || age < TimeSpan.Zero ||
+            age >= TimeSpan.FromMilliseconds(RefreshAfterMs ?? 120_000);
+    }
+
     internal bool Valid()
     {
         int? expected = Id switch
@@ -45,7 +57,10 @@ public sealed record CurrentEventLiveStatus(
         };
         return expected != -1 && State is "available" or "completed" or "active" or "closed" or "unknown" &&
             Completed == (State is "completed" or "active") &&
+            (RefreshAfterMs == null || (Id == WeekendId && (State == "active" || ClaimBlocked) &&
+                RefreshAfterMs is > 0 and <= 7_200_000)) &&
             (State != "active" || Id == "BTN-370062323") &&
+            (!ClaimBlocked || (Id == "BTN-370062323" && State == "unknown" && !string.IsNullOrWhiteSpace(Detail))) &&
             !string.IsNullOrWhiteSpace(Badge) && Badge.Length <= 96 && !Badge.Any(char.IsControl) &&
             Detail is { Length: <= 512 } && !Detail.Any(char.IsControl) &&
             (Limit == expected || Limit == null && State is "closed" or "unknown") &&

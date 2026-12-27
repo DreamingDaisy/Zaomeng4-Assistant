@@ -51,6 +51,19 @@ internal static class ExecutionPresentationChecks
             Require(ExecutionPresentation.VisibleDailySteps(task with { Status = "partial" }).Count == 4);
             Require(ExecutionPresentation.VisibleDailySteps(task with { DailySteps = [begin, final, empty with { Detail = "有效记录" }] }).Count == 3);
         });
+        check("local_wanted_filter_miss_is_not_a_missing_reward",()=>
+        {
+            var now=DateTimeOffset.UtcNow;
+            var reason="普通悬赏当前没有符合选择条件的任务，请刷新后核对。";
+            var step=new DailyStepRecord(Guid.NewGuid(),"核对并完成下一项悬赏","rejected",0,null,"ConditionNotMet",Detail:reason);
+            var row=new DungeonTaskProgress(Guid.NewGuid(),"普通悬赏",1,1,0,"not-eligible",Kind:"daily",DailySteps:[step]);
+            var run=new DungeonExecutionRecord(Guid.NewGuid(),"普通悬赏",now,now,"partial","部分完成",0,1,[row],[],0);
+            var summary=new TaskRewardTracker().Observe(run);
+            Require(summary is not null && summary.Text.Contains(reason) && !summary.Text.Contains("奖励未确认"));
+            var preflight=row with { Kind="dungeon", DailySteps=null, Status="not-started",EndReason="周次数未核实" };
+            var text=new TaskRewardTracker().Observe(run with {Tasks=[preflight]})!.Text;
+            Require(text.Contains("未开始") && !text.Contains("0 / 1") && !text.Contains("奖励未确认"));
+        });
         check("rejected_daily_chain_stops_once_and_shows_failure_not_no_drops",()=>
         {
             var t=catalog.Task("RCP-016").Create();t.Enabled=true;var backend=new Backend { RejectOutcome="Partial" };

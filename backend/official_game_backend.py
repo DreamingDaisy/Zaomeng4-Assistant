@@ -29,7 +29,7 @@ from official_client_version import resolve_entry_version
 from pomelo_codec import DecodeError, PackageStream, PomeloProtobuf, decode_message
 from resource_projection import project_resources, merge_balances, jile_quota, feature_quotas
 from inventory_actions import (AUTH_OMITTED, InventoryActions, SELL_EQUIPMENT, change_observed,
-                               account_protection, protection_flag, still_available)
+                               account_protection, protection_flag, receipt_matches, still_available)
 from shop_exchange import Exchange
 from crafting_actions import Craft, Dismantle, MAKE, COMPOSE, DISMANTLE, mark_product
 import alchemy
@@ -105,8 +105,9 @@ def install_diagnostics():
     def record(event, **details):
         item = {"event": event, "elapsedMs": int((time.monotonic()-started)*1000)}
         for name, value in details.items():
-            if event == "OnSendRecordObserved":
-                if (name in ("hasWeekly", "has2173", "hasTask", "hasLiveness", "hasGift", "matched")
+            if event in ("OnSendRecordObserved", "WeeklyProjection"):
+                if (name in ("hasWeekly", "has2173", "has2127", "hasTask", "hasLiveness", "hasGift", "matched",
+                             "hasRid", "hasRecordId", "hasBody", "scopedWeekly", "sparse2173", "sparse2127", "weeklyConflict")
                         and type(value) is bool or name == "sceneGen" and type(value) is int and 0 <= value <= 2147483647):
                     item[name] = value
             elif event == "SurvivalState":
@@ -376,7 +377,10 @@ def observe_record(observers, payload):
         observer.accept(data)
     trace("OnSendRecordObserved", sceneGen=weekly.scene_generation,
           matched=west_reward.matches_save(data, weekly.identity, weekly=True),
-          hasWeekly=isinstance(ledger, dict),
+          scopedWeekly=west_reward.scoped_weekly(data, weekly.identity),
+          hasRid=data.get("rid") is not None, hasRecordId=data.get("_id") is not None,
+          hasBody="body" in data, hasWeekly=isinstance(ledger, dict),
+          has2127=isinstance(ledger, dict) and f"{weekly.identity}_DungeonTreasure_2127" in ledger,
           has2173=isinstance(ledger, dict) and f"{weekly.identity}_DungeonTreasure_2173" in ledger,
           hasTask='task' in data, hasLiveness='liveness' in data, hasGift='activeList' in data)
 
@@ -390,8 +394,11 @@ class PomeloConnection:
 
     def __init__(self, host, port, client, server, gate=False, socket_factory=open_pinned_socket):
         self.socket = socket_factory(host, port, gate=gate)
-        self.client = RequestCodec(client, max_body=MAX_BODY)
-        self.server = PomeloProtobuf(server, max_body=MAX_BODY)
+        # This connection advertises protoVersion 0 and has no negotiated
+        # cache. Bundled clientProtos describe an older protocol, not an
+        # agreement with this peer. The route dictionary is independent.
+        self.client = RequestCodec({}, max_body=MAX_BODY)
+        self.server = PomeloProtobuf({}, max_body=MAX_BODY)
         self.routes = {}
         self.reverse = {}
         self.observers = (None, None, None)
@@ -428,6 +435,8 @@ class PomeloConnection:
                     raise BackendError("ProtocolInvalid")
                 self.client = RequestCodec(negotiated["client"], max_body=MAX_BODY)
                 self.server = PomeloProtobuf(negotiated["server"], max_body=MAX_BODY)
+            trace("RequestSchema", stage="gate" if gate else "scene",
+                  format="negotiated" if negotiated else "json", count=len(self.client.schemas))
             beat = system.get("heartbeat", 0)
             if type(beat) not in (int, float) or not math.isfinite(beat) or not 0 <= beat <= 3600:
                 raise BackendError("ProtocolInvalid")
@@ -1091,12 +1100,20 @@ class OfficialGameSession:
             self.capture_record(0 if refresh else 0.2)
         return self.snapshot()
 
-    def capture_record(self, wait=0.6, fields=('task',)):
+    def capture_record(self, wait=0.6, fields=('task',), *, wait_for_task_update=False):
         record = self.daily_scene.get("curRecord")
         observation = getattr(self.connection, "record_observation", None)
         if (observation is not None and observation.scene_generation == self.scene_generation
                 and isinstance(record, dict)):
-            merged = observation.merge(record, wait if getattr(self.connection, "supports_record_push", True) else 0, fields)
+            if not getattr(self.connection, "supports_record_push", True):
+                wait = 0
+            # Ordinary reads need only a first snapshot. A bounty may still
+            # show taskState=0 for a moment after the battle has finished.
+            if (wait_for_task_update and wait > 0 and 'task' in fields and
+                    observation.identity == record.get('_id')):
+                observation.task_ready.wait(wait)
+                wait = 0
+            merged = observation.merge(record, wait, fields)
             self.daily_scene["curRecord"] = merged
             if self.resources is not None and merged is not record:
                 self.resources["featureQuotas"] = feature_quotas(merged, self.daily_scene.get("user") or {})
@@ -1113,10 +1130,13 @@ class OfficialGameSession:
         week = west_reward.beijing_week()
         if self.scene_week != week:
             self.confirmed_weekly_used.clear()
-            record = dict(record, everyWeekSetting={}, weeklyConflict=False)
-        elif observation is not None and observation.scene_generation == self.scene_generation:
+            record = dict(record, everyWeekSetting={}, weeklyConflict=False, _weeklyDefaults=frozenset())
+        elif (observation is not None and observation.scene_generation == self.scene_generation
+              and observation.identity == identity and observation.week == week):
             record = observation.merge(record, wait if getattr(self.connection, "supports_record_push", True) else 0,
                                        target=target)
+        elif "_weeklyDefaults" in record:
+            record = dict(record, _weeklyDefaults=frozenset())
         quota = jile_quota(record)
         floor = self.confirmed_weekly_used.get((identity, week, 2173), 0)
         if quota and quota["used"] < floor:
@@ -1126,6 +1146,16 @@ class OfficialGameSession:
             quota = None
         elif quota:
             record.pop("weeklyConflict", None)
+            # A fresh scene must not turn an observed or confirmed use back
+            # into five free claims, even if the next table omits the key.
+            if quota["used"] > floor:
+                self.confirmed_weekly_used[identity, week, 2173] = quota["used"]
+        defaults = record.get("_weeklyDefaults")
+        if defaults or record.get("weeklyConflict"):
+            trace("WeeklyProjection", sceneGen=self.scene_generation,
+                  sparse2173=isinstance(defaults, frozenset) and f"{identity}_DungeonTreasure_2173" in defaults,
+                  sparse2127=isinstance(defaults, frozenset) and f"{identity}_DungeonTreasure_2127" in defaults,
+                  weeklyConflict=bool(record.get("weeklyConflict")))
         self.daily_scene["curRecord"] = record
         if self.resources is not None:
             self.resources["featureQuotas"] = feature_quotas(record, self.daily_scene.get("user") or {})
@@ -1161,7 +1191,9 @@ class OfficialGameSession:
                 self.confirmed_weekly_used[identity, self.scene_week, 2173] = used
                 record["everyWeekSetting"][key] = used
                 self.capture_weekly(0)
-            if route == "scene.playerHandler.rewardGiftByFree" and isinstance(reply.get("buffs"), list):
+            # DailyTasks verifies all three weekend effects before updating this cache.
+            if (route == "scene.playerHandler.rewardGiftByFree" and body.get("activeId") != 451
+                    and isinstance(reply.get("buffs"), list)):
                 record["buffs"] = reply["buffs"]
         return reply
 
@@ -1218,6 +1250,7 @@ class OfficialGameSession:
         if not self.snapshot()["connected"] or self.selected is None:
             raise BackendError("SaveUnavailable")
         record = self.daily_scene["curRecord"]
+        scope = (self.selected, record.get("_id"))
         target = self.inventory_actions.take(key, self.selected, record)
         if target is None or isinstance(target, west_reward.Purchase) != west:
             return result("stale")
@@ -1225,6 +1258,8 @@ class OfficialGameSession:
             self.reenter_daily_phase()
         except (BackendError, OSError, ValueError):
             return result("not-sent")
+        if (self.selected, self.daily_scene["curRecord"].get("_id")) != scope:
+            return result("stale")
         if west:
             self.capture_weekly()
         if isinstance(target, Exchange):
@@ -1252,6 +1287,11 @@ class OfficialGameSession:
 
         try:
             self.reenter_daily_phase()
+            current = self.daily_scene["curRecord"]
+            if (self.selected, current.get("_id")) != scope or not receipt_matches(target, reply, current):
+                # A success code cannot resolve conflicting identities or balances.
+                # Do not expose replacement action keys until a separate read.
+                return result("accepted")
             if isinstance(target, west_reward.Purchase):
                 self.capture_weekly()
                 confirmed = target.confirmed(reply, self.daily_scene["curRecord"], self.daily_scene["user"])
@@ -1269,6 +1309,8 @@ class OfficialGameSession:
                 if not target.receipt_matches(reply):
                     return result("accepted")
             confirmed = change_observed(target, self.daily_scene["curRecord"])
+            if not confirmed and not isinstance(target, Exchange):
+                return result("accepted")
             return result("completed" if confirmed else "accepted", self.inventory_view())
         except (BackendError, OSError, ValueError):
             return result("accepted")

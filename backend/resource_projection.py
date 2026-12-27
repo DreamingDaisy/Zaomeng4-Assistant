@@ -29,9 +29,13 @@ def passed_map_ids(record):
     history = record.get('copyHistory')
     if not isinstance(history, list):
         return None
+    # The Shenyu bounty tab tests level 9001.passNum. LevelModelManager
+    # assigns it from copyHistory.num, including an explicit zero. Keep
+    # passNum-only snapshots and other maps' existing compatibility rule.
     return {mid for row in history if isinstance(row, dict)
             and (mid := wire_uint(row.get('id'), 2147483647)) is not None
-            and (wire_uint(row.get('num')) or wire_uint(row.get('passNum')))}
+            and (wire_uint(row.get('num')) or
+                 ((mid != 9001 or 'num' not in row) and wire_uint(row.get('passNum'))))}
 
 
 def free_item_slots(record):
@@ -102,8 +106,26 @@ def weekly_used(record, mid=2127):
     return wire_uint(ledger.get(key)) if mid == 2173 else number(ledger.get(key))
 
 
+def free_weekly_used(record, mid):
+    """Read a free allowance, never a paid purchase/credit confirmation."""
+    identity = record.get("_id")
+    ledger = record.get("everyWeekSetting")
+    if not isinstance(ledger, dict) or not isinstance(identity, str) or not identity or mid not in (2127, 2173):
+        return None
+    key = f"{identity}_DungeonTreasure_{mid}"
+    if key in ledger:
+        return wire_uint(ledger[key])
+    # EveryWeekManager.getDtNum reads a missing member of the weekly
+    # snapshot as zero. Only WeeklyObservation can supply this in-memory
+    # evidence. A missing table or a bare scene placeholder proves nothing.
+    defaults = record.get("_weeklyDefaults")
+    if isinstance(defaults, frozenset) and key in defaults and not (mid == 2173 and record.get("weeklyConflict")):
+        return 0
+    return None
+
+
 def jile_quota(record):
-    used = weekly_used(record, 2173)
+    used = free_weekly_used(record, 2173)
     if used is None:
         return None
     return dict(id=2173, name="极乐试炼", family="当期活动", period="weekly", poolId="quota:2173",
@@ -136,7 +158,7 @@ def feature_quotas(record, user):
     if isinstance(task, dict):
         add('daily-quest', task.get('dailyTasksNum', record.get('dailyTasksNum')),
             daily_quest_limit(player_level(record), vip))
-    add('west-reward', weekly_used(record), 1, 'weekly')
+    add('west-reward', free_weekly_used(record, 2127), 1, 'weekly')
     challenge = record.get('zhuXie')
     if isinstance(challenge, dict):
         add('zhu-xie', challenge.get('cur'), 8, 'progress')

@@ -221,9 +221,12 @@ class SessionTests(unittest.TestCase):
         rows=s.command(dict(command='events-status'))['events']
         self.assertEqual([r['id'] for r in rows],['371299709','372070188','372263364','RCP-014','BTN-370062323','EVENT-1465','EVENT-1468'])
         self.assertEqual([r['remaining'] for r in rows],[1,None,1,1,None,0,0])
-        self.assertEqual([r['completed'] for r in rows],[False,False,False,False,True,True,True])
+        self.assertEqual([r['completed'] for r in rows],[False,False,False,False,False,True,True])
         self.assertEqual(rows[5]['signedDays'],11)
-        self.assertEqual(rows[4]['state'],'active')
+        self.assertEqual(rows[4]['state'],'unknown')
+        self.assertTrue(rows[4]['claimBlocked'])
+        self.assertEqual(rows[4]['refreshAfterMs'],5000)
+        self.assertIn('灵魂、经验',rows[4]['detail'])
         self.assertEqual(self.calls,[(THEME,{})])
         self.assertEqual(west.weekly_used(s.daily_scene['curRecord']),1)
 
@@ -238,6 +241,59 @@ class SessionTests(unittest.TestCase):
         for command in ('time-boat','events-status'):
             with self.assertRaises(backend.BackendError):s.command(dict(command=command))
         self.assertEqual(self.calls,[(THEME,{})])
+
+    def test_partial_weekend_reply_never_changes_live_buff_cache_or_replays(self):
+        from test_daily_tasks import request
+        from daily_tasks import FLOWS
+        spec=FLOWS['weekend-buff']['steps'][0]
+        self.session.activity_windows['weekend-buff']=('周末双倍',NOW-timedelta(days=1),
+                                                       NOW+timedelta(days=3),frozenset((0,5,6)))
+        previous=[dict(buffId=999,endTime=-1)]
+        self.record['buffs']=previous
+        self.responses[spec['route']]=dict(code=200,buffs=[dict(buffId=42014,endTime=7200000)])
+        invocation=request('weekend-buff')
+        result=self.session.command(invocation)['daily']
+        self.assertEqual((result['status'],result['outcome']),('uncertain','StateUnverified'))
+        self.assertIn('掉宝率、经验未核实',result['detail'])
+        self.assertEqual(self.record['buffs'],previous)
+        self.assertNotIn('_weekendBuffObservedAt',self.session.daily_scene)
+        self.assertEqual(self.session.command(invocation)['daily'],result)
+        self.assertEqual(self.calls,[(spec['route'],spec['body'])])
+
+    def test_complete_weekend_reply_updates_status_and_prevents_another_claim(self):
+        from test_daily_tasks import request
+        from daily_tasks import FLOWS
+        spec=FLOWS['weekend-buff']['steps'][0]
+        self.session.activity_windows['weekend-buff']=('周末双倍',NOW-timedelta(days=1),
+                                                       NOW+timedelta(days=3),frozenset((0,5,6)))
+        self.responses[spec['route']]=dict(code=200,buffs=[dict(buffId=k,endTime=7200000)
+                                                          for k in (9900131,9900141,9900151)])
+        self.assertEqual(self.session.command(request('weekend-buff'))['daily']['status'],'confirmed')
+        self.assertEqual(self.session.daily_scene['_weekendBuffObservedAt'],STAMP)
+        self.assertEqual(self.session.command(request('weekend-buff'))['daily']['outcome'],'AlreadyCompleted')
+        row=self.session.command(dict(command='events-status'))['events'][4]
+        self.assertEqual((row['state'],row['completed']),('active',True))
+        self.assertEqual(row['refreshAfterMs'],7_200_000)
+        self.assertNotIn('claimBlocked',row)
+        self.assertEqual(self.calls,[(spec['route'],spec['body']),(THEME,{})])
+
+    def test_weekend_status_after_two_hours_never_claims_or_restarts_the_timer(self):
+        s=self.session
+        s.activity_windows['weekend-buff']=('周末双倍',NOW-timedelta(days=1),
+                                            NOW+timedelta(days=3),frozenset((0,5,6)))
+        s.daily_scene['_weekendBuffObservedAt']=STAMP
+        self.record['buffs']=[dict(buffId=k,endTime=7_200_000) for k in (9900131,9900141,9900151)]
+        for minutes in (115,120,130):
+            runtime.datetime.now.return_value=NOW+timedelta(minutes=minutes)
+            self.responses[CLOCK]['time']=STAMP+minutes*60_000
+            row=s.command(dict(command='events-status'))['events'][4]
+            if minutes==115:
+                self.assertEqual((row['state'],row['refreshAfterMs']),('active',300_000))
+            else:
+                self.assertEqual((row['state'],row['badge']),('unknown','加成已过期'))
+                self.assertNotIn('refreshAfterMs',row)
+        self.assertEqual(self.calls,[(CLOCK,{}),(THEME,{})]*3)
+        self.assertEqual(s.daily_scene['_weekendBuffObservedAt'],STAMP)
 
     def test_treasure_fifth_reward_then_stop_even_with_budget(self):
         s=self.session
@@ -268,6 +324,18 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(s.command(settle)['trial'],result)
         self.assertEqual(sum(r==backend.ROUTE_SETTLE for r,b in self.calls),1)
         self.assertFalse(any(r in (west.BUY,'scene.copyHandler.getDungeonTreasure') for r,b in self.calls))
+
+    def test_current_events_use_the_same_sparse_weekly_projection_as_material_preflight(self):
+        s = self.session
+        s.connection.west_observation.accept(dict(_id='fixture', body={}, everyWeekSetting={}))
+        row = next(r for r in s.command(dict(command='events-status'))['events'] if r['id']=='372263364')
+        self.assertEqual((row['remaining'],row['limit'],row['state']), (5,5,'available'))
+        self.assertEqual(s.resources['featureQuotas']['west-reward']['remaining'], 1)
+        s.confirmed_weekly_used['fixture',s.scene_week,2173]=2
+        row = next(r for r in s.command(dict(command='events-status'))['events'] if r['id']=='372263364')
+        self.assertEqual((row['remaining'],row['state']), (None,'unknown'))
+        self.assertIn('冲突',row['detail'])
+        self.assertFalse(any(r in (west.BUY,backend.ROUTE_CREATE) for r,b in self.calls))
 
     def test_unverified_treasure_blocks_before_entry(self):
         self.session.connection.west_observation.accept(dict(everyWeekSetting={'fixture_DungeonTreasure_2127':1}))

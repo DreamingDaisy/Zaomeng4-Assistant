@@ -266,6 +266,37 @@ public sealed class AccountSessionCoordinator : IDisposable
         return true;
     }
 
+    // Inventory replies can include only some balances. Merge under the same
+    // lock as save changes and never re-stamp a missing or older observation.
+    public bool TryUpdateInventoryBalances(GameResourceContext context, GameInventoryReadback view)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(view);
+        if (view.Save != context.Save || view.BalanceObservedAt is not { } time ||
+            time <= DateTimeOffset.UnixEpoch || time > Now.AddSeconds(5)) return false;
+        AccountSessionSnapshot changed;
+        lock (sync)
+        {
+            if (disposed || snapshot.ResourceContext != context) return false;
+            var prior = snapshot.Resources?.Observations;
+            Dictionary<string, ResourceObservation>? merged = null;
+            void Add(string key, long? amount)
+            {
+                if (amount is not (>= 0 and <= 9007199254740991L) ||
+                    (prior != null && prior.TryGetValue(key, out var old) && old.ObservedAt >= time)) return;
+                merged ??= prior?.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) ?? [];
+                merged[key] = new(amount.Value, time);
+            }
+            Add("souls", view.Souls);
+            Add("stamina", view.Stamina);
+            Add("points", view.Points);
+            if (merged == null) return false;
+            changed = snapshot = snapshot with { Revision = ++revision, Resources = new(context, merged) };
+        }
+        Publish(changed);
+        return true;
+    }
+
     // A scene-entry rejection invalidates the selected role, not a still
     // authenticated account. Keep its verified save list for another entry.
     public bool TryClearSelectedSave(GameResourceContext context)

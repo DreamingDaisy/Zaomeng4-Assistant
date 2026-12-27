@@ -4,6 +4,8 @@ public static class ExecutionPresentation
 {
     public static string Progress(DungeonExecutionRecord run)
     {
+        if(run.Status!="running" && run.Tasks.All(IsSkipped) && run.Tasks.Any(NoMatchingWanted))
+            return run.Tasks.Count==1 ? "没有符合条件的悬赏，已跳过" : "本批没有需要执行的任务，已跳过";
         if(run.Status!="running" && run.Tasks.All(IsSkipped) && run.Tasks.Any(HasLockedGate))
             return "本次没有可挑战的目标，部分城门尚未解锁";
         if(run.Status!="running" && run.Tasks.Count>0 && run.Tasks.All(IsSkipped) && run.Tasks.All(t=>t.Name.Contains("神秘商店")))
@@ -14,11 +16,15 @@ public static class ExecutionPresentation
     }
     public static string GainName(string resource)=>resource switch { "arena-coins"=>"竞技币","pet-arena-points"=>"斗宠积分",_=>resource };
     public static bool IsSkipped(DungeonTaskProgress task)=>task.Status=="completed" && task.DailySteps is {Count:>0} steps &&
-        steps.All(s=>s.Status=="rejected" && s.Outcome is "AlreadyCompleted" or "NoAvailableAttempts");
+        steps.All(s=>s.Status=="rejected" && DailyHistory.IsSkip(s.Outcome));
+    private static bool NoMatchingWanted(DungeonTaskProgress task) =>
+        task.DailySteps?.Any(s=>s.Outcome=="NoMatchingWanted")==true;
     private static bool HasLockedGate(DungeonTaskProgress task) =>
         task.DailySteps?.Any(s=>s.Outcome=="NoAvailableAttempts" && s.Detail?.Contains("尚未解锁")==true)==true;
     public static string TaskState(DungeonTaskProgress task)
     {
+        if(task.Status=="completed" && NoMatchingWanted(task))
+            return IsSkipped(task) ? "已跳过 · 暂无匹配悬赏" : "已完成匹配的悬赏";
         if(task.Status=="completed" && HasLockedGate(task))
             return IsSkipped(task) ? "已跳过 · 部分城门尚未解锁" : "已完成可挑战城门，部分城门尚未解锁";
         if(task.DailySteps is {Count:>0} closed && closed.All(s=>s.Status=="rejected" && s.Outcome=="NotOpen"))return "未开放，已跳过";
@@ -37,8 +43,9 @@ public static class ExecutionPresentation
             return "未全部完成";
         }
         return task.Status switch {
-            "completed"=>"已完成","partial"=>"部分步骤未完成","not-eligible"=>"本次未完成，请查看步骤结果",
-            "running"=>"执行中","stopped"=>"已停止","waiting"=>"未执行","exhausted"=>"按资源结束",
+            "completed"=>"已完成","partial" when task.Kind=="dungeon"=>"部分完成",
+            "partial"=>"部分步骤未完成","not-eligible"=>"本次未完成，请查看步骤结果",
+            "running"=>"执行中","stopped"=>"已停止","waiting"=>"未执行","not-started"=>"未开始","exhausted"=>"按资源结束",
             "insufficient"=>"资源不足，剩余未执行","rejected"=>"未获接受","uncertain"=>"结果未确认",_=>"需要核对"
         };
     }
@@ -53,7 +60,7 @@ public static class ExecutionPresentation
         string counts=IsSkipped(task) || task.Kind=="daily" && task.Attempts==0 ? "" : $" · 确认 {task.Confirmed:N0} / {planned}"+(task.Kind=="daily"?" 步":"");
         string fee=task.PointBudget>0 ? $" · 点券 {task.PointsSpent:N0} / 上限 {task.PointBudget:N0}" : "";
         var issue=task.DailySteps?.LastOrDefault(s=>s.Status is "uncertain" or "rejected" &&
-            s.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts"));
+            !DailyHistory.IsSkip(s.Outcome));
         string? reason=task.EndReason??issue?.Detail;
         if(issue!=null && string.IsNullOrWhiteSpace(reason))
             reason=issue.Status=="uncertain"?"无法核实回执，请核对游戏内记录。":DailyHistory.Status(issue);
@@ -62,7 +69,11 @@ public static class ExecutionPresentation
     }
     public static string StepLine(DailyStepRecord step)
     {
-        var parts=new List<string>{step.Name+" · "+DailyHistory.Status(step)};
+        // A stage-specific refusal already includes the original code.
+        // Keep the generic fallback for old records without that context.
+        bool detailedRefusal = step.Status=="rejected" && step.Code is >0 &&
+            step.Detail?.Contains($"（代码 {step.Code}）",StringComparison.Ordinal)==true;
+        var parts=new List<string>{detailedRefusal ? step.Name : step.Name+" · "+DailyHistory.Status(step)};
         if (!string.IsNullOrWhiteSpace(step.Detail))parts.Add(step.Detail);
         if (step.HistorySummarized)parts.Add("物品明细已精简，请查看批次合计");
         else if (step.Rewards is {Count:>0})parts.Add(string.Join("、",step.Rewards.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}")));
@@ -92,11 +103,11 @@ public static class ExecutionPresentation
 }
 
 public sealed record TaskRewardSummary(string Name,string Status,int Confirmed,int Planned,
-    IReadOnlyList<MaterialDrop> Drops,IReadOnlyList<DailyResourceGain> Gains,int UnknownParts,string? Reason=null,bool Skipped=false,string? StateLabel=null,int MissingRounds=0,bool WestMain=false)
+    IReadOnlyList<MaterialDrop> Drops,IReadOnlyList<DailyResourceGain> Gains,int UnknownParts,string? Reason=null,bool Skipped=false,string? StateLabel=null,int MissingRounds=0,bool WestMain=false,bool NoSettlement=false)
 {
     public string Text => Name+" · "+(Skipped?"已跳过":StateLabel??Status switch { "completed"=>"已完成","exhausted"=>"已结束","stopped"=>"已停止","partial"=>"部分完成","uncertain"=>"结果未确认",_=>"未完成" })+
-        (Skipped?"":$"（{Confirmed:N0}"+(Planned>0?$" / {Planned:N0}":"")+"）")+
-        (Reason is null?"":"\n"+Reason)+(Skipped?"":"\n本项累计收益："+
+        (Skipped || NoSettlement || Status=="not-started"?"":$"（{Confirmed:N0}"+(Planned>0?$" / {Planned:N0}":"")+"）")+
+        (Reason is null?"":"\n"+Reason)+(Skipped || NoSettlement || Status=="not-started"?"":"\n本项累计收益："+
         (Drops.Count+Gains.Count==0?(UnknownParts>0?"明细未读取":Confirmed==0 || Status is not ("completed" or "exhausted")?"奖励未确认":"已结算，本次无物品或积分奖励"):
             string.Join("、",Drops.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}").Concat(Gains.Select(g=>$"{ExecutionPresentation.GainName(g.Resource)} +{g.Amount:N0}"))))+
         (MissingRounds>0?$"。{MissingRounds:N0} 轮、共 {UnknownParts:N0} 个阶段缺少明细" :
@@ -125,11 +136,18 @@ public sealed class TaskRewardTracker
         bool skipped=ExecutionPresentation.IsSkipped(task);
         var visible=ExecutionPresentation.VisibleDailySteps(task);
         var failed=visible.LastOrDefault(s=>s.Status=="uncertain" || s.Status=="rejected" &&
-            s.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts")) ??
+            !DailyHistory.IsSkip(s.Outcome)) ??
             visible.LastOrDefault(s=>s.Status=="rejected");
-        var reason=failed is null?null:DailyHistory.Status(failed)+(failed.Detail is null?"":"；"+failed.Detail);
+        var reason=failed is null ? null : failed.Code==0 && !string.IsNullOrEmpty(failed.Detail)
+            ? failed.Detail : DailyHistory.Status(failed)+(failed.Detail is null?"":"；"+failed.Detail);
+        // A locally ineligible row never reached reward settlement. A lost
+        // response or a partially submitted chain must keep its warning.
+        bool noSettlement = task.Kind=="daily" && task.Status=="not-eligible" && task.Confirmed==0 &&
+            drops.Length==0 && unread==baseline.Unknown && steps.All(s=>s.Status=="rejected" &&
+                s.Code==0 && s.Outcome!="Partial" && s.PointStatus=="free" && s.PointsSpent==0 &&
+                s.Costs is not {Count:>0} && s.Gains is not {Count:>0});
         return new(task.Name,task.Status,task.Confirmed,task.Planned,drops,ExecutionPresentation.Gains(steps),Math.Max(0,unread-baseline.Unknown),reason??task.EndReason??(run.Status!="running"?run.Reason:null),skipped,ExecutionPresentation.TaskState(task),
             run.ExecutionFlowVersion>=3 && task.Kind=="dungeon" ? Math.Max(0,run.UnknownDropRounds-baseline.Rounds) : 0,
-            ExecutionPresentation.WestSettled(task));
+            ExecutionPresentation.WestSettled(task),noSettlement);
     }
 }

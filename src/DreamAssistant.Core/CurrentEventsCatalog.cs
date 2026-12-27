@@ -25,7 +25,7 @@ public static class CurrentEventsCatalog
             "按本期主题挑战。默认刷第 4 关获取主题币，所有主题共用今日次数。", "一键刷本期主题",
             DefinitionId: "RCP-014", DefaultCount: 3, DefaultTargetIndex: 3, MaxCount: 3),
         new("weekend", "周末双倍加成", "周末福利", "action",
-            "周五至周日核对掉宝率、灵魂和经验加成。已生效时跳过，未生效时以游戏实际领取资格为准。", "一键领取",
+            "周五至周日分别核对掉宝率、灵魂和经验。三项生效时跳过，部分生效时暂停领取。", "一键领取",
             DefinitionId: "BTN-370062323"),
         new("yunxiao", "云霄预热签到", "每日免费 · 1 月 20 日截止", "action",
             "只签今天，不消耗补签道具。累计 10 天后，云霄上线时到首个云霄存档领专属奖励。", "今日免费签到",

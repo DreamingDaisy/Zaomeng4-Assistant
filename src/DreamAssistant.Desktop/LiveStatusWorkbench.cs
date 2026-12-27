@@ -16,6 +16,34 @@ public partial class MainWindow
     private bool pageSyncPending, pageSyncQueued;
     private bool OnTimeBoatPage => page == "routine" && routineGroup == "次数重置";
 
+    private static readonly CurrentEventLiveStatus WeekendPending = new(CurrentEventLiveStatus.WeekendId,
+        "unknown", "加成待核实", "上次同步的加成状态已过期，请在「当期活动」刷新状态。", null, null, false, ClaimBlocked: true);
+    private bool WeekendRefreshDue =>
+        currentEventsStatus?.GetValueOrDefault(CurrentEventLiveStatus.WeekendId) is { } row &&
+        !ReferenceEquals(row, WeekendPending) && row.NeedsWeekendRefresh(eventsSyncedAt, RoutineNow.At);
+
+    // Clicks and badges must stop trusting an expired snapshot even before the
+    // next timer tick. Keep all other event observations and edits intact.
+    private IReadOnlyDictionary<string, CurrentEventLiveStatus>? VisibleEventStatus =>
+        WeekendRefreshDue ? new Dictionary<string, CurrentEventLiveStatus>(currentEventsStatus!)
+            { [CurrentEventLiveStatus.WeekendId] = WeekendPending } : currentEventsStatus;
+
+    private bool BeginEventRead(bool force)
+    {
+        var visible = VisibleEventStatus;
+        if (ReferenceEquals(visible?.GetValueOrDefault(CurrentEventLiveStatus.WeekendId), WeekendPending))
+        {
+            // On failure keep this pending row for an explicit refresh or next
+            // page visit. It must not schedule a new request on every tick.
+            currentEventsStatus = visible;
+            return true;
+        }
+        if (!force && currentEventsStatus != null) return false;
+        currentEventsStatus = null;
+        eventInventory = null;
+        return true;
+    }
+
     private void InvalidateLiveStatus()
     {
         timeBoatStatus = null;
@@ -68,14 +96,13 @@ public partial class MainWindow
         bool boat = OnTimeBoatPage;
         if (!boat && page != "events" || !CanSyncResources ||
             AccountState.ResourceContext is not { } context || AccountState.Account is not { } account) return;
-        if (!force && (boat ? timeBoatStatus != null : currentEventsStatus != null)) return;
+        if (boat ? !force && timeBoatStatus != null : !BeginEventRead(force)) return;
         readingResources = true;
         loadingBoat = boat;
         loadingEvents = !boat;
         try
         {
             if (boat) timeBoatStatus = null;
-            else { currentEventsStatus = null; eventInventory = null; }
             RefreshMaterialIndicators();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             if (boat)
@@ -86,12 +113,13 @@ public partial class MainWindow
             }
             else
             {
+                var started = RoutineNow.At;
                 var result = await accountAdapter.ReadEventPageAsync(account, context.Save, timeout.Token);
                 if (accountUiClosed || context != AccountState.ResourceContext) return;
                 if (requestedStamp != VisibleRoutineCatalog.Stamp(RoutineNow)) return;
                 currentEventsStatus = result.Rows.ToDictionary(row => row.Id);
                 eventInventory = result.Inventory;
-                eventsSyncedAt = DateTimeOffset.Now;
+                eventsSyncedAt = started.ToLocalTime();
             }
             if (force && !accountUiClosed && context == AccountState.ResourceContext)
                 ShowToast("状态已同步", "success");

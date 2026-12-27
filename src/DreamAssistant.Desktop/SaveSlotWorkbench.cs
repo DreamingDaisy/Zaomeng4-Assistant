@@ -60,7 +60,7 @@ public partial class MainWindow
     private AppDialog DeleteSlotDialog(string account,GameSaveDescriptor save,TextBox confirmation)
     {
         var dialog=new AppDialog(this,"删除游戏存档");
-        dialog.Body.Children.Add(Text($"{account} · 槽位 {save.Slot} · 存档 ID {save.Key.SaveId}", 15, true));
+        dialog.Body.Children.Add(Text($"{account} · 槽位 {save.Slot}", 15, true));
         var character = AppDialog.Label(save.CharacterName);
         character.Margin = new(0, 4, 0, 10);
         dialog.Body.Children.Add(character);

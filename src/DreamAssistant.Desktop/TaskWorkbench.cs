@@ -283,10 +283,7 @@ public partial class MainWindow
             ToolTipService.SetShowOnDisabled(add, true);
             hint.Text = closed + " 请切换至当期副本。";
         }
-        var blocker = readOnlyUseBuild ? "本版本提供背包查看和本地工具。"
-            : MaterialTrialCapability.Blocker(draftTask) ?? CurrentPlanBlocker(new RoutinePlan { Tasks = [draftTask] });
-        start.IsEnabled = !materialTrialActive && !readingResources && !AccountState.Busy && AccountState.SelectedSave is not null && blocker is null;
-        start.ToolTip = blocker ?? (AccountState.SelectedSave is null ? "请先登录并进入目标存档" : "按当前地图、次数和间隔执行。");
+        RefreshFarmingStart(start);
         ToolTipService.SetShowOnDisabled(start, true); summary.Children.Add(start);
         var gate = Text("点击停止后，会先完成当前场景的结算。", 12, false, "MutedBrush");
         gate.LineHeight = 20;

@@ -44,9 +44,20 @@ public partial class MainWindow
     }
     private ExecutionAvailability CheckStandalone(TaskInstance task)
         => executionBackend.Check(StandaloneTask.Prepare(catalog, task));
+    // A partial readback only prevents the individual claim. The backend
+    // checks again when a plan reaches this step, without blocking unrelated tasks.
+    private string? WeekendClaimBlocker(TaskInstance task)
+    {
+        if (task.DefinitionId != CurrentEventLiveStatus.WeekendId || AccountState.ResourceContext is not { } context ||
+            context != shownResourceContext) return null;
+        var live = VisibleEventStatus?.GetValueOrDefault(task.DefinitionId);
+        return live is { ClaimBlocked: true } or { State: "active" } ? live.Detail : null;
+    }
+
     private void StartStandalone(TaskInstance task)
     {
         if (!EditsValid()) return;
+        if (WeekendClaimBlocker(task) is { } blocked) { Notice(blocked); return; }
         if (task.Kind == "dungeon") { _ = StartMaterialTrialAsync(task); return; }
         if(DailyExecutionCatalog.Find(task) is { } flow)
         {

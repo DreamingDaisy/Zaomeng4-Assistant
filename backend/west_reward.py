@@ -7,7 +7,7 @@ from threading import Event, Lock
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from resource_projection import number, wire_uint, weekly_used
+from resource_projection import number, wire_uint, weekly_used, free_weekly_used
 from inventory_projection import project_bag
 
 BUY = "scene.copyHandler.buyDungeonTreasureCount"
@@ -26,7 +26,7 @@ def beijing_week():
 def free_reward_exhausted(record):
     # An absent counter is common on first entry. It is not proof of use
     # (and must never be treated as authorization to purchase a reset).
-    used = weekly_used(record, 2127)
+    used = free_weekly_used(record, 2127)
     return used is not None and used >= 1
 
 
@@ -49,8 +49,19 @@ def matches_save(data, identity, *, weekly=False):
         f"{identity}_DungeonTreasure_{mid}" in ledger for mid in (2127, 2173))
 
 
+def scoped_weekly(data, identity):
+    """Only the save-owned onSendRecord table can prove that a key is absent."""
+    ledger = data.get("everyWeekSetting")
+    # RecordNewManager.setData -> delayData -> EveryWeekManager.initData.
+    # Also accept a projected full record retaining all three sibling fields.
+    complete = "body" in data or all(k in data for k in ("task", "liveness", "activeList"))
+    return (complete and isinstance(ledger, dict) and matches_save(data, identity) and
+            all(isinstance(key, str) and ("_DungeonTreasure_" not in key or
+                key.startswith(identity + "_DungeonTreasure_")) for key in ledger))
+
+
 class WeeklyObservation:
-    """Only explicit values in this scene and Beijing ISO week are evidence."""
+    """Keep only this save's counters for the current scene and Beijing week."""
     def __init__(self, identity, scene_generation=0):
         self.identity = identity
         self.scene_generation = scene_generation
@@ -59,26 +70,39 @@ class WeeklyObservation:
         self.received = Event()
         self.west_received = Event()
         self.counters = {}
+        self.defaults = set()
+        self.invalid = set()
 
     def accept(self, payload):
         data = record_message(payload)
         ledger = data.get("everyWeekSetting")
         if not isinstance(ledger, dict) or not matches_save(data, self.identity, weekly=True):
             return
+        scoped = scoped_weekly(data, self.identity)
         with self.lock:
             if self.week != beijing_week():
                 return
             for mid in (2127, 2173):
                 key = f"{self.identity}_DungeonTreasure_{mid}"
-                value = weekly_used({"_id": self.identity, "everyWeekSetting": ledger}, mid)
+                ready = self.received if mid == 2173 else self.west_received
+                if key not in ledger:
+                    if scoped and key not in self.invalid and key not in self.counters:
+                        self.defaults.add(key)
+                        ready.set()
+                    continue
+                self.defaults.discard(key)
+                value = wire_uint(ledger[key])
                 if value is None:
+                    self.invalid.add(key)
                     continue
                 if mid == 2173:
                     value = max(value, self.counters.get(key, 0))
-                    self.received.set()
                 else:
-                    self.west_received.set()
+                    # A numeric string suffices for the free gate. Keep its
+                    # original type for the stricter paid purchase checks.
+                    value = ledger[key]
                 self.counters[key] = value
+                ready.set()
 
     def merge(self, record, wait, *, target=2173):
         if record.get("_id") != self.identity or self.week != beijing_week():
@@ -86,10 +110,12 @@ class WeeklyObservation:
         current = record.get("everyWeekSetting")
         if current is not None and not isinstance(current, dict):
             return record
-        if weekly_used(record, target) is None:
+        if free_weekly_used(record, target) is None:
             (self.west_received if target == 2127 else self.received).wait(wait)
         with self.lock:
-            if not self.counters or self.week != beijing_week():
+            if self.week != beijing_week():
+                return record
+            if not self.counters and not self.defaults and "_weeklyDefaults" not in record:
                 return record
             ledger = dict(current or {})
             for key, value in self.counters.items():
@@ -97,7 +123,8 @@ class WeeklyObservation:
                     ledger[key] = max(value, wire_uint(ledger.get(key)) or 0)
                 elif key not in ledger:
                     ledger[key] = value
-        return dict(record, everyWeekSetting=ledger)
+            defaults = frozenset(self.defaults.difference(ledger))
+        return dict(record, everyWeekSetting=ledger, _weeklyDefaults=defaults)
 
 
 def inspect(record, user, protected):

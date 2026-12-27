@@ -148,6 +148,8 @@ public partial class MainWindow
                 EffectiveRecoveryState() == "entered" ? "上次副本尚未完成结算，请点击右侧「断开并重登」核对结果。" :
                 EffectiveRecoveryState() == "sync-required" ? "上次运行结果待核实，请点击右侧「同步并解锁」核对存档状态后再继续。" :
                 loadingEvents ? "正在同步当期活动进度…" :
+                ReferenceEquals(currentEventsStatus?.GetValueOrDefault(CurrentEventLiveStatus.WeekendId), WeekendPending)
+                    ? "周末双倍状态待核实，可点击右侧「刷新状态」重新读取。" :
                 currentEventsStatus != null ? $"已同步当期活动进度（{eventsSyncedAt:HH:mm:ss}）· 过期历史活动已自动隐藏" :
                 "进度暂未核实，可点击右侧重新读取。";
             // Keep the original controls and any edits when live status changes their order.
@@ -324,7 +326,7 @@ public partial class MainWindow
             warning.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
             add.IsEnabled = valid && status?.Tone!="closed" && VisibleRoutineCatalog.IsInSeason(plan.Tasks[0], RoutineNow);
             var blocker = spec.Id=="maze" && eventInventory?.MazePrize==true
-                ? "本轮已经出奖，请在游戏内查看。" : status?.Blocker ?? CurrentPlanBlocker(plan);
+                ? "本轮已经出奖，请在游戏内查看。" : WeekendClaimBlocker(plan.Tasks[0]) ?? status?.Blocker ?? CurrentPlanBlocker(plan);
             start.IsEnabled = valid && captureDirectory == null && blocker == null;
             start.ToolTip = AccountState.ResourceContext == null ? EventLoginHint : status?.Blocker ?? (valid ? blocker : warning.Text);
             return (valid, status?.Tone == "closed");

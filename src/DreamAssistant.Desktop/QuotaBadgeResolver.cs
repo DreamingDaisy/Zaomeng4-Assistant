@@ -58,21 +58,26 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
         {
             var gateQuotas = new List<BadgeInfo>();
             var gateBlockers = new List<BadgeInfo>();
+            var unknownGates = new List<string>();
             foreach (int id in entries)
             {
                 var status = Resolve(id, out var quota);
                 if (status?.Blocker != null) gateBlockers.Add(status);
                 else if (quota != null) gateQuotas.Add(quota);
+                else unknownGates.Add(id == 2126 ? "城西周奖励次数待核实" :
+                    $"{Maps.GetValueOrDefault(id)?.Name ?? "城门"}今日次数待核实");
             }
             int unlocked = entries.Count - gateBlockers.Count;
             if (unlocked == 0) return gateBlockers.FirstOrDefault();
             int available = gateQuotas.Count(q => q.Tone == "available");
-            int unverifiedUnlocked = Math.Max(0, unlocked - gateQuotas.Count);
+            int unverifiedUnlocked = unknownGates.Count;
             var notes = gateQuotas.Select(q => q.Tooltip ?? q.Text)
                 .Concat(gateBlockers.Select(b => b.Tooltip ?? b.Text))
+                .Concat(unknownGates)
                 .Where(t => !string.IsNullOrWhiteSpace(t)).Distinct();
             bool hasAvailable = available > 0 || unverifiedUnlocked > 0;
-            string text = available > 0 ? $"可打 {available}/{entries.Count} 门"
+            string text = available > 0 && unverifiedUnlocked > 0 ? $"可打 {available} 门 · 待核 {unverifiedUnlocked} 门"
+                : available > 0 ? $"可打 {available}/{entries.Count} 门"
                 : unverifiedUnlocked > 0 ? $"已解锁 {unlocked}/{entries.Count} 门"
                 : $"已打完（{unlocked}/{entries.Count} 门）";
             return new(text, hasAvailable ? "available" : "completed", string.Join("\n", notes));
@@ -116,7 +121,12 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
         var live = Events?.GetValueOrDefault(feature == "theme" ? "RCP-014" :
             map.ControlId.ToString(CultureInfo.InvariantCulture));
         if (live?.State == "closed") return Event(live);
-        quota = EventQuota(live, FeatureQuota(feature) ?? MapQuota(map.MapId, map));
+        var recorded = FeatureQuota(feature) ?? MapQuota(map.MapId, map);
+        // A newer missing/conflicting ledger must not revive an older 5/5 badge.
+        quota = map.MapId == 2173 && Data is { IsOfficialSession: true } &&
+                (recorded == null && Data.ObservedAt >= EventsAt || live?.State == "unknown" && EventsAt > Data.ObservedAt)
+            ? new("周次数待核实", "muted", live?.State == "unknown" ? live.Detail : "请同步当前存档的本周奖励记录。")
+            : EventQuota(live, recorded);
         if (Data == null) return quota;
         if (Lock(MapEligibilityCatalog.Check(map.MapId, Data)) is { } blocked) return blocked;
         foreach (int id in map.PreparationMaps ?? [])
@@ -170,7 +180,8 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
         return key switch
         {
             "union-buff" => new(q.Remaining == 0 ? "今日免费已用" : $"今日免费 {q.Remaining}/{q.Limit}", tone),
-            "west-reward" => new($"本周奖励 {q.Remaining}/{q.Limit}", tone),
+            "west-reward" => new($"本周奖励 {q.Remaining}/{q.Limit}", tone,
+                $"城西 · 本周奖励 {q.Remaining}/{q.Limit}。主关结算与两仪祖巫周宝箱分别核对。"),
             "zhu-xie" => new(q.Remaining == 0 ? "已完成前 8 关" : $"目标剩余 {q.Remaining}/{q.Limit}", tone),
             _ => Remaining(q.Period, q.Remaining, q.Limit)
         };
@@ -212,7 +223,7 @@ public partial class MainWindow
     private QuotaBadgeResolver Badges => AccountState.ResourceContext is { } context && context == shownResourceContext
         ? new(resourceReadback?.Save == context.Save &&
             (captureDirectory!=null || new RoutineMoment(resourceReadback.ObservedAt).Day==RoutineNow.Day)
-            ? resourceReadback : null, currentEventsStatus, timeBoatStatus, eventsSyncedAt)
+            ? resourceReadback : null, VisibleEventStatus, timeBoatStatus, eventsSyncedAt)
         : default;
 
     private Border StatusBadge(BadgeInfo? info)

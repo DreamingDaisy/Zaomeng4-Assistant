@@ -85,12 +85,6 @@ public partial class MainWindow
             var result = await accountAdapter.ApplyInventoryActionAsync(account, context.Save, key, timeout.Token);
             if (accountUiClosed || AccountState.ResourceContext != context) return new("uncertain", null);
             inventoryReadback = result.Inventory;
-            if (result.Inventory is { Souls: long balance } current && current.Save == context.Save)
-            {
-                var resources = AccountState.Resources?.Observations.ToDictionary(p => p.Key, p => p.Value) ?? [];
-                resources["souls"] = new(balance, current.ObservedAt);
-                accountSession.TryUpdateResources(context, resources);
-            }
             return result;
         }
         try

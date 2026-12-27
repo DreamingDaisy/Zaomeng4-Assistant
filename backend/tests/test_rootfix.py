@@ -174,6 +174,85 @@ class SessionRegression(unittest.TestCase):
         self.s.disconnect()
         self.assertFalse(self.s.confirmed_weekly_used)
 
+    def test_monday_sparse_owned_weekly_table_opens_both_free_quotas_then_rechecks_claims(self):
+        zone = timezone(timedelta(hours=8))
+        with patch.object(west, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 27, 23, 59, tzinfo=zone)
+            self.ledger = {JILE: 5, WEST: 1}
+            self.s.read_resources(True)
+            self.assertEqual(self.remaining(), 0)
+            clock.now.return_value += timedelta(minutes=2)
+            self.assertIsNone(self.s.capture_weekly(0))
+            self.ledger = None
+            self.before_scene = lambda: backend.observe_record(self.s.connection.observers, dict(
+                type="onSendRecord", message=dict(rid=IDENTITY, everyWeekSetting={}, task={}, liveness={}, activeList={})))
+            self.s.read_resources(True)
+            self.assertEqual(self.remaining(), 5)
+            self.assertEqual(self.s.resources["featureQuotas"]["west-reward"]["remaining"], 1)
+            self.assertNotIn(IDENTITY, json.dumps(self.s.resources))
+            self.assertEqual(self.reward(), 4)
+            self.s.read_resources(True)
+            self.assertIsNone(self.remaining())
+            self.assertTrue(self.s.daily_scene["curRecord"]["weeklyConflict"])
+            self.assertEqual(self.s.command(jile())["trial"]["error"], "ResourceUnverified")
+            self.push(1)
+            self.assertEqual(self.s.capture_weekly(0)["remaining"], 4)
+            self.assertFalse(self.s.daily_scene["curRecord"].get("weeklyConflict"))
+            self.assertEqual(sum(r == CLAIM for r, _ in self.calls), 1)
+            self.assertFalse(any(r == west.BUY or body.get("costGem") for r, body in self.calls))
+
+    def test_sparse_ledger_cannot_override_observed_use_or_enable_paid_west(self):
+        self.ledger = None
+        self.before_scene = lambda: self.push(3)
+        self.s.read_resources(True)
+        self.assertEqual(self.remaining(), 2)
+        self.before_scene = lambda: backend.observe_record(self.s.connection.observers, dict(
+            _id=IDENTITY, body={}, everyWeekSetting={IDENTITY + "_horseCollect": 2}))
+        self.s.read_resources(True)
+        self.assertIsNone(self.remaining())
+        self.assertTrue(self.s.daily_scene["curRecord"]["weeklyConflict"])
+        observed = self.s.daily_scene["curRecord"]
+        self.assertIsNone(west.weekly_used(observed))
+        targets = {}
+        info = west.issue(observed, {"gem": 900}, False, targets)
+        self.assertNotIn("key", info)
+        self.assertFalse(targets)
+        purchase = west.Purchase({"points": 900}, 0, west.beijing_week())
+        self.assertFalse(purchase.confirmed({"gem": 500}, observed, {"gem": 500}))
+
+    def test_sparse_defaults_require_current_generation_and_unambiguous_owner(self):
+        self.ledger = None
+        self.s.connection.supports_record_push = False
+        for payload in ({}, {"everyWeekSetting": {}}, {"everyWeekSetting": {WEST: 1}},
+                        {"rid": IDENTITY, "everyWeekSetting": {WEST: 1}},
+                        {"body": {}, "everyWeekSetting": {WEST: 1}},
+                        {"_id": IDENTITY, "rid": "other", "body": {}, "everyWeekSetting": {}},
+                        {"rid": IDENTITY, "body": {}, "everyWeekSetting": []},
+                        {"rid": IDENTITY, "body": {}, "everyWeekSetting": {"other_DungeonTreasure_2173": 3}},
+                        *({"rid": IDENTITY, "body": {}, "everyWeekSetting": {JILE: bad}}
+                          for bad in (None, -1, False, 1.5, "", "n/a"))):
+            self.before_scene = lambda: backend.observe_record(self.s.connection.observers, payload)
+            self.s.read_resources(True)
+            self.assertIsNone(self.remaining(), payload)
+        old = self.s.connection.observers
+        self.before_scene = lambda: backend.observe_record(old, {"_id": IDENTITY, "body": {}, "everyWeekSetting": {}})
+        self.s.read_resources(True)
+        self.assertIsNone(self.remaining())
+        self.assertEqual(self.s.command(jile())["trial"]["error"], "ResourceUnverified")
+        self.assertFalse(self.calls)
+
+    def test_own_sparse_push_distinguishes_free_west_from_explicit_payment_receipt(self):
+        obs = west.WeeklyObservation(IDENTITY)
+        obs.accept(dict(_id=IDENTITY, body={}, everyWeekSetting={JILE: "2"}))
+        fresh = obs.merge(record(), 0)
+        self.assertEqual(west.free_weekly_used(fresh, 2127), 0)
+        self.assertIsNone(west.weekly_used(fresh, 2127))
+        obs.accept(dict(_id=IDENTITY, everyWeekSetting={WEST: "1"}))
+        spent = obs.merge(fresh, 0)
+        self.assertTrue(west.free_reward_exhausted(spent))
+        self.assertIsNone(west.weekly_used(spent, 2127))
+        self.assertFalse(west.allowed(west.inspect(spent, {"gem": 900}, False)))
+
     def test_L02_refused_entry_and_idempotent_result(self):
         self.game = peer(self.calls, reject=trial.CREATE)
         req = ordinary()
@@ -319,6 +398,9 @@ class ObservationRegression(unittest.TestCase):
             self.assertNotIn(IDENTITY, raw)
             first, second, last = json.loads(raw)["events"]
             self.assertFalse(first["matched"])
+            self.assertFalse(first["scopedWeekly"])
+            self.assertTrue(second["scopedWeekly"] and second["hasRecordId"])
+            self.assertFalse(second["hasRid"] or second["has2127"])
             self.assertTrue(all(second[k] for k in ("matched", "hasWeekly", "has2173", "hasTask", "hasGift", "hasLiveness")))
             self.assertEqual(second["sceneGen"], 9)
             self.assertEqual(set(last), {"event", "elapsedMs"})

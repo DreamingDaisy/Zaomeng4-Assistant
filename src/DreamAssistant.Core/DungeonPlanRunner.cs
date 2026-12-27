@@ -343,12 +343,31 @@ public sealed record DungeonRoundPermit(bool Allowed, string Status, string? Rea
     public long? RemainingProgress { get; init; }
     public int PlannedPointCost => PointCharges?.Sum(c=>c.Cost)??0;
     public static readonly DungeonRoundPermit Free = new(true,"ready");
+    // Bag space, levels and prerequisites are entry conditions, not repeat allowances.
+    public static DungeonRoundPermit? EntryBlocker(int mapId, GameResourceReadback? resources, DateTimeOffset now)
+    {
+        if (resources is not null && (now-resources.ObservedAt > TimeSpan.FromMinutes(2) || resources.ObservedAt > now.AddSeconds(5)))
+            return new(false, "unknown", "存档资源时间未核实，请刷新后再试。");
+        var check = MapEligibilityCatalog.Check(mapId, resources);
+        if (check.Allowed) return null;
+        string detail = check.Detail ?? "未能核实关卡条件。";
+        if (check.Code == "BagSpaceInsufficient" && resources?.FreeItemSlots is int slots)
+            detail += $"，当前剩余 {slots} 个。";
+        return new(false, check.Verified ? "blocked" : "unknown", detail);
+    }
+
+    public static bool MaySkipBlockedEntry(ExecutableDungeon map, ExecutionSettings settings) =>
+        settings.OnInsufficient == "skip" && !settings.AllowPointCurrency && !settings.AllowActivityItems &&
+        map.ActivityOperation == "" && map.ExecutionCategory != "activity";
+
     public static DungeonRoundPermit Check(ExecutableDungeon map, ExecutionSettings settings, GameResourceReadback? resources, DateTimeOffset now)
     {
-        var eligibility = MapEligibilityCatalog.Check(map.MapId, resources);
-        if (!eligibility.Allowed) return new(false, eligibility.Verified ? "insufficient" : "unknown", eligibility.Detail);
-        if (map.StaminaCost == 0 && map.QuotaLimit == 0 && map.ActivityOperation=="") return Free;
-        if (resources is null || now-resources.ObservedAt > TimeSpan.FromMinutes(2) || resources.ObservedAt > now.AddSeconds(5))
+        bool free = map.StaminaCost == 0 && map.QuotaLimit == 0 && map.ActivityOperation=="";
+        if (free && MapEligibilityCatalog.Find(map.MapId) is not ({ NeedLevel: > 0 } or { PrevIds.Count: > 0 } or { ItemBagLimit: > 0 }))
+            return Free;
+        if (EntryBlocker(map.MapId, resources, now) is { } blocked) return blocked;
+        if (free) return Free;
+        if (resources is null)
             return new(false,"unknown","未能核对当前资源，已停止。");
         if (map.ActivityOperation=="zhu-xie")
         {
@@ -472,6 +491,9 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
         bool feeReserved=false,beginSent=false;
         bool incomplete = false;
         var unresolved=new HashSet<string>();
+        // Shortcuts and plan rows share an operation. Only remember a terminal
+        // result for this run, never for a future run or another save.
+        var halted = new Dictionary<string, (bool Satisfied, string Reason)>();
         bool mazeFinished=false;
         static string ActionKey(TaskInstance task)
         {
@@ -479,8 +501,13 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                 DailyExecutionCatalog.Find(task)?.Key ?? task.DefinitionId;
             // These four choices share a daily allowance and contribution
             // balance. A donation uses a different operation and can proceed.
-            return operation is "league-health" or "league-magic" or "league-drop" or "league-attack"
-                ? "league-buff" : operation;
+            return operation switch
+            {
+                "league-health" or "league-magic" or "league-drop" or "league-attack" => "league-buff",
+                "quest-wanted" => "wanted",
+                "quest-shenyu" => "wanted-shenyu",
+                _ => operation
+            };
         }
         void StopAtLimit()
         {
@@ -502,6 +529,13 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                     {
                         UpdateTask(index,t=>t with {Status="completed",EndReason="迷宫已出奖或没有可开格，已跳过重复入口。"});
                         state=state with {TaskIndex=index,Round=0,Stage="跳过重复迷宫入口"};Publish();continue;
+                    }
+                    if (halted.TryGetValue(operation, out var earlier))
+                    {
+                        UpdateTask(index,t=>t with { Status=earlier.Satisfied ? "completed" : "not-eligible",
+                            EndReason=earlier.Reason });
+                        state=state with {TaskIndex=index,Round=0,Stage="跳过重复操作"};
+                        Publish();continue;
                     }
                     if(unresolved.Contains(operation))
                     {
@@ -546,6 +580,15 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(operation=="forum"?300:120));
                         var reply=await dailyBackend!.ExecuteAsync(flow,step,invocation,id,timeout.Token);
                         if(reply.RunId!=id || reply.Workflow!=flow.Key || reply.Step!=step || reply.Status is not ("confirmed" or "rejected" or "uncertain") || !DailyHistory.Valid(new(id,flow.Name,1,1,reply.Status=="confirmed"?1:0,"running",Kind:"daily",DailySteps:[new(id,spec.Name,reply.Status,reply.Code,reply.Rewards,reply.Outcome,reply.PointsSpent,reply.PointStatus,reply.UnknownRewardParts,reply.Costs,reply.Detail,reply.Gains,reply.QuestReceipt)])))throw new InvalidDataException("日常回复未能核对。");
+                        if(reply.Outcome=="NoMatchingWanted" &&
+                            (operation is not ("wanted" or "wanted-shenyu") || reply.StopSameOperation))
+                            throw new InvalidDataException("悬赏状态与操作不符。");
+                        // A valid-looking item list for another quest must never enter
+                        // the selected quest's totals or last-reward history.
+                        if (operation is "quest-daily" or "quest-side" && reply.QuestReceipt is { } receipt &&
+                            tasks[index].Values.TryGetValue("taskId", out var requested) && requested>0 && receipt.TaskId!=requested)
+                            reply=reply with { Status="uncertain",Code=null,Outcome="StateUnverified",
+                                Detail="交付回执的任务编号不符，已停止，未计入本次奖励。",QuestReceipt=null,Rewards=null,Gains=null };
                         UpdateTask(index,t=>t with { Confirmed=t.Confirmed+(reply.Status=="confirmed"?1:0),PointsSpent=checked(t.PointsSpent+(reply.PointsSpent??0)),UnknownPointCharges=t.UnknownPointCharges-(reserveFee?1:0)+(reply.PointStatus is "unknown" or "pending"?1:0),DailySteps=t.DailySteps!.Select(r=>r.RunId==id?r with { Status=reply.Status,Code=reply.Code,Rewards=reply.Rewards,Outcome=reply.Outcome,PointsSpent=reply.PointsSpent,PointStatus=reply.PointStatus,UnknownRewardParts=reply.UnknownRewardParts,Costs=reply.Costs,Detail=reply.Detail,Gains=reply.Gains,QuestReceipt=reply.QuestReceipt }:r).ToArray() });
                         if(reply.Status=="confirmed" || reply.Outcome=="Partial")
                         {
@@ -565,7 +608,8 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                             incomplete=true;
                             bool paid=reserveFee || reply.PointStatus!="free" || reply.PointsSpent!=0;
                             bool independent=operation is not ("survival" or "arena" or "pet-arena" or "dungeon-recipe" or "three-stars" or
-                                "sailing" or "spiral-five" or "theme" or "forum" or "wanted" or "wanted-shenyu" or "quest-wanted" or "quest-shenyu");
+                                "sailing" or "spiral-five" or "theme" or "forum" or "wanted" or "wanted-shenyu" or
+                                "spend-souls" or "quest-daily" or "quest-side");
                             string why=reply.Detail??"未取得可核实的回执，请先核对游戏记录。";
                             UpdateTask(index,t=>t with {Status="uncertain",EndReason=why});
                             bool canContinue=!paid && independent && !StopRequested && index+1<tasks.Count;
@@ -580,13 +624,42 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                                     Publish();break;
                                 }
                             }
-                            var reason=paid?"涉及点券，请核对支出。":!independent?"需先核对关卡或任务状态。":
+                            var reason=paid?"涉及点券，请核对支出。":operation=="spend-souls"?"请核对灵魂余额与物品到账情况，勿重复购买。":
+                                !independent?"需先核对关卡或任务状态。":
                                 canContinue?"未能重新确认同一存档。":"请在游戏内核对。";
                             state=state with {Status="uncertain",Reason=$"{flow.Name}第 {step+1} 步未确认，已停止。{reason}"};goto End;
                         }
-                        if(reply.Status=="rejected" && reply.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts"))incomplete=true;
+                        if(reply.Status=="rejected" && !DailyHistory.IsSkip(reply.Outcome))incomplete=true;
                         if(reply.PointStatus is "unknown" or "mismatch")
                         { UpdateTask(index,t=>t with { Status="uncertain" });state=state with { Status="uncertain",Reason="点券支出未确认，已停止后续任务。" };goto End; }
+                        // These actions would repeat the same purchase, rival selection,
+                        // or vote. Independent stages and individual claims keep their own steps.
+                        bool repeatedTarget = operation is "spend-souls" or "arena" or "pet-arena" or "likes";
+                        if (reply.Status=="rejected" && (repeatedTarget || operation is "wanted" or "wanted-shenyu" or "weekend-buff"))
+                        {
+                            bool skipped = DailyHistory.IsSkip(reply.Outcome);
+                            // A local precheck can depend on the row's team, budget or filter.
+                            // Stop that row, but let another configuration check its own eligibility.
+                            if ((repeatedTarget && reply.StopSameOperation) ||
+                                (reply.Code is >0 && (!skipped || repeatedTarget)) ||
+                                (!skipped && reply.Outcome is "Partial" or "StateUnverified"))
+                            {
+                                var label = operation switch
+                                {
+                                    "wanted" => "普通悬赏", "wanted-shenyu" => "神域悬赏",
+                                    "weekend-buff" => "周末双倍", _ => flow.Name
+                                };
+                                halted[operation] = skipped
+                                    ? (true, $"本批{label}已无需继续，已跳过重复操作。")
+                                    : (false, $"本批{label}先前未成功，已跳过重复操作。请先核对游戏内记录。");
+                            }
+                            var detail = reply.Detail;
+                            if (repeatedTarget && !skipped && step+1<flow.Steps.Count && detail?.Contains("已停止")!=true)
+                                detail = (detail ?? DailyHistory.Status(state.Tasks[index].DailySteps![^1])) + " 已停止本项余下操作。";
+                            UpdateTask(index,t=>t with { Planned=repeatedTarget ? t.Planned : t.Attempts, EndReason=detail });
+                            if (reply.Outcome is not ("InsufficientResources" or "PermissionRequired"))
+                            { Publish();break; }
+                        }
                         if(operation=="secret-shop" && reply.Status=="rejected")
                         {
                             // A rejected quote never authorizes a retry. An already reached
@@ -639,7 +712,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         {try{await Wait(wait,stopWait.Token);}catch(OperationCanceledException)when(StopRequested){break;}}
                     }
                     if(state.Tasks[index].Status is "uncertain" or "partial" or "not-eligible")continue;
-                    UpdateTask(index,t=>t with { Status=StopRequested?"stopped":t.DailySteps!.All(s=>s.Status=="confirmed" || s.Outcome is "AlreadyCompleted" or "NoAvailableAttempts")?"completed":t.Confirmed>0?"partial":"not-eligible" });
+                    UpdateTask(index,t=>t with { Status=StopRequested?"stopped":t.DailySteps!.All(s=>s.Status=="confirmed" || DailyHistory.IsSkip(s.Outcome))?"completed":t.Confirmed>0?"partial":"not-eligible" });
                     Publish();if(StopRequested)break;continue;
                 }
                 var task = tasks[index];
@@ -667,12 +740,24 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                     if (StopRequested) break;
                     if (!permit.Allowed)
                     {
-                        if (map.MapId == 2173 && permit.Status == "unknown")
+                        // Only a clean preflight may return these results. No BeginAsync
+                        // was sent for this round. Keep all earlier confirmed phases.
+                        if (permit.Status is "blocked" or "unknown" or "closed")
                         {
-                            // This preflight sent no entry. Preserve the reason
-                            // without labelling a missing weekly ledger as a lost settlement.
-                            UpdateTask(index, t => t with { Status="rejected", EndReason=permit.Reason });
-                            state = state with { Status="rejected", Reason=permit.Reason };
+                            bool skip = permit.Status == "blocked" && index + 1 < tasks.Count &&
+                                DungeonRoundPermit.MaySkipBlockedEntry(map, roundSettings);
+                            var reason = $"「{map.Name}」本轮预检未通过，未入场。{permit.Reason ?? "请先刷新存档资源。"}" +
+                                (skip ? " 已按设置跳过本项。" : "");
+                            UpdateTask(index, t => t with {
+                                Status = t.Attempts == 0 ? "not-started" : "partial", EndReason = reason
+                            });
+                            if (skip)
+                            {
+                                incomplete = true;
+                                Publish();
+                                break;
+                            }
+                            state = state with { Status = state.Attempts == 0 ? "rejected" : "partial", Reason = reason };
                             goto End;
                         }
                         if (permit.Status!="insufficient")
@@ -845,7 +930,12 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
         if(state.Status is "stopped" or "uncertain" or "rejected" && state.Reason!=null &&
             state.Tasks[state.TaskIndex].Status is "stopped" or "uncertain" or "rejected")
             UpdateTask(state.TaskIndex,t=>t with {EndReason=t.EndReason??state.Reason});
-        state=state with { EndedAt=DateTimeOffset.UtcNow,Stage=state.Status switch { "completed"=>"方案已完成","partial"=>"方案部分完成","stopped"=>"已停止",_=>"执行已停止，需要核对" } };
+        state=state with { EndedAt=DateTimeOffset.UtcNow,Stage=state.Status switch {
+            "completed" when state.Tasks.All(ExecutionPresentation.IsSkipped) => ExecutionPresentation.Progress(state),
+            "completed"=>"方案已完成","partial"=>"方案部分完成","stopped"=>"已停止",
+            "rejected" when state.Tasks[state.TaskIndex].Status=="not-started" => "副本预检未通过，未开始",
+            _=>"执行已停止，需要核对"
+        } };
         Publish();return state;
     }
 }

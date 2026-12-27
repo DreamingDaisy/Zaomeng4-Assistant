@@ -31,7 +31,10 @@ public sealed record WantedGroup(string Group,int Maximum,[property:JsonRequired
 {
     public long? RemainTimeMs { get; init; }
     public IReadOnlyList<int>? DoubleRewardIds { get; init; }
-    public int AcceptanceCost(WantedRow row)=>row.Status!="open"?0:DoubleRewardIds?.Contains(row.Id)==true?2:1;
+    // Previously accepted rows can still be resumed. Only the normal board
+    // charges two attempts at acceptance for a double reward.
+    public int AcceptanceCost(WantedRow row)=>row.Status!="open"?0:
+        Group=="normal" && DoubleRewardIds?.Contains(row.Id)==true ? 2 : 1;
     [JsonIgnore] public int Remaining=>Math.Max(0,Maximum-Used);
     public bool HasOtherAccepted(WantedRow row)=>Rows.Any(r=>r.Id!=row.Id && r.Status is "accepted" or "ready");
     public TaskInstance? DirectTask(WantedRow row)

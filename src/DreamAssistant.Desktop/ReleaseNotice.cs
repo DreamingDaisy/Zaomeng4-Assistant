@@ -16,6 +16,11 @@ public partial class MainWindow
     private sealed record PastReleaseNotice(string Version, string Date, string Title, string Body);
 
     private const string LocalNews = """
+        本次更新修复了大家在 Issue #2 和 #3 中反馈的几个问题。
+        软件测试可能未覆盖所有使用场景，如遇异常，欢迎随时在 GitHub Issues 反馈！✨
+        """;
+
+    private const string WinterNews = """
         🎲 重新导入日常方案，就能勾选投骰子和守卫须弥山啦！
         🎁 打开「当期活动」，查云霄签到奖励、凶兽地图和限时礼包。
         ✨ 修复了签到、背包整理和日常任务中的一些 Bug。
@@ -52,6 +57,11 @@ public partial class MainWindow
     private static readonly PastReleaseNotice[] PreviousNotices =
     [
         new(
+            "0.77.1",
+            "2026-12-27",
+            "日常方案与活动指南",
+            WinterNews),
+        new(
             "0.77.0",
             "2026-12-25",
             "当期活动与魔音幽谷",
@@ -84,12 +94,14 @@ public partial class MainWindow
             """)
     ];
 
+    private const string AnnouncementIconPattern = @"(🎄|✨|🎁|🎉|🔥|🎲)\uFE0F?";
+
     private static TextBlock BuildRichAnnouncementText(string text)
     {
         var block = AppDialog.Label("");
         AutomationProperties.SetName(block, text);
         int start = 0;
-        foreach (Match match in Regex.Matches(text, @"(🎄|✨|🎁|🎉|🔥|🎲)\uFE0F?"))
+        foreach (Match match in Regex.Matches(text, AnnouncementIconPattern))
         {
             if (start < match.Index) block.Inlines.Add(new Run(text[start..match.Index]));
             var icon = AnnouncementIcon(match.Groups[1].Value);

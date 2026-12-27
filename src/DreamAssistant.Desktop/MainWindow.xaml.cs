@@ -86,10 +86,13 @@ public partial class MainWindow : Window
         if(page=="events")
         {
             var clock=RoutineNow.Beijing.ToString("yyyyMMddHHmm");
-            if(eventClockStamp!=clock)
+            bool recheckWeekend = !changed && !loadingEvents && WeekendRefreshDue;
+            if(eventClockStamp!=clock || recheckWeekend)
             {
                 eventClockStamp=clock;
                 if(!changed)refreshPageActions?.Invoke();
+                // Timer-only reads never re-enter the scene or submit a claim.
+                if(recheckWeekend && !pageSyncQueued && CanSyncResources) _ = ReadPageStatusAsync();
             }
         }
         if (deferredRotation && inputErrors.Count==0 && !materialTrialActive && !readingResources &&

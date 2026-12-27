@@ -101,15 +101,7 @@ public partial class MainWindow
         refreshCaptureActions?.Invoke();
         refreshPageActions?.Invoke();
         TrySchedulePageSync();
-        if (materialStartButton is not null)
-        {
-            var draft = Draft();
-            var blocker = readOnlyUseBuild ? "本版本提供背包查看和本地工具。"
-                : DungeonExecutionCatalog.Blocker(draft) ?? CurrentPlanBlocker(new RoutinePlan { Tasks = [draft] });
-            materialStartButton.IsEnabled = !materialTrialActive && !readingResources && !AccountState.Busy &&
-                AccountState.SelectedSave is not null && blocker is null;
-            materialStartButton.ToolTip = blocker ?? "按当前地图、次数和间隔执行。";
-        }
+        if (materialStartButton is not null) RefreshFarmingStart(materialStartButton);
         if (StartPlanButton is not null)
         {
             var blocker = CurrentPlanBlocker(Plan);
@@ -129,26 +121,50 @@ public partial class MainWindow
         FooterSummary.Text = materialTrialActive ? state.ActiveProfile.Name+"  /  "+run.Name : $"{state.ActiveProfile.Name}  /  {Plan.Name}  ·  已选 {SelectedPlanCount} 项";
         FooterStatus.Text = materialTrialActive ? $"正在执行 · 第 {run.TaskIndex+1} / {run.Tasks.Count} 项" : materialStage;
     }
-    private Task StartMaterialTrialAsync(TaskInstance source)
+    // A draft has no plan checkbox. Preview and start the same one-off selection
+    // without changing the saved draft or the user's enabled plan tasks.
+    private static RoutinePlan FarmingPlan(TaskInstance source)
     {
-        var task=source.Copy();task.Enabled=true;
-        return StartDungeonPlanAsync(new RoutinePlan { Name="副本刷取",Tasks=[task] });
+        var task = source.Copy();
+        task.Enabled = true;
+        return new RoutinePlan { Name = "副本刷取", Tasks = [task] };
     }
+    private void RefreshFarmingStart(Button start)
+    {
+        var plan = FarmingPlan(Draft());
+        var blocker = CurrentPlanBlocker(plan);
+        start.IsEnabled = AccountState.SelectedSave is not null && blocker is null;
+        start.ToolTip = blocker ?? "按当前地图、次数和间隔执行。";
+    }
+    private Task StartMaterialTrialAsync(TaskInstance source) => StartDungeonPlanAsync(FarmingPlan(source));
     private async void StartPlanClicked(object sender,RoutedEventArgs e) => await StartDungeonPlanAsync(Plan);
     private string? EligibilityBlocker(RoutinePlan plan)
     {
         var resolver = Badges;
+        string? firstDeferred = null;
+        bool runnable = false;
         HashSet<int>? projectedPassed = resolver.Data?.PassedMapIds is { } basePassed ? [.. basePassed] : null;
-        foreach (var task in plan.Tasks.Where(t => t.Enabled))
+        foreach (var task in plan.Tasks.Where(t => t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)))
         {
             var effectiveResolver = projectedPassed != null && resolver.Data != null
                 ? resolver with { Data = resolver.Data with { PassedMapIds = projectedPassed } }
                 : resolver;
-            if (effectiveResolver.Resolve(task)?.Blocker is { } reason)
+            var badge = effectiveResolver.Resolve(task);
+            if (badge?.Blocker is { } reason)
             {
-                string name = DungeonExecutionCatalog.Find(task)?.Name ?? TaskLabel(task);
-                return $"{name} · {reason}";
+                var map = DungeonExecutionCatalog.Find(task);
+                // Only defer verified entry conditions when another enabled task can
+                // run. Do not project an unlock from a stage that would be skipped.
+                if (badge.Tone == "locked" && map != null &&
+                    DungeonRoundPermit.MaySkipBlockedEntry(map, task.Settings) &&
+                    DungeonRoundPermit.EntryBlocker(map.MapId, effectiveResolver.Data, DateTimeOffset.UtcNow) is { Status: "blocked" })
+                {
+                    firstDeferred ??= $"{map.Name} · {reason}";
+                    continue;
+                }
+                return $"{map?.Name ?? TaskLabel(task)} · {reason}";
             }
+            runnable = true;
             // Sequential mainline clearing unlocks the next mainline stage at runtime;
             // each subsequent stage is still re-checked against live save state in preflight.
             if (projectedPassed != null && task.Kind == "dungeon" && !task.Settings.DoNotClear &&
@@ -158,7 +174,7 @@ public partial class MainWindow
                 foreach (int next in stage.ContinuationMaps ?? []) projectedPassed.Add(next);
             }
         }
-        return null;
+        return runnable ? null : firstDeferred;
     }
 
     private string CostLabel(TaskInstance task) => task.Kind == "dungeon"
@@ -200,7 +216,8 @@ public partial class MainWindow
             inventoryMessage = null;
             if (IsInventoryReadbackPage) RenderPage();
             var stages=new DungeonOutput();var rewards=new TaskRewardTracker();var outputSteps=new HashSet<Guid>();
-            planRunner=new(new LiveDungeonBackend(accountAdapter,account,context.Save,() => AccountState.ResourceContext==context,() => RoutineNow, result => { resourceReadback=result;shownResourceContext=context;accountSession.TryUpdateResources(context,result.Values);RefreshResourceIndicators(); }),
+            bool multiTask=plan.Tasks.Count(t=>t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t))>1;
+            planRunner=new(new LiveDungeonBackend(accountAdapter,account,context.Save,() => AccountState.ResourceContext==context,() => RoutineNow, result => { resourceReadback=result;shownResourceContext=context;accountSession.TryUpdateResources(context,result.Values);RefreshResourceIndicators(); },multiTask),
                 record => {
                     MaterialJournal.Write(record);
                     materialRun=record;
@@ -212,17 +229,20 @@ public partial class MainWindow
                 var active=run.Tasks[run.TaskIndex];
                 if (active.DailySteps?.LastOrDefault() is {Status:not "pending"} latest && outputSteps.Add(latest.RunId))
                     AppendOutput($"{active.Name} · 第 {active.Attempts}/{active.Planned} 步 · "+ExecutionPresentation.StepLine(latest),
-                        latest.Status!="confirmed" && latest.Outcome is not ("AlreadyCompleted" or "NoAvailableAttempts") ||
+                        latest.Status!="confirmed" && !DailyHistory.IsSkip(latest.Outcome) ||
                         latest.PointStatus is "unknown" or "mismatch");
                 if(active.Kind=="dungeon" && stages.Summary(run) is {} recap)
                     LogLocal(recap.Text,recap.Warning);
                 if(rewards.Observe(run) is {} summary)
-                    LogLocal(summary.Text,active.Status is "uncertain" or "not-eligible" or "rejected");
+                    LogLocal(summary.Text,active.Status is "uncertain" or "not-eligible" or "not-started" or "rejected" or "partial");
                 RefreshMaterialIndicators();
             };
             LogLocal($"开始执行：{plan.Name}，共 {plan.Tasks.Count(t=>t.Enabled)} 项任务。");
             var result=await planRunner.RunAsync(plan);
-            if(result.Tasks.Count>1 || result.Reason!=null || source?.Slot is 0 or -1)
+            // A standalone preflight already emitted the same reason in the
+            // task summary. Keep the batch recap for queues and quick ranges.
+            if(result.Tasks.Count>1 || source?.Slot is 0 or -1 ||
+                (result.Reason!=null && result.Tasks[0].Status!="not-started"))
                 LogLocal($"{result.Name} · {ExecutionPresentation.Progress(result)} · 确认 {result.Confirmed} / 尝试 {result.Attempts} · {QuickCompletion.Duration(result)}。"+(result.Reason??""),result.Status is "uncertain" or "rejected" or "partial");
             GameResourceReadback? final = null;
             bool backendDirty = accountAdapter.BackendRecoveryState != "idle";
@@ -302,7 +322,14 @@ public partial class MainWindow
             return reply;
         }
     }
-    private sealed class LiveDungeonBackend(OfficialGameAccountAdapter adapter,GameAccountIdentity account,GameSaveKey save,Func<bool> current, Func<RoutineMoment> clock, Action<GameResourceReadback> observed) : IDungeonRoundBackend
+    // A missing worker also exposes the fallback "idle" label. Require an
+    // active, verified save as well before treating a read failure as clean.
+    private static bool PreflightIdle(bool sameSave, string recovery, OfficialGameConnectionDiagnostics diagnostics) =>
+        sameSave && recovery == "idle" && diagnostics is {
+            Code: OfficialGameConnectionCode.SaveEntered, WorkerRunning: true, SelectedConfirmed: true
+        };
+
+    private sealed class LiveDungeonBackend(OfficialGameAccountAdapter adapter,GameAccountIdentity account,GameSaveKey save,Func<bool> current, Func<RoutineMoment> clock, Action<GameResourceReadback> observed, bool multiTask) : IDungeonRoundBackend
     {
         private GameResourceReadback? latest;
         private string? ActivityReason(ExecutableDungeon map)
@@ -310,28 +337,43 @@ public partial class MainWindow
             var variant=ActivityExecutionCatalog.Variants.FirstOrDefault(v=>v.ControlId==map.ControlId && v.Map.MapId==map.MapId);
             return VisibleRoutineCatalog.ActivityBlocker(map.ControlId,clock(),variant?.Id ?? "default");
         }
+        private void RequireIdleSave()
+        {
+            if (!PreflightIdle(current(), adapter.BackendRecoveryState, adapter.DiagnosticsSnapshot))
+                throw new InvalidOperationException("存档已改变或仍有待核实的操作，停止执行。");
+        }
         public async Task<DungeonRoundPermit> PreflightAsync(ExecutableDungeon map,ExecutionSettings settings,CancellationToken token)
         {
             if (!current()) throw new InvalidOperationException("存档已改变，停止执行。");
             if (ActivityReason(map) is { } closed)
-                return new(false, "unknown", closed);
-            bool needsEligibility = !map.DoNotClear && (MapEligibilityCatalog.Find(map.MapId) is { NeedLevel: > 0 } or { PrevIds.Count: > 0 } or { ItemBagLimit: > 0 } ||
+            {
+                RequireIdleSave();
+                return new(false, "closed", closed);
+            }
+            bool checkEntry = !map.DoNotClear || multiTask && DungeonRoundPermit.MaySkipBlockedEntry(map,settings);
+            bool needsEligibility = checkEntry && (MapEligibilityCatalog.Find(map.MapId) is { NeedLevel: > 0 } or { PrevIds.Count: > 0 } or { ItemBagLimit: > 0 } ||
                 (map.ContinuationMaps ?? []).Any(id => MapEligibilityCatalog.Find(id) is { NeedLevel: > 0 } or { PrevIds.Count: > 0 } or { ItemBagLimit: > 0 }));
             if (map.StaminaCost==0 && map.QuotaLimit==0 && map.ActivityOperation=="" && !needsEligibility) return DungeonRoundPermit.Free;
-            var resources=await adapter.ReadResourcesAsync(account,save,true,token);
-            if (!current() || resources.Save!=save) throw new InvalidOperationException("存档已改变，停止执行。");
+            GameResourceReadback resources;
+            try { resources = await adapter.ReadResourcesAsync(account,save,true,token); }
+            catch (InvalidOperationException ex) when (ex is not SessionHistoryFullException &&
+                adapter.BackendErrorCode == "ResourceUnverified" && current() && !token.IsCancellationRequested)
+            {
+                // Inspect the existing worker only. Never retry a read, an entry or a settlement.
+                if (!await adapter.CheckConnectionAsync(account,token)) throw;
+                RequireIdleSave();
+                return new(false, "unknown", "未能读取当前存档资源，请刷新后再试。");
+            }
+            if (resources.Save!=save) throw new InvalidOperationException("存档已改变，停止执行。");
+            RequireIdleSave();
             latest=resources;observed(resources);
             foreach (int checkId in (map.PreparationMaps ?? []).Append(map.MapId).Concat(map.ContinuationMaps ?? []))
-            {
-                var check = MapEligibilityCatalog.Check(checkId, resources);
-                if (!check.Allowed)
-                    return new(false, check.Verified ? "insufficient" : "unknown", check.Detail ?? "未满足关卡进入条件，已停止刷取。");
-            }
+                if (DungeonRoundPermit.EntryBlocker(checkId, resources, DateTimeOffset.UtcNow) is { } blocked) return blocked;
             if (map.StaminaCost==0 && map.QuotaLimit==0 && map.ActivityOperation=="") return DungeonRoundPermit.Free;
             if (map.ActivityOperation is "pan-tao-normal" or "pan-tao-nightmare")
             {
                 var resolved=await adapter.ResolveActivityAsync(account,save,map,token);
-                if (!current()) throw new InvalidOperationException("存档已改变，停止执行。");
+                RequireIdleSave();
                 var permit=DungeonRoundPermit.Check(resolved,settings,resources,DateTimeOffset.UtcNow);
                 return permit with { ResolvedMap=resolved };
             }
@@ -360,7 +402,7 @@ public partial class MainWindow
         var (fill, ink) = status switch
         {
             "已完成" or "结算已确认" => ("SuccessTintBrush", "SuccessBrush"),
-            "未执行完成" or "结果未确认" => ("ErrorTintBrush", "ErrorBrush"),
+            "未开始" or "未执行完成" or "结果未确认" => ("ErrorTintBrush", "ErrorBrush"),
             "部分完成" => ("TintBrush", "WarningBrush"),
             "已停止" or "已跳过" => ("ElevatedBrush", "MutedBrush"),
             _ => ("TintBrush", "AccentBrush")
@@ -439,7 +481,11 @@ public partial class MainWindow
             var run = materialTrialActive && executionRun?.BatchId == saved.BatchId ? executionRun : saved;
             var roundDetails = records.Where(round => round.BatchId == run.BatchId).ToArray();
             var stack = new StackPanel();
-            var status = run.Status switch { "completed"=>"已完成","partial"=>"部分完成","stopped"=>"已停止","running"=>"正在执行","rejected"=>"未执行完成",_=>"结果未确认" };
+            var status = run.Status switch {
+                "completed"=>"已完成","partial"=>"部分完成","stopped"=>"已停止","running"=>"正在执行",
+                "rejected" when run.Attempts==0 && run.Tasks.Any(t=>t.Status=="not-started") => "未开始",
+                "rejected"=>"未执行完成",_=>"结果未确认"
+            };
             bool skipped=run.Tasks.All(ExecutionPresentation.IsSkipped);
             if(skipped)status="已跳过";
             var unit = run.Tasks.Any(t => t.Kind == "daily") ? "次操作" : "轮";
@@ -454,7 +500,8 @@ public partial class MainWindow
             var gains=ExecutionPresentation.Gains(run.Tasks.SelectMany(t=>t.DailySteps??[]));
             var earnings=run.Drops.Select(d=>$"{d.DisplayName} × {d.Quantity:N0}").Concat(gains.Select(g=>$"{ExecutionPresentation.GainName(g.Resource)} +{g.Amount:N0}")).ToArray();
             bool legacyShop=run.ExecutionFlowVersion<3 && run.Tasks.Any(t=>t.Name.Contains("神秘商店") && t.Confirmed>0);
-            AddRewards(stack, legacyShop ? "历史合计（含估算）" : "累计收益", earnings, "暂无已确认的物品或积分明细。");
+            if(!skipped && (run.Attempts!=0 || earnings.Length>0))
+                AddRewards(stack, legacyShop ? "历史合计（含估算）" : "累计收益", earnings, "暂无已确认的物品或积分明细。");
             if(legacyShop) stack.Children.Add(Text("旧记录的神秘商店物品按报价估算，未核实到账。",12,false,"WarningBrush"));
             if (run.Tasks.Any(ExecutionPresentation.WestSettled))
                 stack.Children.Add(Text(ExecutionPresentation.WestRewardNote,12,false,"MutedBrush"));

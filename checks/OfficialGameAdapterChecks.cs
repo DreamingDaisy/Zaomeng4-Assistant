@@ -232,12 +232,15 @@ public static class OfficialGameAdapterChecks
             var inventory = await f.Adapter.ReadInventoryAsync(account, save.Key, CancellationToken.None);
             Require(inventory.Save == save.Key && inventory.Items is { Used: 1, Remaining: 3 }
                 && inventory.Items.Rows[0].Quantity == 150 && inventory.Equipment is null && inventory.Souls == 0 &&
-                inventory.Pets is null && inventory.Mounts is null,
+                inventory.Pets is null && inventory.Mounts is null && inventory.BalanceObservedAt == inventory.ObservedAt &&
+                inventory.Stamina is null && inventory.Points is null,
                 "inventory response lost save, stack quantity, slots, souls, or unknown state");
             var action = await f.Adapter.ApplyInventoryActionAsync(account, save.Key,
                 inventory.Items!.Rows[0].ActionKey!, CancellationToken.None);
             Require(action is { Status: "completed", Inventory.Items.Used: 1 }
-                && action.Inventory.Items.Rows[0].Quantity == 149 && action.Inventory.Souls == 3200000000,
+                && action.Inventory.Items.Rows[0].Quantity == 149 && action.Inventory.Souls == 3200000000 &&
+                action.Inventory.Stamina==54 && action.Inventory.Points==0 &&
+                action.Inventory.BalanceObservedAt?.ToUnixTimeMilliseconds()==1700000000000L,
                 "inventory action lost confirmation or refreshed count");
         });
         AsyncCheck("companion_inventory_stdio_keeps_bags_separate_and_bound_to_the_current_save", async () =>
@@ -299,7 +302,7 @@ public static class OfficialGameAdapterChecks
                 var sale = new PropSale(view.Items!.Rows.Single(),view);
                 Require(view.SaleProtected && view.ProtectionHint!=null && (view.SaleHint==null)==allowed &&
                     (view.ReleaseHint==null)==allowed && view.FeatherBlocked!=allowed &&
-                    view.DisposalBlocked!=allowed && sale.Available==allowed,"action-specific guard in "+mode);
+                    view.DisposalBlocked!=allowed && sale.Available==allowed && sale.Expected==1500,"action-specific guard in "+mode);
             }
         });
         AsyncCheck("feather_account_default_preview_submit_and_readback_47_without_enabling_sales", async () =>
@@ -354,15 +357,19 @@ public static class OfficialGameAdapterChecks
                 after.FeatherKeys==null && EquipmentOrganization.PreviewFeatherDisassembly(after,[1])==null,
                 "an unknown quota or empty bag reused values from the previous save");
         });
-        AsyncCheck("inventory_stdio_keeps_other_save_balance_unknown", async () =>
+        AsyncCheck("inventory_stdio_rejects_foreign_or_malformed_resource_fields", async () =>
         {
-            using var f = new Fixture(pythonExecutable, "wrong-inventory-balance");
+            foreach (string mode in new[] { "wrong-inventory-balance", "inventory-bad-time", "inventory-bad-fields" })
+            {
+            using var f = new Fixture(pythonExecutable, mode);
             var account = await f.Adapter.LoginAsync(CancellationToken.None);
             var save = (await f.Adapter.GetSavesAsync(account, CancellationToken.None))[0];
             await f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None);
             var inventory = await f.Adapter.ReadInventoryAsync(account, save.Key, CancellationToken.None);
-            Require(inventory.Items is { Used: 1 } && inventory.Souls is null,
-                "balance from another save became part of the inventory");
+            Require(inventory.Items is { Used: 1 } && inventory.Souls is null && inventory.Stamina is null &&
+                (mode=="inventory-bad-fields" ? inventory.Points==0 && inventory.BalanceObservedAt!=null :
+                inventory.Points is null && inventory.BalanceObservedAt is null), "unexpected balance for "+mode);
+            }
         });
         AsyncCheck("inventory_stdio_preserves_equipment_quality_part_and_lock", async () =>
         {
@@ -557,7 +564,8 @@ public static class OfficialGameAdapterChecks
                 }
             });
         }
-        foreach (string mode in new[] {"live-normal","live-save","live-invalid","live-missing","live-duplicate"})
+        foreach (string mode in new[] {"live-normal","live-save","live-invalid","live-missing","live-duplicate",
+            "live-timer-zero","live-timer-long","live-timer-other"})
         {
             AsyncCheck("status_stdio_"+mode.Replace('-','_'),async()=>
             {
@@ -569,14 +577,15 @@ public static class OfficialGameAdapterChecks
                 Task<IReadOnlyList<CurrentEventLiveStatus>> Events()=>f.Adapter.ReadCurrentEventsStatusAsync(account,save.Key,CancellationToken.None);
                 if(mode!="live-normal")
                 {
-                    await Rejected(Boat);
+                    if(!mode.StartsWith("live-timer-")) await Rejected(Boat);
                     await Rejected(Events);
                     return;
                 }
                 Require(await Boat() is { Open:true, Weekday:5, Total:4, Used:2, Remaining:2,
                     ResetIds:[7,10], PlayerLevel:80, ObservedAt:1798171200000 },"time boat");
                 var rows=await Events();
-                Require(rows.Count==7 && rows[2] is {Id:"372263364",Remaining:4,Limit:5} &&
+                Require(rows.Count==7 && rows[4] is {Id:"BTN-370062323",State:"unknown",ClaimBlocked:true,RefreshAfterMs:300000} &&
+                    rows[2] is {Id:"372263364",Remaining:4,Limit:5,ClaimBlocked:false} &&
                     rows[5] is {Completed:true,SignedDays:12,Remaining:0},"event counters");
                 Require((await f.Adapter.ReadQuestOverviewAsync(account,save.Key,CancellationToken.None)).Quota?.Maximum==7,"VIP7");
                 Require((await f.Adapter.ReadWantedAsync(account,save.Key,CancellationToken.None)).Single() is
@@ -794,6 +803,11 @@ for line in sys.stdin:
             result['selectedRid'] = None
         result['resources'] = {'rid': selected + (1 if MODE == 'wrong-inventory-balance' else 0),
             'values': {'souls': 3200000000 if command == 'inventory-action' else 0}}
+        if command=='inventory-action' or MODE in ('wrong-inventory-balance','inventory-bad-time','inventory-bad-fields'):
+            result['resources']['observedAt']=1700000000000 if MODE!='inventory-bad-time' else 9223372036854775807
+            result['resources']['values'].update(stamina=54,points=0)
+        if MODE=='inventory-bad-fields':
+            result['resources']['values'].update(souls=-1,stamina=9007199254740992)
         result = {'session': result, 'inventory': {'equipment': None,
             'items': {'capacity': 4, 'used': 1, 'rows': [
                 {'itemId': 110000003, 'name': '蜈蚣皮', 'category': '材料',
@@ -908,7 +922,10 @@ for line in sys.stdin:
             rows=[dict(id=k,state='available',badge='test',detail='',remaining=n-1,limit=n,completed=False)
                   for k,n in [('371299709',3),('372070188',8),('372263364',5),('RCP-014',3),('BTN-370062323',1),('EVENT-1465',10),('EVENT-1468',1)]]
             rows[6].update(remaining=1)
-            rows[4].update(state='unknown',limit=None,remaining=None)
+            rows[4].update(state='unknown',limit=None,remaining=None,claimBlocked=True,detail='部分加成生效',refreshAfterMs=300000)
+            if MODE=='live-timer-zero':rows[4]['refreshAfterMs']=0
+            if MODE=='live-timer-long':rows[4]['refreshAfterMs']=7200001
+            if MODE=='live-timer-other':rows[2]['refreshAfterMs']=5000
             rows[5].update(state='completed',remaining=0,completed=True,signedDays=12)
             if MODE=='live-invalid':rows[2]['remaining']=6
             if MODE=='live-missing':del rows[4]['completed']

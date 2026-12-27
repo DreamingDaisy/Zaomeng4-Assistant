@@ -80,16 +80,21 @@ Check("prop_sale_only_one_stack_and_verified_soul_delta",()=>
     var now=DateTimeOffset.UtcNow;
     var before=new GameInventoryReadback(new("fixture","u","s","1"),now,new(12,1,[row]),null,Souls:123);
     var sale=new PropSale(row,before);
-    Assert(sale.Available && sale.Expected==600 && !row.ValidPropSale("equipment") &&
+    Assert(sale.Available && sale.Expected==120 && !row.ValidPropSale("equipment") &&
         !(row with {ActionKey=row.SaleKey}).ValidPropSale("items"),"sale validation");
+    Assert(new PropSale(row with {SalePrice=1,Quantity=6},before).Expected==2 &&
+        new PropSale(row with {SalePrice=1,Quantity=2},before).Expected==1,"round up once per stack");
+    Assert(!new PropSale(row,before with {Souls=9007199254740991L-119}).Available &&
+        new PropSale(row,before with {Souls=9007199254740991L-120}).Available,"exact balance range");
     Assert(!new PropSale(row,before with {Items=new(12,2,[row,row])}).Available &&
         !new PropSale(row with {},before).Available && !new PropSale(row,before with {SaleProtected=true}).Available,"unique current stack");
     var scoped=before with {SaleProtected=true,DisposalProtection="default"};
     Assert(new PropSale(row,scoped).Available && !new PropSale(row,scoped with {PasswordRequired=true}).Available &&
         !new PropSale(row,scoped with {DisposalProtection="unknown"}).Available,"verified disposal status");
-    var after=before with {ObservedAt=now.AddSeconds(1),Souls=723,Items=new(12,0,[])};
+    var after=before with {ObservedAt=now.AddSeconds(1),Souls=243,Items=new(12,0,[])};
     Assert(sale.Confirmed(new("completed",after)) && !sale.Confirmed(new("accepted",after)),"confirmed only");
     foreach(var bad in new[]{after with {Save=after.Save with {SaveId="2"}},after with {Souls=122},
+        after with {Souls=723},after with {BalanceObservedAt=now.AddSeconds(-10)},
         after with {Items=before.Items},after with {ObservedAt=now},after with {Items=null}})
         Assert(!sale.Confirmed(new("completed",bad)),"unverified sale");
 });
@@ -141,6 +146,28 @@ Check("wanted_v596_rewards_and_acceptance_cost",()=>
     }
     Assert(!WantedGroup.Valid([group with {DoubleRewardIds=[10185,10185]}]) &&
         !WantedGroup.Valid([group with {RemainTimeMs=-1}]),"metadata");
+});
+Check("shenyu_13002_displays_both_rooms_but_only_offers_the_linked_task",()=>
+{
+    var prize=QuestReward.Wanted(13002,"shenyu")!;
+    var row=new WantedRow(13002,prize.TaskName,"",true,"open");
+    Assert(prize.DungeonId==100013 && prize.NextRoom?.Id==100014 &&
+        prize.Place().Contains("曼陀罗崖北岸 #100013 → 狂·厄夜地宫BOSS #100014") &&
+        row.MatchesSearch("100014","shenyu") && row.SelectedTask("shenyu")?.Values["taskId"]==13002,
+        "linked target shown without exposing a separate entry");
+});
+Check("shenyu_double_reward_requires_only_one_free_attempt_for_new_task",()=>
+{
+    var open=new WantedRow(11001,"深海逃脱","",true,"open");
+    var group=new WantedGroup("shenyu",5,4,[open]) {DoubleRewardIds=[open.Id]};
+    Assert(group.AcceptanceCost(open)==1 && group.DirectTask(open)!=null,"last free attempt");
+    Assert((group with {Used=5}).DirectTask(open)==null,"no extra purchase");
+    foreach(var state in new[]{"accepted","ready"})
+    {
+        var current=open with {Status=state};
+        var exhausted=group with {Used=5,Rows=[current]};
+        Assert(exhausted.AcceptanceCost(current)==0 && exhausted.DirectTask(current)!=null,"existing assignment");
+    }
 });
 Check("direct_wanted_uses_exact_status_and_category",()=>
 {

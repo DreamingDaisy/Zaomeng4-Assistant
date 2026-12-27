@@ -29,9 +29,9 @@ class SessionHistoryFull(ValueError):
 
 
 def weekend_check(session):
-    from activity_calendar import blocked, CHINA
+    from activity_calendar import CHINA
     from daily_runtime import Context, read_game_time, Condition
-    from daily_status import weekend_effects, weekend_observed_at
+    from daily_status import weekend, weekend_observed_at
     from datetime import datetime
     if session is None:
         # Standalone transport fixtures have no live account or scene.
@@ -41,21 +41,27 @@ def weekend_check(session):
         ctx.validate()
         if ctx.bound_record != session.identities.get(ctx.bound_rid):
             raise Condition('StateUnverified')
+    except (Condition, AttributeError, TypeError):
+        return None, ('StateUnverified', '周末双倍未提交，无法核实当前存档。请重新进档。')
+    try:
         now = read_game_time(ctx)
-        ctx.validate()
     except Exception:
         # Only a read could have failed here, never the subsequent claim.
-        return None, ('StateUnverified', '未核实当前存档或服务器时间，未提交周末双倍。')
-    active, ambiguous = weekend_effects(ctx.record, now, weekend_observed_at(ctx))
-    if active:
-        return now, ('AlreadyCompleted', '已核实周末加成生效中（'+'、'.join(active)+'），未重复领取。')
-    condition = blocked(session.activity_windows, 'weekend-buff', now)
-    if condition:
-        return now, condition
-    if now.isoweekday() < 5:
-        return now, ('NotOpen', '周末双倍仅在周五至周日开放。')
-    if ambiguous:
-        return now, ('StateUnverified', '周末加成状态或剩余时间未核实，未提交。请重新同步。')
+        return None, ('StateUnverified', '周末双倍未提交，未核实服务器时间或临近跨日。请稍后重新同步。')
+    try:
+        ctx.validate()
+        if ctx.bound_record != session.identities.get(ctx.bound_rid):
+            raise Condition('StateUnverified')
+    except (Condition, AttributeError, TypeError):
+        return None, ('StateUnverified', '核对周末双倍期间存档已变化，未提交。请重新进档。')
+    # The event card and the actual claim must agree on all three effects.
+    state = weekend(ctx.record, now, getattr(session, 'activity_windows', None), weekend_observed_at(ctx))
+    if state['state'] == 'active':
+        return now, ('AlreadyCompleted', '已核实周末双倍的掉宝率、灵魂和经验均生效，未重复领取。')
+    if state['state'] == 'closed':
+        return now, ('NotOpen', state['detail'])
+    if state.get('claimBlocked'):
+        return now, ('StateUnverified', '周末双倍未提交。'+state['detail'])
     return now, None
 
 
@@ -145,6 +151,8 @@ class DailyTasks:
                     result.update(status='rejected',code=0,outcome=condition[0],detail=condition[1])
                     self.next_step+=1;self.uncertain=False
                     return copy.deepcopy(result)
+                # Also returned on a timeout or malformed response, without any replay.
+                result.update(outcome='StateUnverified',detail='周末双倍领取回执未核实，请在游戏内查看三项加成，勿重复提交。')
             if session is not None and key.startswith('liveness-'):
                 if index == 0:
                     session.read_resources(True)
@@ -165,22 +173,35 @@ class DailyTasks:
         if key=='weekend-buff' and reply['code']==200:
             # ActivityChildMediator.backFunction (34484) reads the buffs
             # collection. A transport success on its own is not a grant.
-            from daily_status import weekend_effects
+            from daily_status import inspect_weekend
             received_at = int(weekend_now.timestamp()*1000)
-            effects, ambiguous = weekend_effects(reply, weekend_now, received_at)
-            if not effects or ambiguous or reply.get('consume') or reply.get('removeItems'):
-                result.update(outcome='StateUnverified',detail='未核实有效的周末加成回执，请在游戏内核对，勿重复提交。')
+            effects = inspect_weekend(reply, weekend_now, received_at)
+            if reply.get('consume') or reply.get('removeItems'):
+                result['detail']='周末双倍领取回执包含意外消耗信息，请核对存档，勿重复提交。'
+                return copy.deepcopy(result)
+            if not effects.complete:
+                result['detail']='周末双倍领取回执未能确认全部加成。'+effects.summary()+'请在游戏内核对，勿重复提交。'
                 return copy.deepcopy(result)
             if session is not None:
                 session.daily_scene['curRecord']['buffs'] = copy.deepcopy(reply['buffs'])
                 session.daily_scene['_weekendBuffObservedAt'] = received_at
-            result['detail'] = '已核实周末加成（'+'、'.join(effects)+'）。'
+            result.pop('outcome')
+            result['detail'] = '周末双倍领取已核实。'+effects.summary()
         result['code']=reply['code'];result['status']='confirmed' if reply['code']==200 else 'rejected'
         if result['status']=='rejected':
             from daily_conditions import rejected_condition
             outcome,detail=rejected_condition(reply)
-            if key=='weekend-buff' and outcome=='ConditionNotMet' and detail=='服务器未提供可识别的拒绝原因':
-                detail='游戏拒绝领取周末双倍，未说明原因。是否已领请以游戏内为准，本次未重试。'
+            if key=='weekend-buff':
+                # An acknowledgement of a previous claim does not tell us
+                # whether the three time-limited effects are still active.
+                if outcome=='AlreadyCompleted':
+                    outcome='StateUnverified'
+                    detail='服务器提示已领取或已完成，三项加成是否仍生效请在游戏内核对。'
+                elif detail=='服务器未提供可识别的拒绝原因':
+                    detail='服务器未说明拒绝原因，请在游戏内核对领取资格和剩余时间。'
+                elif detail=='服务器返回了未能识别的提示，原文已隐藏。':
+                    detail+='请核对领取资格和剩余时间。'
+                detail=f"周末双倍领取被拒（代码 {reply['code']}）。{detail}本次未重试。"
             result.update(outcome=outcome,detail=detail)
             self.trace('DailyRejected',route=spec['route'],code=reply['code'],reason=detail)
         elif session is not None and key.startswith('liveness-') and isinstance(reply.get('liveness'),dict):

@@ -92,7 +92,11 @@ internal static class PointExecutionChecks
             {
                 var backend=new Backend { Exhausted=true,QuoteMode=mode };
                 var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new() { Tasks=[Target(flower)] });
-                Require(result.Status=="uncertain" && result.Attempts==0 && backend.Begins.Count==0);
+                // A contradictory quote still stops the run for review. A missing
+                // or stale wallet is a clean refusal before the first entry.
+                Require(result.Status==(mode=="forged" ? "uncertain" : "rejected") &&
+                    result.Attempts==0 && backend.Begins.Count==0 &&
+                    (mode=="forged" || result.Tasks[0].Status=="not-started" && result.Reason!.Contains("点券余额")));
             }
             Require(!DungeonPointCosts.Supports(DungeonExecutionCatalog.Maps.Single(m=>m.MapId==300)));
             var task=Target(flower,budget:0);Require(DungeonExecutionCatalog.Blocker(task) is not null);

@@ -49,7 +49,7 @@ public partial class MainWindow
         if (snapshot==null || ReferenceEquals(previous,snapshot) || snapshot.Save!=context.Save)
         { Notice("读取城西次数失败，未购买。"); return; }
         var offer=snapshot.WestReward;
-        var dialog=WestDialog(offer,$"存档 {save.Slot} · {IdentityLabel(save.CharacterName)}",
+        var dialog=WestDialog(offer,$"{SaveCaption(save.Key.SaveId)} · {IdentityLabel(save.CharacterName)}",
             snapshot.ProtectionHint);
         dialog.ShowDialog();
         if (dialog.Choice!=DialogChoice.Primary || offer==null || offer.Blocker()!=null || snapshot.SaleProtected ||
@@ -67,12 +67,6 @@ public partial class MainWindow
             inventoryReadback=result.Inventory;
             confirmed=result.Status=="completed" && result.Inventory?.Save==context.Save &&
                 offer.ConfirmedBy(result.Inventory.WestReward);
-            if (result.Inventory is { WestReward.Points: long points } latest && latest.Save==context.Save)
-            {
-                var resources=AccountState.Resources?.Observations.ToDictionary(p=>p.Key,p=>p.Value) ?? [];
-                resources["points"]=new(points,latest.ObservedAt);
-                accountSession.TryUpdateResources(context,resources);
-            }
             message=confirmed ? $"奖励次数已增至 1 次，扣款 {WestReward.Cost} 点券，剩余 {result.Inventory!.WestReward!.Points:N0} 点券。" :
                 result.Status switch {
                     "stale" => result.Inventory?.ProtectionHint ?? "购买条件已变化或确认已超时，未提交。请重新读取。",

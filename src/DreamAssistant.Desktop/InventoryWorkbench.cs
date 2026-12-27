@@ -16,6 +16,8 @@ public partial class MainWindow
         set
         {
             field = value;
+            if (!accountUiClosed && value != null && inventoryContext is { } context)
+                accountSession.TryUpdateInventoryBalances(context, value);
             if (value is not { DisposalBlocked:true }) return;
             foreach (var baseline in captureBaselines.Values)
                 baseline.ObserveProtection(value);
@@ -535,7 +537,7 @@ public partial class MainWindow
         var item=sale.Item;
         var dialog=new AppDialog(this,"出售整组道具");
         dialog.Body.Children.Add(AppDialog.Label($"{SaveCaption(sale.Before.Save.SaveId)} · {item.Name} · #{item.ItemId}",15));
-        dialog.Body.Children.Add(AppDialog.Label($"将出售本组全部 {item.Quantity:N0} 个，无法撤销。每个配置售价 {item.SalePrice:N0} 灵魂，预计合计 {sale.Expected:N0} 灵魂。"));
+        dialog.Body.Children.Add(AppDialog.Label($"将出售本组全部 {item.Quantity:N0} 个，无法撤销。按整组原价的 20% 向上取整，预计合计 {sale.Expected:N0} 灵魂。"));
         string phrase="出售"+item.Quantity.ToString(System.Globalization.CultureInfo.InvariantCulture)+"个";
         dialog.Body.Children.Add(AppDialog.Label($"此操作只支持整组出售，不能指定数量。请核对库存后输入「{phrase}」确认。"));
         var input=new TextBox {MaxLength=phrase.Length};

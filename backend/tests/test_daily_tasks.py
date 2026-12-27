@@ -169,6 +169,37 @@ class WeekendBuffTests(unittest.TestCase):
         self.assertIn('未重复领取',result['detail'])
         self.assertFalse(self.calls)
 
+    def test_weekend_refresh_uses_earliest_remaining_effect_and_stops_after_expiry(self):
+        from datetime import timedelta
+        from daily_status import weekend
+        self.record['buffs'] = [dict(buffId=32014, endTime=7_200_000),
+                                dict(buffId=9900141, endTime=self.stamp+7_100_000),
+                                dict(buffId=72014, endTime=7_200_000),
+                                dict(buffId=999, endTime=1)]
+        def at(ms):
+            return weekend(self.record, self.now + timedelta(milliseconds=ms), self.windows)
+        self.assertEqual(at(0)['refreshAfterMs'], 7_100_000)
+        self.assertEqual(at(7_099_999)['refreshAfterMs'], 1)
+        partial = at(7_100_000)
+        self.assertTrue(partial['claimBlocked'])
+        self.assertEqual(partial['refreshAfterMs'], 100_000)
+        expired = at(7_200_000)
+        self.assertEqual(expired['badge'], '加成已过期')
+        self.assertNotIn('refreshAfterMs', expired)
+        self.assertFalse(expired['completed'])
+        self.assertFalse(self.calls)
+
+    def test_weekend_permanent_or_ambiguous_times_do_not_invent_a_new_duration(self):
+        from daily_status import weekend
+        self.record['buffs'] = [dict(buffId=i,endTime=-1) for i in (32014,42014,72014)]
+        self.assertNotIn('refreshAfterMs', weekend(self.record,self.now,self.windows))
+        self.record['buffs'][0]['endTime'] = True
+        view = weekend(self.record,self.now,self.windows)
+        self.assertTrue(view['claimBlocked'])
+        self.assertNotIn('refreshAfterMs', view)
+        self.record['buffs'][0]['endTime'] = self.stamp + 86_400_000
+        self.assertEqual(weekend(self.record,self.now,self.windows)['refreshAfterMs'], 7_200_000)
+
     def test_unambiguous_receipt_and_fresh_observation_prevent_repeat(self):
         from daily_status import weekend, weekend_observed_at
         from daily_runtime import Context
@@ -187,9 +218,17 @@ class WeekendBuffTests(unittest.TestCase):
         result=self.send({'code':500,'error':'synthetic-private-error'})
         self.assertEqual((result['status'],result['code'],result['outcome']),('rejected',500,'ConditionNotMet'))
         self.assertNotIn('synthetic-private-error',str(result))
+        self.assertIn('周末双倍领取被拒（代码 500）', result['detail'])
+        self.assertIn('未能识别的提示', result['detail'])
+        self.assertIn('未重试', result['detail'])
         self.assertNotIn('buffs',self.record)
         self.assertEqual(len(self.calls),1)
         self.assertFalse(self.worker.uncertain)
+
+    def test_weekend_no_explanation_is_distinct_from_redacted_unrecognized_text(self):
+        result = self.send({'code':500})
+        self.assertIn('未说明拒绝原因',result['detail'])
+        self.assertEqual((result['status'],len(self.calls)),('rejected',1))
 
     def test_weekend_cannot_infer_success_from_empty_or_conflicting_replies(self):
         for extra in ({},{'buffs':[]},{'buffs':[dict(buffId=999,endTime=-1)]},
@@ -206,12 +245,103 @@ class WeekendBuffTests(unittest.TestCase):
                 self.assertTrue(self.worker.uncertain)
                 self.assertEqual(len(self.calls),1)
 
-    def test_active_marker_and_ambiguous_clock_never_send(self):
-        for marker,expect in [(-1,'AlreadyCompleted'), ('-1','AlreadyCompleted'),
-                              (self.stamp+1,'AlreadyCompleted'), (None,'StateUnverified'), ('bad','StateUnverified')]:
+    def test_partial_markers_do_not_mean_completed_and_never_send(self):
+        from daily_status import weekend
+        for marker in (-1, '-1', self.stamp+1, None, 'bad'):
             with self.subTest(marker=marker):
                 self.record['buffs']=[dict(buffId=42014,endTime=marker)]
-                self.assertEqual(self.send(None)['outcome'],expect)
+                view=weekend(self.record,self.now,self.windows)
+                self.assertEqual((view['state'],view['completed'],view['claimBlocked']),('unknown',False,True))
+                result=self.send(None)
+                self.assertEqual((result['status'],result['code'],result['outcome']),('rejected',0,'StateUnverified'))
+                self.assertIn('未提交',result['detail'])
+                self.assertIn('掉宝率',result['detail'])
+                self.assertFalse(self.worker.uncertain)
+        self.assertFalse(self.calls)
+
+    def test_each_incomplete_combination_is_blocked_on_read_preflight_and_receipt(self):
+        from daily_status import weekend
+        from itertools import combinations
+        components={9900131:'掉宝率',9900141:'灵魂',9900151:'经验'}
+        for n in (1,2):
+            for subset in combinations(components,n):
+                with self.subTest(effects=subset):
+                    buffs=[dict(buffId=k,endTime=7200000) for k in subset]
+                    self.record['buffs']=buffs
+                    view=weekend(self.record,self.now,self.windows)
+                    self.assertEqual((view['state'],view['badge'],view['completed'],view['claimBlocked']),
+                                     ('unknown','部分加成生效',False,True))
+                    for name in components.values():
+                        self.assertIn(name, view['detail'])
+                    self.calls.clear()
+                    self.worker=DailyTasks()
+                    self.assertEqual(self.send(None)['outcome'],'StateUnverified')
+                    self.assertFalse(self.calls)
+                    self.record['buffs']=[]
+                    result=self.send(dict(code=200,buffs=buffs))
+                    self.assertEqual((result['status'],result['code'],result['outcome']),('uncertain',None,'StateUnverified'))
+                    self.assertIn('未核实',result['detail'])
+                    self.assertEqual(self.record['buffs'],[])
+                    self.assertTrue(self.worker.uncertain)
+                    self.assertEqual(len(self.calls),1)
+
+    def test_expired_effects_and_missing_markers_allow_one_manual_attempt(self):
+        from daily_status import weekend
+        for buffs in ([],[dict(buffId=32014,endTime=0),dict(buffId=72014,endTime=self.stamp-1)]):
+            with self.subTest(buffs=buffs):
+                self.record['buffs']=buffs
+                view=weekend(self.record,self.now,self.windows)
+                self.assertNotIn('claimBlocked',view)
+                self.assertEqual(view['state'],'unknown')
+                self.assertEqual(view['badge'],'加成已过期' if buffs else '状态未核实')
+                self.calls.clear()
+                expired=copy.deepcopy(buffs)
+                self.assertEqual(self.send({'code':500})['status'],'rejected')
+                self.assertEqual(self.record['buffs'],expired)
+                self.assertEqual(len(self.calls),1)
+
+    def test_mixed_expiry_duplicates_bad_times_and_conflicting_markers(self):
+        from daily_status import weekend
+        full=[dict(buffId=k,endTime=7200000) for k in (32014,42014,72014)]
+        for items in ([full[0]]*3,full[:2]+[dict(buffId=72014,endTime=0)],
+                      full+[dict(buffId=32014,configId=42014,endTime=7200000)],
+                      full+[dict(buffId=72014,endTime=True)], [None], None):
+            with self.subTest(items=items):
+                self.record['buffs']=items
+                view=weekend(self.record,self.now,self.windows)
+                self.assertFalse(view['completed'])
+                self.assertTrue(view['claimBlocked'])
+                self.assertEqual(self.send(None)['outcome'],'StateUnverified')
+        self.assertFalse(self.calls)
+        self.record['buffs']=[dict(configId=k,endTime=-1) for k in (32014,42014,72014)]
+        self.assertTrue(weekend(self.record,self.now,self.windows)['completed'])
+        self.assertEqual(self.send(None)['outcome'],'AlreadyCompleted')
+        self.assertFalse(self.calls)
+
+    def test_malformed_or_lost_receipt_remains_uncertain_without_duplication(self):
+        for reply in (None,{},dict(code=True),dict(code='200')):
+            self.worker=DailyTasks()
+            self.calls.clear()
+            result=self.send(reply)
+            self.assertEqual((result['status'],result['code'],result['outcome']),('uncertain',None,'StateUnverified'))
+            self.assertIn('领取回执',result['detail'])
+            self.assertEqual(len(self.calls),1)
+            with self.assertRaises(ValueError):
+                self.send(None)
+            self.assertEqual(len(self.calls),1)
+
+    def test_unverified_schedule_and_bad_record_time_are_distinct(self):
+        from daily_status import weekend
+        self.session.activity_windows={}
+        view=weekend(self.record,self.now,{})
+        self.assertTrue(view['claimBlocked'])
+        self.assertIn('档期',self.send(None)['detail'])
+        self.session.activity_windows=self.windows
+        self.record['buffs']=[dict(buffId=k,endTime=7200000) for k in (32014,42014,72014)]
+        self.session.daily_scene['_weekendBuffObservedAt']=1234
+        result=self.send(None)
+        self.assertEqual(result['outcome'],'StateUnverified')
+        self.assertIn('剩余时间',result['detail'])
         self.assertFalse(self.calls)
 
     def test_manual_checks_respect_beijing_weekday_and_scene_scope(self):
@@ -238,6 +368,8 @@ class WeekendBuffTests(unittest.TestCase):
         self.assertFalse(self.worker.uncertain)
 
     def test_real_server_hint_distinct_from_generic_rejection(self):
-        for reason,outcome in [('活动未开放','NotOpen'),('该礼包已领取','AlreadyCompleted')]:
-            self.assertEqual(self.send({'code':500,'msg':reason})['outcome'],outcome)
+        for reason,outcome,detail in [('活动未开放','NotOpen','未开放'),('该礼包已领取','StateUnverified','已领取')]:
+            result=self.send({'code':500,'msg':reason})
+            self.assertEqual((result['outcome'],result['status'],result['code']),(outcome,'rejected',500))
+            self.assertIn(detail,result['detail'])
         self.assertEqual(len(self.calls),2)

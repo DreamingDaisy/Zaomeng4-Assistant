@@ -74,7 +74,7 @@ class InventoryActionTests(unittest.TestCase):
                 else:
                     if body.get("bagType")==1:
                         self.items[:]=[r for r in self.items if r["id"]!=body["itemId"]]
-                        self.souls+=getattr(self,"sale_income",10)
+                        self.souls+=getattr(self,"sale_income",2)
                     else:
                         self.equipment[:] = [row for row in self.equipment if row["entityId"] != body["entityId"]]
                 return {"code": 200}
@@ -575,7 +575,7 @@ class InventoryActionTests(unittest.TestCase):
                     self.assertEqual(after["equipment"]["rows"][0]["attributes"]["atk"],17)
                 elif which==1:
                     self.assertEqual(after["items"]["used"],1)
-                    self.assertEqual(self.souls,10000010)
+                    self.assertEqual(self.souls,10000002)
                 else:
                     label="pets" if which==2 else "mounts"
                     self.assertEqual(after[label]["used"],1)

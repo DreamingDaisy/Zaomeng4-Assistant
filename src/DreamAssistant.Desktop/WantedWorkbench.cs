@@ -13,6 +13,24 @@ public partial class MainWindow
         return minutes >= 60 ? $"{minutes / 60} 小时 {minutes % 60} 分钟" : $"{minutes} 分钟";
     }
 
+    private static string? WantedAvailability(WantedGroup board,WantedRow[] matches)
+    {
+        if (matches.Any(r=>r.Status is "accepted" or "ready" && r.Known)) return null;
+        if (board.Rows.Any(r=>r.Status is "accepted" or "ready"))
+            return "有已接取的悬赏需要先处理，请查看全部类型。";
+        if (board.Remaining==0) return "免费次数已用完，不会自动购买次数。";
+        if (board.Rows.Count==0) return "本次未读到任务，请稍后重新查询。";
+        if (board.Rows.All(r=>r.Status=="claimed")) return "本轮任务已全部交付，请等待榜单自动刷新。";
+        var open=matches.Where(r=>r.Status=="open" && r.Known).ToArray();
+        if (open.Length==0)
+        {
+            if (board.Rows.Any(r=>!r.Known && r.Status=="open")) return "有未收录的任务，请在游戏内核对。";
+            return "本轮没有符合所选类型的待接任务。可改选「全部类型」或等待榜单自动刷新。";
+        }
+        return open.All(r=>board.AcceptanceCost(r)>board.Remaining)
+            ? "仅剩 1 次，匹配的双倍悬赏接取需 2 次。不会自动购买次数。" : null;
+    }
+
     private TextBlock WantedReward(string label)
     {
         var reward = Text(label, 12.5, false, "AccentBrush");
@@ -34,7 +52,9 @@ public partial class MainWindow
             dialog.Body.Children.Add(AppDialog.Label(reward.Place()));
             dialog.Body.Children.Add(WantedReward(reward.Label));
         }
-        var caution = HelpText($"将{action}该任务，可能消耗悬赏次数和副本资源。执行前重新查询列表，仅处理此编号。");
+        var quota = branch.Group=="shenyu" ? "神域悬赏交付时计 1 次。" :
+            row.Status=="open" ? $"普通悬赏接取时计 {branch.AcceptanceCost(row)} 次。" : "已接取的普通悬赏无需再次接取。";
+        var caution = HelpText($"将{action}该任务，可能消耗副本资源。{quota}执行前重新查询列表，仅处理此编号。");
         caution.Margin = new(0, 12, 0, 0);
         dialog.Body.Children.Add(caution);
         dialog.AddAction("取消",DialogChoice.Cancel,isDefault:true);
@@ -50,7 +70,7 @@ public partial class MainWindow
         var dialog=new AppDialog(this,"悬赏列表与批量设置",700);
         var normal=new CheckBox { Content="普通悬赏",IsChecked=true,Margin=new(0,0,24,0) };
         var shenyu=new CheckBox {Content="神域悬赏",IsChecked=true};
-        var filters=new ComboBox { ItemsSource=new[]{"全部类型","挑战化蛇","捉拿大盗","挑战化蛇 + 捉拿大盗"},SelectedIndex=0 };
+        var filters=new ComboBox { ItemsSource=new[]{"全部类型","挑战化蛇","捉拿大盗","挑战化蛇或捉拿大盗"},SelectedIndex=0 };
         var group = new DockPanel { Margin = new(0, 0, 0, 10) };
         var read=Button("查询当前悬赏",()=>{});
         read.Style = Resource<Style>("AccentTintButton");
@@ -63,7 +83,7 @@ public partial class MainWindow
         dialog.Body.Children.Add(group);
         dialog.Body.Children.Add(Field("普通悬赏类型",filters));
         read.IsEnabled=captureDirectory==null && AccountState.ResourceContext!=null && !readOnlyUseBuild;
-        const string queryHint = "悬赏列表会随官方倒计时自动刷新；查询实时列表不消耗点券，也不会代为接取或交付。";
+        const string queryHint = "查询实时列表不消耗点券。这里显示上次查询的结果，执行前会重新核对，不会付费刷新。";
         var hint=HelpText((sample!=null ? "离线示例 · " : read.IsEnabled ? "" : "进入存档后可查询。") + queryHint);
         dialog.Body.Children.Add(hint);
         var query=new TextBox {Tag="查找任务、地点、状态、奖励或编号",MaxLength=96,Margin=new(0,10,0,0)};
@@ -107,7 +127,12 @@ public partial class MainWindow
                 if (branch==null) continue;
                 var visible=branch.Rows.Where(r=>r.Matches(key=="normal"?filters.SelectedIndex:0) &&
                     r.MatchesSearch(term,key)).ToArray();
-                if (visible.Length==0) list.Children.Add(HelpText("没有符合条件的悬赏。"));
+                if (term.Length>0)
+                {
+                    if (visible.Length==0) list.Children.Add(HelpText("没有符合搜索条件的悬赏。清空搜索可查看所选类型。"));
+                }
+                else if (WantedAvailability(branch,visible) is string reason)
+                    list.Children.Add(HelpText(reason));
                 foreach(var row in visible)
                 {
                     var cell=new StackPanel();
@@ -117,7 +142,7 @@ public partial class MainWindow
                     label.Margin = new(0,0,10,0);
                     heading.Children.Add(label);
                     if (branch.DoubleRewardIds?.Contains(row.Id)==true)
-                        heading.Children.Add(Pill(Text("双倍奖励 · 消耗 2 次",11,true,"AccentBrush")));
+                        heading.Children.Add(Pill(Text(key=="normal" ? "双倍奖励 · 接取计 2 次" : "双倍奖励 · 交付计 1 次",11,true,"AccentBrush")));
                     cell.Children.Add(heading);
                     if (!row.Known) cell.Children.Add(HelpText("本地未收录，执行时跳过。"));
                     else if (row.Target.Length!=0 && row.Target!=row.Name) cell.Children.Add(HelpText(row.Target.Replace("<br>","\n")));

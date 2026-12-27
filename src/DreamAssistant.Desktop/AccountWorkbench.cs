@@ -17,8 +17,10 @@ public partial class MainWindow
     private bool hideAccountDetails;
     private string IdentityLabel(string? value,string fallback="")=>
         string.IsNullOrWhiteSpace(value)?fallback:hideAccountDetails?"已隐藏信息":value;
-    private string SaveCaption(string saveId)=>!hideAccountDetails ? $"存档 {saveId}" :
-        AccountState.SelectedSave is {} selected && selected.Key.SaveId==saveId ? $"存档槽位 {selected.Slot}" : "存档已隐藏";
+    // SaveId is an opaque account key. Only the selected descriptor carries the displayed slot.
+    private string SaveCaption(string saveId)=>
+        AccountState.SelectedSave is {} selected && selected.Key.SaveId==saveId ? $"存档槽位 {selected.Slot}" :
+        hideAccountDetails ? "存档已隐藏" : "存档槽位待核实";
     private string MonitorOwner(AccountSessionSnapshot snapshot)=>
         "账号："+IdentityLabel(snapshot.Account?.DisplayName,"未登录")+"\n存档："+(snapshot.SelectedSave is {} current
             ? hideAccountDetails ? $"槽位 {current.Slot}" : current.CharacterName : "未进入");
@@ -31,7 +33,7 @@ public partial class MainWindow
     private void IdentityShortcut(TextBlock text)
     {
         text.Cursor=System.Windows.Input.Cursors.Hand;
-        text.ToolTip="左键隐藏或显示账号、角色与存档编号。仅影响助手界面，官方网页内容仍可见。";
+        text.ToolTip="左键隐藏或显示账号和角色。仅影响助手界面，官方网页内容仍可见。";
         text.MouseLeftButtonUp+=(_,e)=>{e.Handled=true;ToggleAccountDetails();};
     }
     private TextBlock? monitorConnection, monitorStage, monitorIdentity;
@@ -133,6 +135,10 @@ public partial class MainWindow
     private void RefreshAccountIndicators()
     {
         var s = AccountState;
+        // Update only the connection label. Keep unsaved changes, recovery
+        // notices and the latest task result visible across balance reads.
+        if (FooterStatus.Text is "游戏未连接" or "已登录 · 请选择存档" or "已进入存档")
+            FooterStatus.Text = ConnectionStatusText();
         RefreshResourceIndicators();
         UiProps.SetIsActive(AccountDot, s.Phase == AccountSessionPhase.SaveSelected);
         AccountDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, ConnectionInk(s));
@@ -203,7 +209,7 @@ public partial class MainWindow
     {
         var dialog=new AppDialog(this,"进入存档");
         dialog.Body.Children.Add(AppDialog.Label($"是否进入槽位 {save.Slot} 的存档？",15));
-        dialog.Body.Children.Add(AppDialog.Label((hideAccountDetails?"角色与存档编号已隐藏":$"{save.CharacterName} · 存档 ID {save.Key.SaveId}")+
+        dialog.Body.Children.Add(AppDialog.Label((hideAccountDetails?"角色信息已隐藏":save.CharacterName)+
             (save.Level is int level?$" · 等级 {level}":"")));
         dialog.AddAction("取消",DialogChoice.Cancel,isDefault:true);
         dialog.AddAction("确认进入",DialogChoice.Primary,primary:true);
@@ -273,7 +279,7 @@ public partial class MainWindow
         platform.Margin = new(12, 3, 0, 0);
         Add(bar, platform, 1);
         connection.Children.Add(bar);
-        if(hideAccountDetails)connection.Children.Add(Text("已隐藏账号、登录位置标签、角色与存档编号。官方网页和本地档案名仍可见。",12,false,"MutedBrush"));
+        if(hideAccountDetails)connection.Children.Add(Text("已隐藏账号、登录位置标签和角色。官方网页和本地档案名仍可见。",12,false,"MutedBrush"));
         connection.Children.Add(WebLoginControls(s));
         if (!s.Authenticated) connection.Children.Add(Text("在 4399 官方网页登录，点击「授权并读取存档」。验证码和二级密码请只在官方页面或游戏内处理。", 12, false, "MutedBrush"));
         if (s.Issue is not null || s.Authenticated || s.Busy || connectionHint != "登录后可查看游戏存档。")
@@ -366,7 +372,7 @@ public partial class MainWindow
             identity.Children.Add(labels);
             identity.ToolTip=hideAccountDetails?null:"原版「最后登陆时间」取自此存档的上次退出记录。本机最近进入只统计本助手确认进入的时间。";
             string last=save.LastLogout is {} time ? time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "未读取";
-            identity.Children.Add(MonoText(hideAccountDetails?"存档 ID 已隐藏":$"存档 ID {save.Key.SaveId} · 上次退出 {last}",12,false,"MutedBrush"));
+            if(!hideAccountDetails)identity.Children.Add(MonoText($"上次退出 {last}",12,false,"MutedBrush"));
             string entry=SaveEntryHistory.Last(store.DirectoryPath,save.Key)?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "暂无记录";
             if(!hideAccountDetails)identity.Children.Add(MonoText($"本机最近进入 {entry}",12,false,"MutedBrush"));
             Add(row, identity, 1);

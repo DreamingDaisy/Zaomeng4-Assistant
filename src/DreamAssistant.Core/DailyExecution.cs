@@ -276,6 +276,9 @@ public sealed record DailyResourceGain(string Resource,long Amount);
 public sealed record DailyStepReply(Guid RunId,string Workflow,int Step,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null)
 {
     public bool PartialDropDetails { get; init; }
+    // Some business refusals arrive in a successful envelope (pet arena
+    // type 1/2). Keep them distinct from a local, row-specific precheck.
+    public bool StopSameOperation { get; init; }
 }
 public sealed record DailyStepRecord(Guid RunId,string Name,string Status,int? Code,IReadOnlyList<MaterialDrop>? Rewards,string? Outcome=null,long? PointsSpent=0,string PointStatus="free",int UnknownRewardParts=0,IReadOnlyList<DailyResourceCost>? Costs=null,string? Detail=null,IReadOnlyList<DailyResourceGain>? Gains=null,QuestReceipt? QuestReceipt=null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool HistorySummarized=false);
@@ -424,6 +427,10 @@ public sealed partial class OfficialGameAccountAdapter
         DailyStepReply reply;
         try{reply=JsonSerializer.Deserialize<DailyStepReply>(data,JsonFormat.Options)??throw new InvalidDataException("日常回复未能核对。");}
         catch(JsonException){throw new InvalidDataException("日常回复未能核对。");}
+        if(reply.Outcome=="NoMatchingWanted" && (!DailyHistory.ValidWantedSkip(reply.Status,reply.Code,reply.PointsSpent,reply.PointStatus,reply.Costs,reply.UnknownRewardParts,reply.Detail) || reply.StopSameOperation))
+            throw new InvalidDataException("悬赏跳过状态与回执不一致。");
+        if(reply.StopSameOperation && reply.Status!="rejected")
+            throw new InvalidDataException("日常停止标记与回执不一致。");
         if(reply.PartialDropDetails && (reply.UnknownRewardParts < 1 || reply.Rewards is not { Count: > 0 }))
             throw new InvalidDataException("日常掉落明细标记不一致。");
         if(reply.RunId!=runId || reply.Workflow!=flow.Key || reply.Step!=step || reply.Status is not ("confirmed" or "rejected" or "uncertain") ||
@@ -435,8 +442,13 @@ public sealed partial class OfficialGameAccountAdapter
 
 public static class DailyHistory
 {
+    public static bool IsSkip(string? outcome) => outcome is "AlreadyCompleted" or "NoAvailableAttempts" or "NoMatchingWanted";
+    internal static bool ValidWantedSkip(string status,int? code,long? points,string pointStatus,
+        IReadOnlyList<DailyResourceCost>? costs,int unknown,string? detail) =>
+        status=="rejected" && code==0 && points==0 && pointStatus=="free" &&
+        costs is not {Count:>0} && unknown==0 && !string.IsNullOrWhiteSpace(detail);
     public static bool ValidExtras(string? outcome,long? points,string pointStatus,int unknown,IReadOnlyList<DailyResourceCost>? costs,string? detail=null,IReadOnlyList<DailyResourceGain>? gains=null)=>
-        (outcome is null or "ConditionNotMet" or "AlreadyCompleted" or "NoAvailableAttempts" or "NotOpen" or "PermissionRequired" or "InsufficientResources" or "SelectionUnavailable" or "PetTeamRequired" or "PetTeamInvalid" or "StateUnverified" or "Partial") && (points is null or >=0 and <=9007199254740991L) && (pointStatus is "free" or "pending" or "confirmed" or "unknown" or "mismatch") && unknown is >=0 and <=10000 &&
+        (outcome is null or "ConditionNotMet" or "AlreadyCompleted" or "NoAvailableAttempts" or "NoMatchingWanted" or "NotOpen" or "PermissionRequired" or "InsufficientResources" or "SelectionUnavailable" or "PetTeamRequired" or "PetTeamInvalid" or "StateUnverified" or "Partial") && (points is null or >=0 and <=9007199254740991L) && (pointStatus is "free" or "pending" or "confirmed" or "unknown" or "mismatch") && unknown is >=0 and <=10000 &&
         (detail is null || detail.Length<=256 && !detail.Any(char.IsControl)) && (costs is null || costs.Count<=3 && costs.All(c=>c is not null && (c.Resource is "souls" or "items" or "contribution") && c.Amount is >=0 and <=9007199254740991L) && costs.Select(c=>c.Resource).Distinct().Count()==costs.Count) &&
         (gains is null || gains.Count<=2 && gains.All(g=>g is not null && (g.Resource is "arena-coins" or "pet-arena-points") && g.Amount is >0 and <=9007199254740991L) && gains.Select(g=>g.Resource).Distinct().Count()==gains.Count);
     public static bool Valid(DungeonTaskProgress task)
@@ -444,6 +456,7 @@ public static class DailyHistory
         if(task.Kind=="dungeon")return task.DailySteps is null;
         if(task.Kind!="daily" || task.DailySteps is not { } steps || task.Planned is <1 or >10000 || steps.Count>task.Planned || steps.Count!=task.Attempts || steps.Any(r=>r is null))return false;
         return steps.Count(r=>r.Status=="confirmed")==task.Confirmed && steps.Select(r=>r.RunId).Distinct().Count()==steps.Count && steps.All(r=>r.RunId!=Guid.Empty && !string.IsNullOrWhiteSpace(r.Name) && r.Name.Length<=96 && !r.Name.Any(char.IsControl) &&
+            (r.Outcome!="NoMatchingWanted" || ValidWantedSkip(r.Status,r.Code,r.PointsSpent,r.PointStatus,r.Costs,r.UnknownRewardParts,r.Detail)) &&
             r.Status is "pending" or "confirmed" or "rejected" or "uncertain" && MaterialDropDetails.Valid(r.Rewards) && QuestReceipt.Valid(r.QuestReceipt,r.Status,r.Rewards) && ValidExtras(r.Outcome,r.PointsSpent,r.PointStatus,r.UnknownRewardParts,r.Costs,r.Detail,r.Gains) && (r.Status=="confirmed"?r.Code==200:((r.Rewards is null && r.Gains is not {Count:>0}) || r.Outcome=="Partial") && (r.Status=="rejected"?r.Code is >=0 and not 200:r.Code is null)));
     }
     public static DungeonTaskProgress Interrupted(DungeonTaskProgress task)=>task.DailySteps is null?
@@ -451,6 +464,8 @@ public static class DailyHistory
         DailySteps=task.DailySteps.Select(s=>s.Status=="pending"?s with { Status="uncertain",PointsSpent=s.PointStatus=="pending"?null:s.PointsSpent,PointStatus=s.PointStatus=="pending"?"unknown":s.PointStatus }:s).ToArray(),Status=task.Status=="running"?"uncertain":task.Status
     };
     public static string Status(DailyStepRecord step)=>step.Status switch {
+        "rejected" when step.Outcome=="NoMatchingWanted" => "已跳过，暂无匹配悬赏",
+        "rejected" when step.Outcome=="NoAvailableAttempts" && step.Name.Contains("悬赏") => "悬赏免费次数已用完",
         "rejected" when step.Name.Contains("论坛签到") && step.Outcome=="PermissionRequired" => "已关闭群组页面，未确认签到",
         "rejected" when step.Name.Contains("神秘商店") && step.Outcome=="NoAvailableAttempts" => "已跳过，暂无符合条件的商品或次数",
         "rejected" when step.Outcome=="NoAvailableAttempts" && step.Detail?.Contains("尚未解锁")==true => "城门未解锁，已跳过",

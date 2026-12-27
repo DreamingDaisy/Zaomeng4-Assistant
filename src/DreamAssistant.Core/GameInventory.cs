@@ -81,6 +81,11 @@ public sealed record GameInventoryReadback(GameSaveKey Save, DateTimeOffset Obse
     bool PasswordRequired = false, string? FeatherProtection = null, string? DisposalProtection = null,
     IReadOnlyDictionary<uint, uint>? ShopPurchases = null, IReadOnlyDictionary<uint, bool>? ShopStageAccess = null)
 {
+    // Live resource observations are scoped to this read, never to a persisted plan or run.
+    [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset? BalanceObservedAt { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public long? Stamina { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public long? Points { get; init; }
+
     // Current workers bind all inventory actions to the same verified account.
     // Older workers can report narrower exceptions for disposal or feathers.
     // Those legacy fields must never grant purchases or crafting.
@@ -266,15 +271,9 @@ public sealed partial class OfficialGameAccountAdapter
         var disposalProtection = ReadDecision("disposalProtection");
         if (featherProtection != null && disposalProtection != null &&
             featherProtection != disposalProtection) throw InvalidResponse();
-        long? souls = null;
-        if (session.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Object &&
-            resources.TryGetProperty("rid", out var rid) && rid.ValueKind == JsonValueKind.Number &&
-            rid.TryGetInt32(out var resourceRid) && resourceRid.ToString(CultureInfo.InvariantCulture) == save.SaveId &&
-            resources.TryGetProperty("values", out var values) && values.ValueKind == JsonValueKind.Object &&
-            values.TryGetProperty("souls", out var balance) && balance.ValueKind == JsonValueKind.Number &&
-            balance.TryGetInt64(out var amount) && amount is >= 0 and <= 9007199254740991L)
-            souls = amount;
-        return new(save, DateTimeOffset.UtcNow, ParseInventoryBag(inventory, "items"),
+        var receivedAt = DateTimeOffset.UtcNow;
+        var (observedAt, souls, stamina, points) = InventoryBalances(session, save, receivedAt);
+        return new(save, receivedAt, ParseInventoryBag(inventory, "items"),
             ParseInventoryBag(inventory, "equipment"), protectedSale, souls,
             ParseCompanionBag(inventory, "pets"), ParseCompanionBag(inventory, "mounts"),
             inventory.TryGetProperty("feathers", out _) ? ParseInventoryBag(inventory, "feathers") : null,
@@ -285,7 +284,31 @@ public sealed partial class OfficialGameAccountAdapter
             inventory.TryGetProperty("alchemyEntry",out var entry) && entry.ValueKind==JsonValueKind.String &&
                 entry.GetString() is "free" or "used" or "resume" ? entry.GetString() : "unknown",
             ParseFeatherKeys(inventory), ParseUnverifiedShopIds(inventory), passwordRequired, featherProtection, disposalProtection,
-            ParseShopCounts(inventory, "shopPurchases"), ParseShopStageAccess(inventory));
+            ParseShopCounts(inventory, "shopPurchases"), ParseShopStageAccess(inventory))
+            { BalanceObservedAt = observedAt, Stamina = stamina, Points = points };
+    }
+
+    private static (DateTimeOffset? ObservedAt, long? Souls, long? Stamina, long? Points)
+        InventoryBalances(JsonElement session, GameSaveKey save, DateTimeOffset receivedAt)
+    {
+        if (!session.TryGetProperty("resources", out var resources) || resources.ValueKind != JsonValueKind.Object ||
+            !resources.TryGetProperty("rid", out var rid) || rid.ValueKind != JsonValueKind.Number ||
+            !rid.TryGetInt32(out var resourceRid) || resourceRid.ToString(CultureInfo.InvariantCulture) != save.SaveId ||
+            !resources.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Object)
+            return default;
+        // Older workers did not timestamp their inventory projection. An explicitly
+        // invalid timestamp must never turn into a fresh observation.
+        var observedAt = receivedAt;
+        if (resources.TryGetProperty("observedAt", out var time))
+        {
+            if (time.ValueKind != JsonValueKind.Number || !time.TryGetInt64(out var millis) ||
+                millis <= 0 || millis > receivedAt.AddSeconds(5).ToUnixTimeMilliseconds()) return default;
+            observedAt = DateTimeOffset.FromUnixTimeMilliseconds(millis);
+        }
+        long? Read(string key) => values.TryGetProperty(key, out var field) &&
+            field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out var amount) &&
+            amount is >= 0 and <= 9007199254740991L ? amount : null;
+        return (observedAt, Read("souls"), Read("stamina"), Read("points"));
     }
 
     private IReadOnlyDictionary<string,string>? ParseFeatherKeys(JsonElement inventory)

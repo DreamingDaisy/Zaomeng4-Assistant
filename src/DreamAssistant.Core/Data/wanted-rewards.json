@@ -3739,6 +3739,10 @@
   },
   "13002": {
     "DungeonId": 100013,
+    "NextRoom": {
+      "Id": 100014,
+      "Name": "狂·厄夜地宫BOSS"
+    },
     "Locations": [
       {
         "Id": 100013,

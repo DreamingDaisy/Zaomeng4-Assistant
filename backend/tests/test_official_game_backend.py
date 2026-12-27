@@ -46,6 +46,73 @@ class CodecTests(unittest.TestCase):
             parser.finish()
             self.assertEqual([(f.type, f.body) for f in frames], [(1, b"{}"), (2, b""), (3, b"")])
 
+    def test_only_the_live_handshake_selects_request_schemas(self):
+        client, server = b.load_schemas()
+        start = 'scene.taskHandler.startTask'
+        claim = 'scene.taskHandler.handoverTask'
+        gift = 'scene.playerHandler.rewardGiftByFree'
+        inputs = [(start, {'taskId': 10177}), (claim, {'taskId': 11001}),
+                  (gift, {'activeId': 451, 'type': 19, 'pNum': 1, 'cdkey': ''}),
+                  (gift, {'activeId': 1468}),
+                  ('scene.playerHandler.sellItem', {'itemId': 1, 'entityId':'fixture', 'bagType':0}),
+                  ('scene.playerHandler.sellItem', {'itemId': 2, 'bagType':1}),
+                  ('scene.animalHandler.rideHorse', {'entityId':'fixture', 'pNum':1}),
+                  ('scene.animalHandler.freeHorse', {'entityId':'fixture'})]
+        self.assertEqual(set(client) & set(b.ALLOWED_ROUTES) - {b.ROUTE_GATE},
+                         {name for name, _ in inputs})
+        # A partial agreement covers only the explicitly named route. The
+        # next connection must not inherit it. An error never triggers replay.
+        for negotiated in ({start: client[start]}, None, {}):
+            with self.subTest(negotiated=bool(negotiated)):
+                left, right = socket.socketpair()
+                left.settimeout(1)
+                right.settimeout(3)
+                seen, errors = [], []
+                def serve():
+                    try:
+                        parser, ready = PackageStream(), []
+                        def read_frame():
+                            while not ready:
+                                data = right.recv(4096)
+                                if not data:
+                                    raise EOFError()
+                                ready.extend(parser.feed(data))
+                            return ready.pop(0)
+                        self.assertEqual(json.loads(read_frame().body)['sys']['protoVersion'], 0)
+                        system = {'dict': {start: 1, gift: 2}, 'heartbeat': 0}
+                        if negotiated is not None:
+                            system['protos'] = {'client': negotiated, 'server': {}}
+                        right.sendall(b.package(1, b.compact({'code': 200, 'sys': system})))
+                        self.assertEqual(read_frame().type, 2)
+                        for _ in inputs:
+                            m = decode_message(read_frame().body, {1: start, 2: gift})
+                            seen.append((m.route, m.body))
+                            right.sendall(b.package(4, b'\x04'+b.varint(m.id)+b.compact({'code':500})))
+                        self.assertEqual(right.recv(1), b'')
+                    except Exception as ex:
+                        errors.append(ex)
+                    finally:
+                        right.close()
+                peer = threading.Thread(target=serve, daemon=True)
+                peer.start()
+                connection = b.PomeloConnection('synthetic.invalid', 1, client, server,
+                    socket_factory=lambda *a, **kw: left)
+                try:
+                    self.assertFalse(connection.server.schemas)
+                    self.assertEqual(set(connection.client.schemas), set(negotiated or {}))
+                    for name, payload in inputs:
+                        self.assertEqual(connection.request(name, payload), {'code':500})
+                    self.assertEqual(connection.next_id, len(inputs))
+                finally:
+                    connection.close()
+                    peer.join(timeout=4)
+                self.assertFalse(peer.is_alive())
+                self.assertEqual(errors, [])
+                expected = [(name, b.RequestCodec(client).encode_body(name, payload)
+                             if negotiated and name in negotiated else b.compact(payload))
+                            for name, payload in inputs]
+                self.assertEqual(seen, expected)
+
     def test_real_transport_dictionary_and_ack_order(self):
         client_socket, server_socket = socket.socketpair()
         client_socket.settimeout(1)

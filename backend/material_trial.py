@@ -204,8 +204,8 @@ def picked_materials(reply, payload):
     The original item/petCrystal loops select each assigned scalar separately;
     feather/soul/equip select the first scalar. Keep the exact same exclusions
     and selection by matching the prepared pickItems multiset. Only publish
-    this projection after syncDropInfoNew returns 200 (client method 6114).
-    add.newEquips/newSouls are replacement inventory records (method 6115),
+    this projection after syncDropInfoNew returns 200 (V59.6 SyncDropCmd 6150).
+    add.newEquips/newSouls are replacement inventory records (method 6151),
     so their count fields must never be interpreted as this round's gain.
     """
     try:
@@ -277,13 +277,13 @@ def feather_details(rows):
     return (None, not totals) if opaque else (totals, False)
 
 
-def settled_materials(reply, pending, picked_ids, *, issues=None):
-    """Original 0x438e0e/0x438ed1/0x438fe4 reads add.newEquips.
+def settled_materials(reply, pending, picked_ids=None, *, issues=None):
+    """Reconcile one round of assigned picks and the final inventory receipt.
 
-    Equipment rows carry a unique entityId and a configuration id. Count
-    unique equipment entities, never a stack's final count (SyncDropCmd 6115).
-    Entry pick IDs can name the same entities: those are already in pending.
-    Return the verified drops and whether any details are still unread.
+    V59.6 SyncDropCmd.handDrop (6151) replaces one unassigned bag entry
+    of the same item ID per new entity (BagVO.removeNoEnteyItemById, 2917).
+    The old picked_ids argument remains accepted for offline replay. A pick
+    token and a final entity ID can differ for the very same piece.
     """
     if not isinstance(reply,dict) or reply.get('code')!=200:return None, True
     add=reply.get('add')
@@ -302,7 +302,10 @@ def settled_materials(reply, pending, picked_ids, *, issues=None):
                 if seen[entity]!=item:raise ValueError('conflicting equipment')
                 continue
             seen[entity]=item
-            if entity not in picked_ids:totals[item]+=1
+        # Match quantities one-for-one by item, retaining unmatched picks
+        # and genuine extra entities. Never add the two complete projections.
+        for item, units in Counter(seen.values()).items():
+            totals[item] = max(totals[item], units)
         if pending is None or len(totals)>128 or sum(totals.values())>10000:return None, True
     except (ValueError,KeyError,TypeError):return None, True
 
@@ -677,7 +680,7 @@ class MaterialTrial:
                 for key in ('newItem','newItems','items','newEquips','newSouls','newFeatherInfo','newPetCrystal'):
                     value=add.get(key) if isinstance(add,dict) else None
                     if value is not None:self.trace('TrialSettlementCategory',stage=key,format=type(value).__name__,count=len(value) if isinstance(value,(list,dict)) else 0)
-                self.drops,self.unread_drops=settled_materials(response,self.pending_drops,set(payload['pickItems']),issues=self.drop_issues)
+                self.drops,self.unread_drops=settled_materials(response,self.pending_drops,issues=self.drop_issues)
                 if self.rules[self.map_id].get('specialReward'):
                     reward=send(SPECIAL_REWARD,{'id':self.map_id})
                     if not isinstance(reward,dict) or reward.get('code')!=200:

@@ -72,6 +72,94 @@ internal static class DungeonPlanRunnerChecks
             var result = await new DungeonPlanRunner(backend, _=>{}, _=>{}, Delay).RunAsync(new() { Tasks=[task] });
             Require(result is { Status:"completed", Confirmed:5 } && backend.ThemeRemaining==0 && backend.Preflights==6);
         });
+        Test("available_full_bag_level_or_prerequisite_is_not_exhaustion", async () =>
+        {
+            var now=DateTimeOffset.UtcNow;
+            var data=new GameResourceReadback(new("p","a","s","1"),now,
+                new Dictionary<string,ResourceObservation>{{"stamina",new(600,now)}},[])
+                { IsOfficialSession=true, PlayerLevel=140, PassedMapIds=new HashSet<int>{1047,1}, FreeItemSlots=2 };
+            foreach (var (mid, snapshot, hint) in new[] {
+                (515,data with {FreeItemSlots=0},"2 个空位，当前剩余 0 个"),
+                (515,data with {PassedMapIds=new HashSet<int>()},"未解锁"),
+                (2068,data with {PlayerLevel=19},"Lv.20")
+            })
+            {
+                var task=TaskAt(mid);task.Settings.RepeatMode="available";task.Settings.OnInsufficient="stop";
+                var backend=new Backend { EntryCheck=(map,settings,_)=>DungeonRoundPermit.Check(map,settings,snapshot,now) };
+                var tracker=new TaskRewardTracker();TaskRewardSummary? summary=null;
+                var result=await new DungeonPlanRunner(backend,_=>Require(false),r=>summary=tracker.Observe(r)??summary,Delay)
+                    .RunAsync(new(){Tasks=[task,TaskAt(1)]});
+                Require(result is { Status:"rejected", Attempts:0, Confirmed:0 } && result.Reason!.Contains(hint) &&
+                    result.Tasks[0].Status=="not-started" && result.Tasks[1].Status=="waiting" &&
+                    backend.Begins.Count==0 && summary!.Text.Contains("未开始") && !summary.Text.Contains("奖励未确认"));
+            }
+        });
+        Test("verified_skip_rechecks_dependency_and_only_runs_independent_stage", async () =>
+        {
+            var now=DateTimeOffset.UtcNow;
+            var data=new GameResourceReadback(new("p","a","s","1"),now, new Dictionary<string,ResourceObservation>(),[])
+                { IsOfficialSession=true, PlayerLevel=140, PassedMapIds=new HashSet<int>{1047}, FreeItemSlots=0 };
+            var tasks=new[]{TaskAt(515), TaskAt(2), TaskAt(3), TaskAt(1)};
+            foreach(var stamp in new[]{now.AddSeconds(-121), now.AddSeconds(6)})
+            {
+                var stale=data with { ObservedAt=stamp };
+                var first=DungeonExecutionCatalog.Find(tasks[0])!;
+                Require(DungeonRoundPermit.EntryBlocker(515,stale,now) is { Allowed:false, Status:"unknown" } &&
+                    DungeonRoundPermit.Check(first,tasks[0].Settings,stale,now).Status=="unknown" &&
+                    DungeonRoundPermit.Check(new(0,999999,"无需资源"),new(),stale,now).Allowed);
+            }
+            tasks[0].Settings.RepeatMode="available";
+            foreach(var task in tasks) { task.Settings.DoNotClear=false; task.Settings.OnInsufficient="skip"; }
+            var backend=new Backend { EntryCheck=(map,settings,_)=>DungeonRoundPermit.Check(map,settings,data,now) };
+            var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay).RunAsync(new(){Tasks=[..tasks]});
+            Require(result is {Status:"partial",Attempts:1,Confirmed:1} && backend.Preflights==4 &&
+                result.Tasks.Take(3).All(t=>t.Status=="not-started" && t.EndReason!.Contains("已按设置跳过")) &&
+                result.Tasks[2].EndReason!.Contains("朱雀街") && backend.Begins.SequenceEqual([1]));
+            var map=DungeonExecutionCatalog.Find(tasks[1])!;
+            Require(!DungeonRoundPermit.MaySkipBlockedEntry(map,new() { AllowPointCurrency=true }) &&
+                !DungeonRoundPermit.MaySkipBlockedEntry(map,new() { AllowActivityItems=true }) &&
+                !DungeonRoundPermit.MaySkipBlockedEntry(map with { ExecutionCategory="activity" },tasks[1].Settings) &&
+                !DungeonRoundPermit.MaySkipBlockedEntry(map with { ActivityOperation="zhu-xie" },tasks[1].Settings));
+        });
+        Test("preflight_after_confirmed_blood_pool_round_preserves_both_phases", async () =>
+        {
+            foreach (int? free in new int?[]{0,null})
+            {
+                var task=TaskAt(515);task.Settings.RepeatMode="available";task.Settings.DoNotClear=false;
+                var backend=new Backend { EntryCheck=(map,settings,n)=>{
+                    var now=DateTimeOffset.UtcNow;
+                    return DungeonRoundPermit.Check(map,settings,new GameResourceReadback(new("p","a","s","1"),now,
+                        new Dictionary<string,ResourceObservation>{{"stamina",new(n==1?600:480,now)}},[])
+                        { IsOfficialSession=true, PlayerLevel=140, PassedMapIds=new HashSet<int>{1047}, FreeItemSlots=n==1?2:free },now);
+                }};
+                var phases=new List<MaterialRunRecord>();
+                var result=await new DungeonPlanRunner(backend,phases.Add,_=>{},Delay).RunAsync(new(){Tasks=[task]});
+                Require(result is {Status:"partial",Attempts:1,Confirmed:1} && result.Tasks[0].Status=="partial" &&
+                    result.Reason!.Contains(free.HasValue?"当前剩余 0 个":"未能核实") &&
+                    backend.Preflights==2 && backend.Begins.SequenceEqual([515,516]) &&
+                    backend.Settles.SequenceEqual(backend.Begins) && phases.Count(r=>r.Confirmed)==2 &&
+                    result.Drops.Single().Quantity==6 && result.UnknownDropPhases==0);
+            }
+        });
+        Test("clean_unknown_preflight_stops_without_entry_but_lost_session_remains_uncertain", async () =>
+        {
+            var task=TaskAt(515);
+            foreach(var status in new[]{"unknown","closed"})
+            {
+                var backend=new Backend { EntryCheck=(_,_,_)=>new(false,status,"预检返回不允许入场") };
+                var result=await new DungeonPlanRunner(backend,_=>Require(false),_=>{},Delay).RunAsync(new(){Tasks=[task,TaskAt(1)]});
+                Require(result is {Status:"rejected", Attempts:0} && result.Reason!.Contains("预检返回不允许入场") &&
+                    result.Stage.Contains("未开始") && result.Tasks[0].Status=="not-started" &&
+                    result.Tasks[1].Status=="waiting" && backend.Preflights==1 && backend.Begins.Count==0);
+            }
+            foreach(Exception failure in new Exception[]{
+                new GameAccountSessionExpiredException(),new TimeoutException(),new InvalidOperationException("切换存档")})
+            {
+                var lost=new Backend { EntryCheck=(_,_,_)=>throw failure };
+                var locked=await new DungeonPlanRunner(lost,_=>Require(false),_=>{},Delay).RunAsync(new(){Tasks=[task]});
+                Require(locked.Status=="uncertain" && locked.Attempts==0 && lost.Begins.Count==0);
+            }
+        });
         Test("L01_unknown_jile_preflight_is_not_an_unsettled_round", async () =>
         {
             var backend = new Backend { ThemeRemaining=6 };
@@ -628,8 +716,10 @@ internal static class DungeonPlanRunnerChecks
         public int Preflights { get;set; }
         public int FailMap { get;set; }
         public int BagFullMap { get;set; }
+        public Func<ExecutableDungeon,ExecutionSettings,int,DungeonRoundPermit>? EntryCheck { get; init; }
         public Task<DungeonRoundPermit> PreflightAsync(ExecutableDungeon map,ExecutionSettings settings,CancellationToken token)
         {
+            if(EntryCheck!=null)return Task.FromResult(EntryCheck(map,settings,++Preflights));
             if(map.StaminaCost==0 && map.QuotaLimit==0) return Task.FromResult(DungeonRoundPermit.Free);
             Preflights++;
             var now=DateTimeOffset.UtcNow;

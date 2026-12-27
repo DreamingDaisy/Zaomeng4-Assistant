@@ -4,10 +4,11 @@ from pathlib import Path
 from collections import Counter
 from itertools import combinations
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import uuid4
 from shop_exchange import Exchange, issue_exchanges
-from crafting_actions import Craft, Dismantle, issue_crafts
+from crafting_actions import Craft, Dismantle, issue_crafts, gear_members, removed_one
+from resource_projection import MAX_EXACT, wire_uint
 import west_reward
 import alchemy
 
@@ -55,6 +56,9 @@ class InventoryTarget:
     original: dict | None = None
     player: int = 1
     roles: tuple = (None, None)
+    # Every new view rotates the action key. A different piece being sold
+    # must not rotate the stable comparison token of this unchanged piece.
+    members: frozenset | None = field(default=None, compare=False, repr=False)
 
     def request(self):
         # Both role and item are fixed when the single-use inventory entry is issued.
@@ -265,6 +269,12 @@ def sale_row(raw):
     return (lock is False or uint(lock) == 0) and not raw.get("entityId")
 
 
+def prop_sale_income(price, quantity):
+    # V59.6 BackpackTips.render → Unify.sellPrice: Common.sellDiscount=0.2.
+    # The catalog and salePrice carry the raw Prop.price. Round the stack once.
+    return (price * quantity + 4) // 5
+
+
 @dataclass(frozen=True)
 class PropSale:
     item_id: int
@@ -288,7 +298,7 @@ class PropSale:
 
     def confirmed(self, record):
         return (matching_quantity(record, self.item_id)==0
-                and soul_balance(record)==self.souls+self.quantity*self.price)
+                and soul_balance(record)==self.souls+prop_sale_income(self.price, self.quantity))
 
 
 def issue_prop_sales(record, view, targets):
@@ -300,7 +310,8 @@ def issue_prop_sales(record, view, targets):
     for row, raw in zip(rows, bag_rows(record["itemsBag"]), strict=True):
         item_id = row["itemId"]
         price = SALE_PRICES.get(str(item_id))
-        if not price or counts[item_id]!=1 or not sale_row(raw) or souls+price*row["quantity"]>9007199254740991:
+        if (not price or counts[item_id]!=1 or not sale_row(raw)
+                or souls+prop_sale_income(price, row["quantity"])>MAX_EXACT):
             continue
         token = uuid4().hex
         row.update(saleKey=token, salePrice=price)
@@ -359,15 +370,15 @@ class InventoryActions:
                         row.update(secondRole=roles[1], secondActionKey=second)
                         self.targets[second] = InventoryTarget(False, row["itemId"], quantities[row["itemId"]],
                                                                player=2, roles=roles)
-        if view["equipment"] is not None and allowed:
+        members = gear_members(record) if view["equipment"] is not None and allowed else None
+        if members is not None:
             rows = bag_rows(record["equipsBag"])
-            keys = Counter(entity_key(row) for row in rows)
             for row, raw in zip(view["equipment"]["rows"], rows, strict=True):
                 entity = entity_key(raw)
-                if entity and keys[entity] == 1 and saleable_equipment(raw):
+                if entity and row["quantity"] == 1 and saleable_equipment(raw):
                     key = uuid4().hex
                     row["actionKey"] = key
-                    target = InventoryTarget(True, row["itemId"], 1, entity, deepcopy(raw))
+                    target = InventoryTarget(True, row["itemId"], 1, entity, deepcopy(raw), members=members)
                     self.targets[key] = target
                     # Only the one-use action key can authorize a sale. Match unchanged
                     # instances between consecutive views without exporting entity IDs.
@@ -413,10 +424,43 @@ def still_available(target, record, user, *, account_status=None):
         return (use_unlocked(record,target.item_id) and item_roles(record) == target.roles and
                 matching_quantity(record, target.item_id) == target.quantity)
     rows = bag_rows(record.get("equipsBag"))
-    if rows is None or not allowed:
+    if rows is None or not allowed or target.members is None or gear_members(record) != target.members:
         return False
     matches = [row for row in rows if entity_key(row) == target.entity]
     return len(matches) == 1 and matches[0] == target.original and saleable_equipment(matches[0])
+
+
+def receipt_matches(target, reply, record):
+    """Reject contradictory fields even if a fresh bag happens to show the expected delta."""
+    def matches(field, expected):
+        return field not in reply or wire_uint(reply[field]) == expected
+
+    if isinstance(target, CompanionTarget):
+        # HorseMediator 30389/30390 and PetMediator 32582/32583 echo the
+        # individual. A nickname suffix is not part of the instance key.
+        if "entityId" in reply and companion_id(reply) != target.entity:
+            return False
+        return not target.player or (matches("status", target.player) and matches("pNum", target.player))
+    if isinstance(target, Craft):
+        return target.receipt_matches(reply, record)
+    if isinstance(target, Dismantle):
+        # DismantleMediator 35644 removes this individual from the bag.
+        return "entityId" not in reply or reply["entityId"] == target.entity
+    if not isinstance(target, (PropSale, InventoryTarget)):
+        return True
+    if not matches("itemId", target.item_id):
+        return False
+    if "totalSpirit" in reply:
+        total = wire_uint(reply["totalSpirit"], MAX_EXACT)
+        if total is None or total != soul_balance(record):
+            return False
+    # BackPackMediator 30770 uses the sold instance and final balance.
+    if isinstance(target, PropSale):
+        return matches("bagType", 1) and reply.get("entityId", "") == ""
+    if target.equipment:
+        return matches("bagType", 0) and ("entityId" not in reply or reply["entityId"] == target.entity)
+    # BackPackMediator 30767 defaults a missing/zero useNum to one.
+    return matches("pNum", target.player) and wire_uint(reply.get("useNum", 1)) in (0, 1)
 
 
 def change_observed(target, record):
@@ -433,6 +477,4 @@ def change_observed(target, record):
                 [r for r in original["rows"] if r["qualityCode"] not in target.qualities] == bag["rows"])
     if not target.equipment:
         return matching_quantity(record, target.item_id) == target.quantity - 1
-    bag = record.get("equipsBag")
-    return (project_bag(bag, equipment=True) is not None
-            and all(entity_key(row) != target.entity for row in bag_rows(bag)))
+    return removed_one(record, target.members, target.entity, target.item_id)

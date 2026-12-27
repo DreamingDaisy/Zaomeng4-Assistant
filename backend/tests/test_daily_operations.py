@@ -965,6 +965,12 @@ class DailyOperationsTests(unittest.TestCase):
                     resources['quotas']=[dict(id=qid,poolId=rule['quotaPool'],period=rule.get('quotaPeriod','daily'),used=0,remaining=limit,limit=limit)]
                 def send(r,b):return {'code':200,'drops':{'id':b['mid'],'copyId':123,'newDrops':[{'monsterId':1,'index':0,'item':{'102000015':[1,2]}}]}} if r==CREATE else {'code':200}
                 t=MaterialTrial(rules=d.RULES);rid=str(uuid.uuid4());req=dict(runId=rid,mapId=mid,doNotClear=False,allowPointCurrency=False)
+                if rule.get('continuation'):
+                    with self.assertRaisesRegex(ValueError, 'continuation'):
+                        t.begin(req,send,resources)
+                    previous=str(uuid.uuid4())
+                    self.assertEqual(t.begin(dict(req,runId=previous,mapId=rule['previousMap']),send,resources)['status'],'entered')
+                    self.assertEqual(t.settle(previous,send)['status'],'confirmed')
                 self.assertEqual(t.begin(req,send,resources)['status'],'entered');self.assertEqual(t.settle(rid,send)['status'],'confirmed')
 
     def test_wanted_overview_reads_both_groups_once_and_never_acts(self):
@@ -998,12 +1004,12 @@ class DailyOperationsTests(unittest.TestCase):
         with self.assertRaises(d.Condition):wanted(job('RCP-018',ctx=ctx),True)
         self.assertEqual(ctx.calls[-1],('scene.taskHandler.lookupShenYuWantedTask',{'force':0}))
 
-    def test_wanted_used_up_with_omitted_choices_keeps_completed_status(self):
+    def test_wanted_used_up_with_omitted_choices_reports_quota_not_handover(self):
         from daily_quests import wanted
         j=job('RCP-017')
         j.ctx.reply=lambda *_:dict(code=200,taskList=dict(wantedDayNum=5,completeList=[]))
         with self.assertRaises(d.Condition) as error:wanted(j)
-        self.assertEqual(error.exception.outcome,'AlreadyCompleted')
+        self.assertEqual(error.exception.outcome,'NoAvailableAttempts')
 
     def test_single_wanted_exact_after_list_changes(self):
         for definition,key,other in [("QUEST-WANTED",10031,10032),("QUEST-SHENYU",11002,11001)]:
@@ -1042,7 +1048,10 @@ class DailyOperationsTests(unittest.TestCase):
             j=job("QUEST-WANTED","quest",values={"taskId":10031},options=options(taskAction=action))
             j.ctx.reply=lambda *_:dict(code=200,items=[],taskList=dict(taskIdList=[10032,10031],wantedDayNum=0,completeList=[]))
             hits=[]
-            j.battle=lambda phases,entrance=0:hits.append(phases)
+            def battle(phases,entrance=0):
+                hits.append(phases)
+                j.ctx.record['task']['curTasks']=[dict(taskId=10031,taskState=1)]
+            j.battle=battle
             j.prepare()
             result=j.execute(0,str(uuid.uuid4()))
             self.assertEqual(result["status"],"confirmed",result)

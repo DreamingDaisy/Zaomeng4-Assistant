@@ -17,7 +17,7 @@ public sealed record QuestLocation(int Id,string Name)
 {
     public override string ToString()=>$"{Name} #{Id}";
 }
-public sealed record QuestReward(int RewardId,string Group,int Souls,int Experience,QuestPrize[] Items,string TaskName,int? DungeonId=null,QuestLocation[]? Locations=null)
+public sealed record QuestReward(int RewardId,string Group,int Souls,int Experience,QuestPrize[] Items,string TaskName,int? DungeonId=null,QuestLocation[]? Locations=null,QuestLocation? NextRoom=null)
 {
     private static readonly Lazy<Dictionary<int,QuestReward>> catalog=new(()=>
         LocalGameTables.Read<Dictionary<int,QuestReward>>("quest-rewards"));
@@ -37,11 +37,13 @@ public sealed record QuestReward(int RewardId,string Group,int Souls,int Experie
     {
         if(Locations is not {Length:>0} spots || spots[0].Id!=DungeonId)return "任务地点待核";
         if(manual)return $"参考地点  {spots[0]} · 需在游戏内手动完成目标";
+        if(NextRoom!=null)return $"任务地点  {spots[0]} → {NextRoom}（两段）";
         if(spots.Length==1)return $"任务地点  {spots[0]}";
         return $"任务地点  {spots[0]}（执行） · 其他候选  "+string.Join("、",spots.Skip(1));
     }
     public string Search=>string.Join(" ",Items.Select(i=>$"{i.Name} {i.Id}"));
-    public string PlaceSearch=>string.Join(" ",(Locations??[]).Select(loc=>loc.ToString()));
+    public string PlaceSearch=>string.Join(" ",(Locations??[]).Select(loc=>loc.ToString()))+
+        (NextRoom==null?"":" "+NextRoom);
 }
 
 public sealed record CaptureBounds(int[] Minimum,int[] Maximum)

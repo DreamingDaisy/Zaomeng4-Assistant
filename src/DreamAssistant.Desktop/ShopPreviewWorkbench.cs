@@ -120,12 +120,6 @@ public partial class MainWindow
                 }
                 done++;
                 view = next;
-                if (next.Souls is long balance && shop.Id == "souls")
-                {
-                    var updated = AccountState.Resources?.Observations.ToDictionary(k => k.Key, v => v.Value) ?? [];
-                    updated["souls"] = new(balance, next.ObservedAt);
-                    accountSession.TryUpdateResources(context, updated);
-                }
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException

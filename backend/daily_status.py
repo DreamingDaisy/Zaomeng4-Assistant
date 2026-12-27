@@ -1,10 +1,11 @@
 """Read-only views of the seven V59.6 events on the selected save."""
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 from activity_calendar import blocked, CHINA, YX_START, YX_DAYS
 from inventory_projection import MAX_ROWS, project_bag, project_weekly_shop_purchases, uint
 from daily_runtime import Condition, Uncertain, config
-from resource_projection import MAX_EXACT, history_counts, wire_uint, weekly_used, JILE_LIMIT
+from resource_projection import MAX_EXACT, history_counts, wire_uint, free_weekly_used, JILE_LIMIT
 
 THEMES = {int(row['id']): row for row in config('dungeonthemelist')}
 THEME_MAPS = tuple(map(int, THEMES[1]['dungeonAll'].split(';')))
@@ -43,22 +44,52 @@ def weekend_observed_at(ctx):
     return wire_uint(stamp, MAX_EXACT)
 
 
-def weekend_effects(data, now, observed_at=None):
-    """Return the verified effects, and whether a weekend marker was ambiguous."""
+@dataclass(frozen=True)
+class WeekendEffects:
+    active: tuple[str, ...]
+    expired: tuple[str, ...]
+    ambiguous: bool
+    refresh_after_ms: int | None = None
+
+    @property
+    def complete(self):
+        return not self.ambiguous and len(self.active) == len(WEEKEND_COMPONENTS)
+
+    def summary(self):
+        missing = [name for name in WEEKEND_COMPONENTS.values()
+                   if name not in self.active and name not in self.expired]
+        parts = []
+        if self.active:
+            parts.append('、'.join(self.active)+'生效中')
+        if self.expired:
+            parts.append('、'.join(self.expired)+'已过期')
+        if missing:
+            parts.append('、'.join(missing)+'未核实')
+        if self.ambiguous:
+            parts.append('加成编号或剩余时间有疑问')
+        return '，'.join(parts)+'。'
+
+
+def inspect_weekend(data, now, observed_at=None):
+    """Audit the three independent effects. Duplicate IDs never fill a missing component."""
     buffs = data.get('buffs', [])
     if not isinstance(buffs, list):
-        return (), True
+        return WeekendEffects((), (), True)
     current = int(now.timestamp()*1000)
     origin = wire_uint(observed_at if observed_at is not None else data.get('time'), MAX_EXACT)
-    active = set()
+    active, expired = set(), set()
     ambiguous = False
+    refresh_after_ms = None
     for buff in buffs:
         if not isinstance(buff, dict):
+            ambiguous = True
             continue
         raw = wire_uint(buff.get('buffId'))
         identity = WEEKEND_RUNTIME.get(raw, raw)
         config = wire_uint(buff.get('configId'))
         if identity not in WEEKEND_COMPONENTS and config not in WEEKEND_COMPONENTS:
+            if not identity and not config:
+                ambiguous = True
             continue
         if ('configId' in buff and config not in WEEKEND_COMPONENTS or
                 'buffId' in buff and 'configId' in buff and identity != config):
@@ -75,28 +106,51 @@ def weekend_effects(data, now, observed_at=None):
             ambiguous = True
             continue
         if end == 0:
+            expired.add(identity)
             continue
         # MainMediator.onTimer (11577) advances the remaining milliseconds
         # (5089, 18785). Older scene snapshots can also carry epoch millis.
         if end < 946684800000:
-            if end > 86400000 or not origin or origin > current+60000:
+            if end > 86400000 or not origin or origin < 946684800000 or origin > current+60000:
                 ambiguous = True
                 continue
             end += origin
         if end > current:
             active.add(identity)
-    return tuple(name for key, name in WEEKEND_COMPONENTS.items() if key in active), ambiguous
+            # The first change can turn three active effects into a partial
+            # set. Never restart the two-hour window on a later page read.
+            remaining = min(end - current, 7_200_000)
+            if refresh_after_ms is None or remaining < refresh_after_ms:
+                refresh_after_ms = remaining
+        else:
+            expired.add(identity)
+    def names(keys):
+        return tuple(name for key, name in WEEKEND_COMPONENTS.items() if key in keys)
+    return WeekendEffects(names(active), names(expired-active), ambiguous, refresh_after_ms)
+
+
+def weekend_effects(data, now, observed_at=None):
+    effects = inspect_weekend(data, now, observed_at)
+    return effects.active, effects.ambiguous
 
 
 def weekend(record, now, windows, observed_at=None):
     key = 'BTN-370062323'
-    active, ambiguous = weekend_effects(record, now, observed_at)
-    if active:
-        return status(key, 'active', '双倍加成生效中', '已核实周末加成生效中（'+'、'.join(active)+'），不重复领取。')
-    if now.astimezone(CHINA).isoweekday() < 5 or closed(windows, 'weekend-buff', now):
-        return status(key, 'closed', '今日未开放', '周五至周日开放。')
-    if ambiguous:
-        return unknown(key, '周末加成状态或剩余时间无法核实，请重新同步。')
+    effects = inspect_weekend(record, now, observed_at)
+    timer = {} if effects.refresh_after_ms is None else {'refreshAfterMs': effects.refresh_after_ms}
+    if effects.complete:
+        return status(key, 'active', '双倍加成生效中', effects.summary()+'无需重复领取。', **timer)
+    condition = blocked(windows, 'weekend-buff', now)
+    if now.astimezone(CHINA).isoweekday() < 5 or (condition and condition[0] == 'NotOpen'):
+        return status(key, 'closed', '今日未开放', '周末双倍仅在周五至周日的活动期内开放。')
+    if effects.active or effects.ambiguous:
+        badge = '加成待核对' if effects.ambiguous else '部分加成生效'
+        return status(key, 'unknown', badge, effects.summary()+'已暂停领取，请同步存档后核对。',
+                      claimBlocked=True, **timer)
+    if condition:
+        return status(key, 'unknown', '档期待核对', condition[1], claimBlocked=True)
+    if effects.expired:
+        return status(key, 'unknown', '加成已过期', effects.summary()+'当前能否再次领取以游戏内为准。')
     return unknown(key, '未发现有效加成，无法确认今天是否已领取。')
 
 
@@ -317,7 +371,7 @@ def current_events(ctx, now):
                reason[1]) if reason else quota('372070188', cleared, 8, '目标', '已完成前 8 关。' if cleared is not None and cleared >= 8
               else f'下一关为第 {cleared+1} 关。' if cleared is not None else ''),
         unknown('372263364', '周账本与本周已确认领奖次数冲突，请重新同步。', JILE_LIMIT)
-        if record.get('weeklyConflict') else quota('372263364', weekly_used(record, 2173), JILE_LIMIT, '本周', '极乐试炼每周可获得 5 次免费奖励。'),
+        if record.get('weeklyConflict') else quota('372263364', free_weekly_used(record, 2173), JILE_LIMIT, '本周', '极乐试炼每周可获得 5 次免费奖励。'),
         quota('RCP-014', sum(ledger.get(mid, 0) for mid in THEME_MAPS) if ledger is not None else None,
               3, '今日', f'本期主题 {theme}，所有主题共享次数。' if theme in THEMES else '轮换主题未核实，所有主题共享次数。'),
         weekend(record, now, windows, weekend_observed_at(ctx)),

@@ -81,7 +81,10 @@ def fight(j,pet=False):
         outcome,detail=rejected_condition(reply);j.details.append(detail)
         raise Condition(outcome,reply['code'])
     if pet and wire_integer(reply.get('type',0)) in (1,2):
-        j.details.append('己方或对方缺少出战宠物，未进入斗宠战斗。')
+        # PetPkChallengeMediator.backFightFunction stops on either business
+        # response even when the outer request completed with code 200.
+        j.repeat_blocked=True
+        j.details.append('己方或对方缺少出战宠物，未进入斗宠战斗，已停止本批挑战。')
         raise Condition('ConditionNotMet')
     j.confirmed_parts+=1
     # Native shortcuts0x4ba96b/0x4c1ec7 have no settlement sleep here.

@@ -974,7 +974,13 @@ request produced JSON code 500. The verified JSON request produced code 200 and
 a connector whose pinned TLS/Pomelo handshake also succeeded. These checks used
 only the fixed synthetic routing UID 1, with no real account or authorization.
 
-The transport therefore sends this routing request as JSON. Response decoding
+Connections start with no cached protocol tables (protoVersion 0). Only the
+current handshake's client and server tables enable protobuf for the routes
+they describe. The packaged schema samples are for offline checks. The route
+dictionary only shortens route names. It does not change the body format.
+Neither a failed request nor a timeout triggers a format change or replay.
+
+The transport sends the gate routing request as JSON. Response decoding
 recognizes bounded JSON objects even for advertised proto routes; non-JSON data
 still uses the negotiated protobuf schema. Malformed, duplicate, oversized,
 over-nested and nonfinite JSON values are rejected. Account authorization or
