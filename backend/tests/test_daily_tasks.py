@@ -23,8 +23,8 @@ class DailyTests(unittest.TestCase):
                 self.assertEqual(calls,[(route,body)]);self.assertEqual(result['status'],'confirmed')
         self.assertEqual((Path(__file__).resolve().parents[2] / 'backend/daily-workflows.json').read_bytes(),(Path(__file__).resolve().parents[2] / 'src/DreamAssistant.Core/Data/daily-workflows.json').read_bytes())
 
-    def test_both_liveness_orders_keep_source_difference(self):
-        for key,ids in [('liveness-recipe',list(range(1,16))),('liveness-shortcut',list(range(1,16))+[17,16])]:
+    def test_both_liveness_orders_cover_all_tasks(self):
+        for key,ids in [('liveness-recipe',list(range(1,16))+[17,16]),('liveness-shortcut',list(range(1,16))+[17,16])]:
             calls=[];worker=DailyTasks();execution=str(uuid.uuid4())
             for i in range(len(FLOWS[key]['steps'])):worker.execute(request(key,i,execution),lambda r,p:(calls.append((r,p)) or {'code':200}))
             self.assertEqual([p['id'] for r,p in calls if r.endswith('getLivenessPoint')],ids)
@@ -74,6 +74,48 @@ class DailyTests(unittest.TestCase):
         for raw in [{},{'items':None},{'items':[{'id':1,'count':True}]},{'items':[{'id':1,'count':10001}]}]:self.assertIsNone(rewards(raw,'reward'))
         self.assertEqual(rewards({'items':[],'addItems':[{'id':1,'count':100}]},'reward')[0]['quantity'],100)
         self.assertEqual(rewards({'items':[],'equips':[{'id':1}]},'reward')[0]['quantity'],1)
+
+    def test_mixed_grant_fields_count_once_in_both_chests_gifts_and_dice(self):
+        item=dict(id=110000001,count=1)
+        for key in ('time-gift','vip-daily','grid-dice','liveness-recipe','liveness-shortcut'):
+            worker=DailyTasks()
+            eid=str(uuid.uuid4())
+            step=17 if key.startswith('liveness-') else 0
+            for n in range(step):
+                worker.execute(request(key,n,eid),lambda *_:dict(code=200))
+            receipt=dict(code=200,items=[item],give=[dict(id='110000001',count='1')],
+                         addItems=[dict(item=item)],addItem=item,itemId=110000001,itemNum=1,
+                         equips=None,shows=[item],newItem=[dict(id=110000001,count=51)])
+            req=request(key,step,eid)
+            result=worker.execute(req,lambda *_:receipt)
+            self.assertEqual(result['status'],'confirmed')
+            self.assertEqual([(r['itemId'],r['quantity']) for r in result['rewards']],[(110000001,1)])
+            self.assertFalse(result.get('partialDropDetails'))
+            self.assertEqual(worker.execute(req,lambda *_:self.fail('replay')),result)
+
+    def test_unknown_optional_empty_and_bad_reward_fields_are_distinct(self):
+        for fields,known in (({},False),(dict(items=None),False),(dict(items={}),False),
+                             (dict(items=[]),True),(dict(items=[],equips=None),True),
+                             (dict(items=None,equips=[]),True),(dict(items=[None]),False),
+                             (dict(newItem=[dict(id=1,count=200)]),False)):
+            events=[]
+            worker=DailyTasks(lambda event,**kw:events.append((event,kw)))
+            result=worker.execute(request('time-gift'),lambda *_:dict(code=200,**fields))
+            self.assertEqual(result['rewards'],[] if known else None)
+            self.assertEqual(any(e=='DailyGrantReview' for e,_ in events),not known)
+
+    def test_diagnostics_keep_causes_and_discard_raw_fields(self):
+        events=[]
+        worker=DailyTasks(lambda event,**kw:events.append((event,kw)))
+        raw=dict(code=200,items=[dict(id=110000001,count=1)],privateKey=[dict(secret='do-not-log')],
+                 shows=[dict(id=110000001,count=2)])
+        result=worker.execute(request('vip-daily'),lambda *_:raw)
+        self.assertEqual(result['unknownRewardParts'],1)
+        self.assertIn('不一致',result['detail'])
+        self.assertEqual({kw['reason'] for e,kw in events if e=='DailyGrantReview'},
+                         {'display-mismatch','unknown-structure'})
+        for token in ('privateKey','do-not-log'):
+            self.assertNotIn(token,json.dumps([result,events]))
 
     def test_fixed_route_allowlist_and_actual_codec(self):
         client,_=b.load_schemas();codec=b.RequestCodec(client)

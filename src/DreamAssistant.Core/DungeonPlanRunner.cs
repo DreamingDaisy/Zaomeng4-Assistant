@@ -129,6 +129,7 @@ public static class DungeonExecutionCatalog
         new ExecutableDungeon(372399749,600,"噩梦天禄金山", StaminaCost: 60),
         new ExecutableDungeon(372506273,601,"噩梦伏龙宝树", StaminaCost: 60, ContinuationMaps: [10400]),
         new ExecutableDungeon(372506494,602,"噩梦金蟾宝宫", StaminaCost: 60),
+        new ExecutableDungeon(597000603,603,"噩梦魔音幽谷", StaminaCost: 60),
         new ExecutableDungeon(369431643,2068,"两只老虎", QuotaLimit: 3, QuotaPool: "quota:2068,2069,2070,2071,2072,2073,2074,2075,2076,2077,2078,2079,2116,2117,2118,2119"),
         new ExecutableDungeon(369431644,2069,"天河双鱼", QuotaLimit: 3, QuotaPool: "quota:2068,2069,2070,2071,2072,2073,2074,2075,2076,2077,2078,2079,2116,2117,2118,2119"),
         new ExecutableDungeon(369431645,2070,"千年守望", QuotaLimit: 3, QuotaPool: "quota:2068,2069,2070,2071,2072,2073,2074,2075,2076,2077,2078,2079,2116,2117,2118,2119"),
@@ -276,7 +277,7 @@ public static class DungeonExecutionCatalog
         if (task.Settings.AllowActivityItems && map.MapId!=2139) return "只有仙境危机可配置蟠桃篮。";
         if (task.Settings.RepeatMode is not ("fixed" or "manual" or "available")) return "重复方式无效。";
         if (task.Settings.RepeatMode == "available" && map.StaminaCost == 0 && map.QuotaLimit == 0 && map.ActivityOperation=="") return "本组关卡没有可计算的资源次数上限，请选择固定次数或手动停止。";
-        if (task.Settings.RepeatCount is < 1 or > 10000) return "固定刷取次数需为 1～10000 次。";
+        if (task.Settings.RepeatMode == "fixed" && task.Settings.RepeatCount is < 1 or > 10000) return "固定刷取次数需为 1～10000 次。";
         if (task.Settings.PointBudget < 0) return "点券支出上限不能为负数。";
         if (task.Settings.AllowPointCurrency && !DungeonPointCosts.Supports(map)) return "本功能没有已核对的点券追加次数规则，请关闭点券选项。";
         if (task.Settings.AllowPointCurrency && task.Settings.PointBudget == 0) return "启用点券后，请设置本任务的点券支出上限。";
@@ -488,7 +489,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
         { var rows=state.Tasks.ToArray(); rows[index]=update(rows[index]); state=state with { Tasks=rows }; }
         Task Wait(int ms, CancellationToken token) => delay is null ? Task.Delay(ms,token) : delay(ms,token);
         MaterialRunRecord? current = null;
-        bool feeReserved=false,beginSent=false;
+        bool feeReserved=false,beginSent=false, awaitingEntry=false;
         bool incomplete = false;
         var unresolved=new HashSet<string>();
         // Shortcuts and plan rows share an operation. Only remember a terminal
@@ -504,6 +505,9 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
             return operation switch
             {
                 "league-health" or "league-magic" or "league-drop" or "league-attack" => "league-buff",
+                // Both entries claim the same liveness ledger. A refresh of the
+                // save cannot prove that a timed-out claim was never applied.
+                _ when DailyExecutionCatalog.IsLiveness(operation) => "liveness",
                 "quest-wanted" => "wanted",
                 "quest-shenyu" => "wanted-shenyu",
                 _ => operation
@@ -580,6 +584,8 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(operation=="forum"?300:120));
                         var reply=await dailyBackend!.ExecuteAsync(flow,step,invocation,id,timeout.Token);
                         if(reply.RunId!=id || reply.Workflow!=flow.Key || reply.Step!=step || reply.Status is not ("confirmed" or "rejected" or "uncertain") || !DailyHistory.Valid(new(id,flow.Name,1,1,reply.Status=="confirmed"?1:0,"running",Kind:"daily",DailySteps:[new(id,spec.Name,reply.Status,reply.Code,reply.Rewards,reply.Outcome,reply.PointsSpent,reply.PointStatus,reply.UnknownRewardParts,reply.Costs,reply.Detail,reply.Gains,reply.QuestReceipt)])))throw new InvalidDataException("日常回复未能核对。");
+                        if(!reply.ValidLivenessState(flow.Key))
+                            throw new InvalidDataException("活跃核对状态与操作不符。");
                         if(reply.Outcome=="NoMatchingWanted" &&
                             (operation is not ("wanted" or "wanted-shenyu") || reply.StopSameOperation))
                             throw new InvalidDataException("悬赏状态与操作不符。");
@@ -693,10 +699,10 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                             }
                         }
                         // Each star has its own free attempt. Exhausting one does not exhaust the others.
-                        bool independentTargets=DailyExecutionCatalog.IsAllGuardian(tasks[index]) ||
+                        bool independentTargets=(operation=="quest-daily" && reply.Code==0) || DailyExecutionCatalog.IsAllGuardian(tasks[index]) ||
                             tasks[index].DefinitionId=="RCP-001" ||
                             DailyExecutionCatalog.Definition(tasks[index])?.Operation=="three-stars";
-                        if(reply.Status=="rejected" && (operation=="survival" || reply.Outcome is "PetTeamRequired" or "PetTeamInvalid" or "Partial" or "StateUnverified" or "SelectionUnavailable" or "NotOpen" ||
+                        if(reply.Status=="rejected" && !reply.ContinueLiveness && (operation=="survival" || reply.Outcome is "PetTeamRequired" or "PetTeamInvalid" or "Partial" or "StateUnverified" or "SelectionUnavailable" or "NotOpen" ||
                             reply.Outcome=="NoAvailableAttempts" && !independentTargets))
                         { Publish();break; }
                         if(reply.Status=="rejected" && reply.Outcome is "InsufficientResources" or "PermissionRequired")
@@ -807,8 +813,24 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         if(phaseMap.ExpectedPointCost>0) { UpdateTask(index,t=>t with { UnknownPointCharges=t.UnknownPointCharges+1 });feeReserved=true; }
                         state=state with { Stage="正在进入 · "+phaseMap.Name };Publish();
                         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                        // A stop requested by the entering notification is still pre-submit.
+                        // A linked second phase must finish a route already entered.
+                        if (phase == 0 && StopRequested)
+                        {
+                            const string stopped = "已在入场前停止，本轮未提交。";
+                            current=current with { EndedAt=DateTimeOffset.UtcNow, Status="rejected", Stage="ended",
+                                Attempted=false, Reason=stopped, PointsSpent=0, PointStatus="free" };
+                            UpdateTask(index,t=>t with { Attempts=t.Attempts-1, Status="stopped", EndReason=stopped,
+                                UnknownPointCharges=t.UnknownPointCharges-(feeReserved?1:0) });
+                            feeReserved=false;
+                            storeRound(current);
+                            state=state with { Status="stopped",Reason=stopped };
+                            goto End;
+                        }
                         beginSent=true;
+                        awaitingEntry=true;
                         var entered=await backend.BeginAsync(phaseMap,current.RunId,timeout.Token);
+                        awaitingEntry=false;
                         if (entered.RunId != current.RunId) throw new InvalidDataException("运行标识不匹配。");
                         current=current with { PointsSpent=entered.PointsSpent,PointStatus=entered.PointStatus };
                         UpdateTask(index,t=>t with { PointsSpent=checked(t.PointsSpent+(entered.PointsSpent??0)),UnknownPointCharges=t.UnknownPointCharges-(feeReserved?1:0)+(entered.PointStatus=="unknown"?1:0) });
@@ -890,20 +912,21 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
             if (StopRequested && state.Reason!=ExecutionCapacity.LimitReason)
                 state=state with {Reason="已按请求停止，未继续后续操作。"};
         }
-        catch (SessionHistoryFullException ex)
+        catch (SessionHistoryFullException ex) when (current is not { EndedAt: null } || awaitingEntry)
         {
             // Only the explicit pre-submission refusal can release a pending reservation.
+            bool notSubmitted = awaitingEntry && current is { EndedAt:null, PhaseIndex:1 };
             if (current is { EndedAt:null })
             {
                 current=current with { EndedAt=DateTimeOffset.UtcNow, Status="rejected", Stage="ended",
-                    Reason=ex.Message, PointStatus="free", PointsSpent=0 };
+                    Attempted=!awaitingEntry, Reason=ex.Message, PointStatus="free", PointsSpent=0 };
                 storeRound(current);
             }
             UpdateTask(state.TaskIndex,t =>
             {
                 var pending=t.DailySteps?.LastOrDefault() is { Status:"pending" } step ? step : null;
                 return t with { Status="stopped", EndReason=ex.Message,
-                    Attempts=t.Attempts-(pending==null ? 0 : 1),
+                    Attempts=t.Attempts-(pending!=null || notSubmitted ? 1 : 0),
                     DailySteps=pending==null ? t.DailySteps : t.DailySteps!.SkipLast(1).ToArray(),
                     UnknownPointCharges=t.UnknownPointCharges-(feeReserved || pending?.PointStatus=="pending" ? 1 : 0) };
             });
@@ -932,6 +955,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
             UpdateTask(state.TaskIndex,t=>t with {EndReason=t.EndReason??state.Reason});
         state=state with { EndedAt=DateTimeOffset.UtcNow,Stage=state.Status switch {
             "completed" when state.Tasks.All(ExecutionPresentation.IsSkipped) => ExecutionPresentation.Progress(state),
+            "partial" when ExecutionPresentation.MissingLivenessChecks(state)>0 => ExecutionPresentation.Progress(state),
             "completed"=>"方案已完成","partial"=>"方案部分完成","stopped"=>"已停止",
             "rejected" when state.Tasks[state.TaskIndex].Status=="not-started" => "副本预检未通过，未开始",
             _=>"执行已停止，需要核对"

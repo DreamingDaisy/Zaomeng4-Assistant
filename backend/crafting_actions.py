@@ -183,7 +183,9 @@ def mark_product(target, record, view, targets):
     for raw, row in zip(bag_rows(record["equipsBag"]), view["equipment"]["rows"], strict=True):
         if raw["entityId"] == key:
             row["crafted"] = True
-            if target.selected and row.get("instanceToken") and row["locked"] is False:
+            # A material identity is not authorization to dismantle its product.
+            if (target.selected and view.get("saleProtected") is False and
+                    row.get("instanceToken") and row["locked"] is False):
                 action = uuid4().hex
                 targets[action] = Dismantle(key, deepcopy(raw), gear_members(record))
                 row["dismantleKey"] = action

@@ -7,7 +7,7 @@ public static class ShopPreviewChecks
         check("shop_all_item_types_and_descriptions_match_local_catalog",()=>
         {
             var offers=ShopPreviewCatalog.Offers;
-            Require(offers.Select(o=>o.ItemId).Distinct().Count()==72 &&
+            Require(offers.Select(o=>o.ItemId).Distinct().Count()==73 &&
                 offers.All(o=>o.IconId>0 && o.Category is "材料" or "制作书" or "其他道具" or "宝石" && !string.IsNullOrWhiteSpace(o.Description) &&
                     o.Description!="暂无说明" && o.Matches(o.Category)));
             Require(offers.Count(o=>o.Category=="宝石")==16 && offers.Single(o=>o.ItemId==100201201).Description=="生命 · 配置值 300");
@@ -17,8 +17,8 @@ public static class ShopPreviewChecks
         check("shop_preview_preserves_store_partitions_offer_ids_and_prices", () =>
         {
             var offers = ShopPreviewCatalog.Offers;
-            Require(ShopPreviewCatalog.SourceDate == new DateOnly(2026, 12, 21));
-            Require(offers.Count == 96 && offers.Count(o => o.Shop == "souls") == 39 &&
+            Require(ShopPreviewCatalog.SourceDate == new DateOnly(2026, 12, 28));
+            Require(offers.Count == 97 && offers.Count(o => o.Shop == "souls") == 39 &&
                 offers.Count(o => o.Shop == "mid-autumn") == 37 && offers.Count(o => o.Shop == "theme") == 20);
             Require(offers.Single(o => o.Id == 4101) is { Shop: "mid-autumn", Price: 160, Quantity: 1 });
             Require(offers.Single(o => o.Id == 13007) is { Shop: "theme", Price: 810, PurchaseLimit: 1, YiPanFlag: true });
@@ -67,6 +67,12 @@ public static class ShopPreviewChecks
             Require(offer.ExchangeBlocker(bag, 2, now) != null);
             Require(offer.ExchangeBlocker(bag with { WeeklyShopPurchases=null }, 1, now) != null);
             Require(offer.ExchangeBlocker(bag with { SaleProtected=true }, 1, now) != null);
+            var protectedBag=bag with { SaleProtected=true, PasswordRequired=true, CraftAndExchangeAvailable=true };
+            Require(offer.ExchangeBlocker(protectedBag,1,now)==null && protectedBag.DisposalBlocked &&
+                offer.ExchangeBlocker(protectedBag with {ShopKeys=null},1,now)!=null &&
+                offer.ExchangeBlocker(protectedBag with {CraftAndExchangeAvailable=false},1,now)!=null &&
+                offer.ExchangeBlocker(protectedBag with {ShopStageAccess=null},1,now)!=null &&
+                offer.ExchangeBlocker(protectedBag with {WeeklyShopPurchases=new Dictionary<uint,uint>{{offer.ItemId,1}}},1,now)!=null);
             Require((offer with { Id=13009 }).ExchangeBlocker(bag, 1, now) != null);
             Require((offer with { Price=81 }).ExchangeBlocker(bag, 1, now) != null);
             Require((offer with { EndsAt=now.AddSeconds(-1) }).ExchangeBlocker(bag, 1, now) != null);
@@ -87,9 +93,15 @@ public static class ShopPreviewChecks
             Require(first.ExchangeBlocker(early,1,now)==null &&
                 cheap.ExchangeBlocker(early,1,now)?.Contains("孤魂岭 Boss 房")==true &&
                 full.ExchangeBlocker(early,1,now)?.Contains("孤魂岭 Boss 房")==true);
-            var passed = early with {ShopStageAccess=new Dictionary<uint,bool>{{1,true},{1025,true}}};
+            var passed = early with {ShopStageAccess=new Dictionary<uint,bool>{{1,true},{603,true},{1025,true}}};
             Require(offers.All(o=>o.StageBlocker(passed)==null));
-            Require(offers.Count(o=>o.StageBlocker(early)!=null)==2 &&
+            var crystal = offers.Single(o=>o.Id==2121);
+            var arena = ShopPreviewCatalog.Categories.Single(x=>x.Id=="arena");
+            Require(crystal is { Shop:"arena", ItemId:179600030, Price:1000, Quantity:1 } &&
+                arena.Balance(passed)==null && arena.Balance(passed with { ArenaCoins = 1022 })==1022 &&
+                crystal.StageBlocker(early)?.Contains("噩梦魔音幽谷")==true &&
+                crystal.StageBlocker(early with {ShopStageAccess=new Dictionary<uint,bool>{{603,false}}})=="需要通关噩梦魔音幽谷后才能兑换。");
+            Require(offers.Count(o=>o.StageBlocker(early)!=null)==3 &&
                 offers.Count(o=>o.StageBlocker(bag)==null)==3);
             var bought = passed with { WeeklyShopPurchases=new Dictionary<uint,uint>{{cheap.ItemId,1}} };
             Require(cheap.ExchangeBlocker(bought,1,now)!=null && full.ExchangeBlocker(bought,1,now)==null);

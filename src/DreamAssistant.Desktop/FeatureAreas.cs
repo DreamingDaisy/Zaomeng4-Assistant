@@ -117,7 +117,8 @@ public partial class MainWindow
                 var text = DailyExecutionCatalog.IsPrepared(task) ? DailyHint(task) :
                     flow is not null ? $"包含 {flow.Steps.Count} 项操作。" : "查看此任务的设置。";
                 items.Add(LibraryCard(definition.Name, "日常任务 · " + definition.Group, text, "配置并加入",
-                    () => EditRecipe(definition), () => EditRecipe(definition, true), PageBadge(r => r.Resolve(task))));
+                    () => EditRecipe(definition), () => EditRecipe(definition, true),
+                    PageBadge(r => RecipeCardStatus(r, definition, task))));
             }
             if (routineGroup == "悬赏任务")
             {
@@ -127,7 +128,7 @@ public partial class MainWindow
                     var task = new TaskInstance { Kind = "quest", DefinitionId = daily ? "QUEST-DAILY" : "QUEST-SIDE" };
                     void Open() => _ = ShowQuestTasksAsync(daily ? "daily" : "side");
                     items.Add(LibraryCard(name, "接取 → 完成 → 交付", "打开任务列表，即可管理接取和交付。",
-                        "读取任务列表", Open, Open, PageBadge(r => r.Resolve(task))));
+                        "读取任务列表", Open, Open, PageBadge(r => r.Resolve(task)), opensList:true));
                 }
             }
         }
@@ -168,7 +169,7 @@ public partial class MainWindow
                         _ => "按当前存档状态执行此项日常任务。"
                     };
                 else if (live is not null)
-                    note = $"包含 {live.Steps.Count} 项操作。" + (live.Key == "liveness-shortcut" ? "另含两项活跃度任务。" : "");
+                    note = $"包含 {live.Steps.Count} 项操作。" + (live.Key == "liveness-shortcut" ? "仅领取已完成任务的活跃度及达标宝箱。" : "");
                 var status = PageBadge(r => draft == null ? r.Resolve(button) : r.Resolve(draft));
                 var card = LibraryCard(button.Name, "单项任务 · " + placement.Group, OnTimeBoatPage ? "" : note,
                     placement.CanQueue ? "配置并加入" : "查看资料",
@@ -188,7 +189,45 @@ public partial class MainWindow
         }
         routineItems.Children.Add(FormGrid(items));
     }
-    private Border LibraryCard(string title, string category, string description, string actionLabel, Action? action, Action startAction, Border? statusBadge = null)
+    // The library opens a picker. Plans and the dialog's Run button always check
+    // the exact selection instead, even when a different route is available.
+    private static BadgeInfo? RecipeCardStatus(QuotaBadgeResolver resolver, TaskDefinition definition, TaskInstance initial)
+    {
+        var status = resolver.Resolve(initial);
+        if (status?.Blocker is not { } reason ||
+            DailyExecutionCatalog.Definition(initial)?.Operation != "dungeon-recipe" ||
+            definition.Fields.FirstOrDefault(f => f is { Key: "target", Type: "choice" }) is not { } target)
+            return status;
+
+        var tier = definition.Fields.FirstOrDefault(f => f is { Key: "mode", Type: "choice" });
+        var candidate = initial.Copy();
+        bool CanSelect() => DailyExecutionCatalog.RouteLimit(candidate) == null &&
+            resolver.Resolve(candidate)?.Blocker == null;
+        foreach (var option in DailyExecutionCatalog.DisplayChoices(initial, target))
+        {
+            if (!option.IsSelectable) continue;
+            candidate.Values["target"] = option.Index;
+            if (tier == null)
+            {
+                if (!CanSelect()) continue;
+            }
+            else
+            {
+                bool found = false;
+                foreach (var mode in DailyExecutionCatalog.DisplayChoices(candidate, tier))
+                {
+                    if (!mode.IsSelectable) continue;
+                    candidate.Values["mode"] = mode.Index;
+                    if (CanSelect()) { found = true; break; }
+                }
+                if (!found) continue;
+            }
+            return new("可改选目标", "muted", $"默认选项暂不可用。{reason.TrimEnd('。')}。请在配置中改选目标或阶数。");
+        }
+        return status;
+    }
+
+    private Border LibraryCard(string title, string category, string description, string actionLabel, Action? action, Action startAction, Border? statusBadge = null, bool opensList = false)
     {
         var body = new DockPanel();
         var header = new WrapPanel();
@@ -210,6 +249,19 @@ public partial class MainWindow
         start.Padding = new(11, 5, 11, 5);
         start.FontSize = 12;
         start.ToolTip = action is null ? "查看此项目的说明。" : readOnlyUseBuild ? "查看当前任务的设置。" : "运行当前任务。";
+        if (statusBadge != null && action != null && !readOnlyUseBuild && !opensList)
+        {
+            string? originalHint = start.ToolTip as string;
+            void UpdateLaunch()
+            {
+                string? blocker = (statusBadge.Tag as BadgeInfo)?.Blocker;
+                start.IsEnabled = blocker == null;
+                start.ToolTip = blocker ?? originalHint;
+            }
+            ToolTipService.SetShowOnDisabled(start, true);
+            refreshPageActions += UpdateLaunch;
+            UpdateLaunch();
+        }
         actions.Children.Add(start);
         if (action is not null)
         {
@@ -235,25 +287,36 @@ public partial class MainWindow
         if (!EditsValid()) return;
         var task = definition.Create(); task.Enabled = true;
         var dialog = new AppDialog(this, "配置任务 · " + definition.Name, 680);
-        var note = Text(runDirect ? "设置完成后即可运行本项。" : "将任务添加到方案「" + Plan.Name + "」。", 12, false, "MutedBrush");
+        var intro = runDirect ? "设置完成后即可运行本项。" : "将任务添加到方案「" + Plan.Name + "」。";
+        var note = Text(intro, 12, false, "MutedBrush");
         note.Margin = new Thickness(0, 0, 0, 20); dialog.Body.Children.Add(note);
         dialog.AddAction("取消", DialogChoice.Cancel);
         void Finish(DialogChoice choice)
         {
             if (!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task)) return;
             if (task.DefinitionId=="RCP-020" && DailyExecutionCatalog.RouteLimit(task)!=null) return;
-            validator.RequireValid(new RoutinePlan { Tasks = [task] }); dialog.Finish(choice);
+            if (CheckPlanInputs(new RoutinePlan { Tasks = [task] })) dialog.Finish(choice);
         }
         var join = Button("加入执行方案", () => Finish(DialogChoice.Primary), !runDirect); join.Margin = new Thickness(8, 0, 0, 0); join.IsDefault = !runDirect; dialog.Actions.Children.Add(join);
         var run = Button("单独启动", () => Finish(DialogChoice.Secondary), runDirect); run.Margin = new Thickness(8, 0, 0, 0); run.IsDefault = runDirect; dialog.Actions.Children.Add(run);
         void CheckTier()
         {
-            if (task.DefinitionId!="RCP-020") return;
-            var reason = DailyExecutionCatalog.RouteLimit(task);
-            join.IsEnabled = run.IsEnabled = reason == null;
-            join.ToolTip = run.ToolTip = reason;
+            var reason = HasInputErrors(task) ? "请修正标红的参数。" : DailyExecutionCatalog.RouteLimit(task);
+            join.IsEnabled = reason == null;
+            join.ToolTip = reason;
+            var gate = reason ?? Badges.Resolve(task)?.Blocker;
+            run.IsEnabled = gate == null;
+            run.ToolTip = gate;
+            note.Text = runDirect && gate != null ? gate : intro;
+            ToolTipService.SetShowOnDisabled(run,true);
         }
         BuildRecipeFields(dialog.Body, task, CheckTier);
+        // NumberEditor keeps the last valid value. Invalid edits do not invoke
+        // its value callback, so observe the bubbled event after field validation.
+        dialog.Body.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) =>
+        {
+            if (HasInputErrors(task) || !join.IsEnabled) CheckTier();
+        }), true);
         CheckTier();
         dialog.ShowDialog();
         inputErrors.RemoveWhere(k => k.StartsWith(task.InstanceId.ToString(), StringComparison.Ordinal));

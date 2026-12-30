@@ -353,6 +353,67 @@ def event_inventory(ctx, now):
     return result
 
 
+def new_year_id(op, now):
+    return 1471 if op == 'newyear-gift' else 1471 + now.astimezone(CHINA).day
+
+
+def new_year_effects(data, now):
+    from activity_calendar import NY_BUFFS
+    day = now.astimezone(CHINA).day
+    expected = NY_BUFFS.get(day)
+    buffs = data.get('buffs', [])
+    if not expected or not isinstance(buffs, list) or len(buffs) > 2048:
+        return None
+    runtime = dict(zip((9900103, 9900203, 9900303), expected))
+    seen = set()
+    for line in buffs:
+        if not isinstance(line, dict):
+            return None
+        raw = wire_uint(line.get('buffId'))
+        key = runtime.get(raw, raw)
+        config_id = wire_uint(line.get('configId'))
+        if key not in expected and config_id not in expected:
+            continue
+        if 'configId' in line:
+            if config_id not in expected or ('buffId' in line and key != config_id):
+                return None
+            key = config_id
+        end = wire_uint(line.get('endTime'), MAX_EXACT)
+        if not end or (end > 86400000 and end <= int(now.timestamp()*1000)):
+            return None
+        seen.add(key)
+    return len(seen)
+
+
+def new_year_status(ctx, op, now, windows):
+    gift = op == 'newyear-gift'
+    key = 'EVENT-1471' if gift else 'EVENT-1472'
+    reason = blocked(windows, op, now)
+    if reason:
+        if reason[0] == 'NotOpen':
+            return status(key, 'closed', '未开放', reason[1])
+        return unknown(key, reason[1], limit=1)
+    active = new_year_id(op, now)
+    record = ctx.record
+    rid = record.get('_id')
+    ledger = record.get('giftList')
+    if not isinstance(rid,str) or not rid or not isinstance(ledger,list) or len(ledger)>10000:
+        return unknown(key, '未读到本存档的活动领取记录，请同步后核对。', 1)
+    marks = [wire_uint(value) for value in ledger]
+    if not all(marks):
+        return unknown(key, '领取记录异常，请刷新存档。', 1)
+    confirmed = getattr(ctx.session,'confirmed_holiday_gifts',set())
+    if active in marks or (rid,active) in confirmed:
+        return status(key,'completed','已领取','本存档已领取当期奖励。',0,1)
+    if not gift:
+        seen = new_year_effects(record,now)
+        if seen == 3:
+            return status(key,'completed','已生效','已核实当日三项元旦加成。',0,1)
+        if seen != 0:
+            return unknown(key,'只读到部分元旦加成，未重复领取。',1)
+    return status(key,'available','未见领取记录','仅处理本期免费奖励，不购买商城商品。',1,1)
+
+
 def current_events(ctx, now):
     record, user = ctx.record, ctx.scene.get('user')
     windows = ctx.session.activity_windows
@@ -365,7 +426,7 @@ def current_events(ctx, now):
         theme = wire_uint(ctx.query('scene.copyHandler.getDungeonThemeList', {}).get('id'))
     except (Condition, Uncertain, TimeoutError):
         pass  # Rotation and shared daily usage are independent observations.
-    return [
+    result = [
         quota('371299709', ledger.get(1014, 0) if ledger is not None else None, 3, '今日', '圣诞跑酷免费次数。'),
         status('372070188', 'closed', '挑战期已结束' if reason[0] == 'EventClosed' else '挑战尚未开放',
                reason[1]) if reason else quota('372070188', cleared, 8, '目标', '已完成前 8 关。' if cleared is not None and cleared >= 8
@@ -378,3 +439,13 @@ def current_events(ctx, now):
         sign(record, user, now, windows),
         gift(ctx, now, windows),
     ]
+    for op in ('newyear-gift','newyear-double'):
+        if op in (windows or {}):
+            result.append(new_year_status(ctx,op,now,windows))
+    if (windows or {}).get('activity-dungeons',{}).get(2081):
+        from activity_calendar import activity_dungeon_blocked
+        reason = activity_dungeon_blocked(windows,2081,now)
+        used = sum(ledger.get(i,0) for i in (2050,2051,2081)) if ledger is not None else None
+        result.append(status('369575154','closed','未开放',reason[1]) if reason else
+                      quota('369575154',used,1,'今日','刑天各入口共享免费次数，不购买次数。'))
+    return result

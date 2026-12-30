@@ -53,7 +53,7 @@ public sealed record CurrentEventLiveStatus(
         int? expected = Id switch
         {
             "371299709" or "RCP-014" => 3, "372070188" => 8, "372263364" => 5,
-            "EVENT-1465" => 10, "EVENT-1468" => 1, "BTN-370062323" => null, _ => -1
+            "EVENT-1465" => 10, "EVENT-1468" or "EVENT-1471" or "EVENT-1472" or "369575154" => 1, "BTN-370062323" => null, _ => -1
         };
         return expected != -1 && State is "available" or "completed" or "active" or "closed" or "unknown" &&
             Completed == (State is "completed" or "active") &&

@@ -172,6 +172,84 @@ class FreeEventTests(unittest.TestCase):
             cal.now.return_value=dt.now.return_value=now
             return j.execute(0,str(uuid.uuid4()))
 
+    def holiday(self,day=1,hour=14,price=-1,prop=199000337):
+        from xml.etree import ElementTree as ET
+        from activity_calendar import new_year_windows,NY_BUFFS
+        entries=[]
+        def add(**fields):
+            entry=ET.Element('RECORD')
+            for key,value in dict(ticket=price,isNeedCode=-1,childId=-1,rewardId=-1,onlyRecord=0,
+                    week='0;1;2;3;4;5;6',roleType='1;2;3;4;5;6;7',**fields).items():
+                ET.SubElement(entry,key).text=str(value)
+            entries.append(entry)
+        add(id=1471,name='2027元旦礼包',type=6,itemType='item',propId=prop,receiveNum=1,
+            shelfTime='2017/8/29-00:00:00',underTime='2027/1/1-23:59:59')
+        for d in range(1,4):
+            add(id=1471+d,name=f'元旦1月{d}号buff',type=1,itemType='buff',propId=-1,receiveNum=-1,
+                buffSceneId=';'.join(map(str,NY_BUFFS[d])),shelfTime=f'{2026 if d==1 else 2027}/1/{d}-13:00:00',
+                underTime=f'2027/1/{d}-17:00:00')
+        actual=windows()
+        new_year_windows(actual,entries,b'<root><r><id>1</id><moreBuffActivityId>1472;1473;1474</moreBuffActivityId></r></root>')
+        self.c.session.activity_windows=actual
+        now=datetime(2027,1,day,hour,tzinfo=CHINA)
+        self.c.record.update(giftList=[],itemsBag=dict(itemCount=2,items=[]),time=int(now.timestamp()*1000))
+        return now
+
+    def test_v597_free_gift_never_uses_the_paid_store_offer(self):
+        now=self.holiday()
+        self.c.reply=lambda *_:dict(code=200,activeId=1471,propId=199000337)
+        self.assertEqual(self.play('EVENT-1471',now)['status'],'confirmed')
+        self.assertEqual(self.play('EVENT-1471',now)['outcome'],'AlreadyCompleted')
+        self.assertEqual(self.c.calls,[('scene.playerHandler.rewardGiftByFree',dict(activeId=1471,pNum=1))])
+
+    def test_v597_fails_closed_when_item_price_or_ledger_changes(self):
+        for kw in (dict(prop=199400020),dict(price=2027),dict(day=2)):
+            self.play('EVENT-1471',self.holiday(**kw))
+        now=self.holiday()
+        for ledger in (None,[1471],[False],{}):
+            self.c.record['giftList']=ledger
+            self.play('EVENT-1471',now)
+        self.c.record.update(giftList=[],itemsBag=dict(itemCount=1,items=[dict(id=149000001,count=1)]))
+        self.play('EVENT-1471',now)
+        self.assertFalse(self.c.calls)
+
+    def test_v597_extra_status_rows_are_distinct_and_shared_quota_is_respected(self):
+        import daily_status
+        now=self.holiday()
+        windows=self.c.session.activity_windows
+        windows["activity-dungeons"]={2081:[("挑战刑天",now-timedelta(days=1),now+timedelta(days=1))]}
+        self.c.record.update(copyHistory=[],giftList=[1471])
+        data=daily_status.current_events(self.c,now)
+        by_id={s["id"]:s["state"] for s in data}
+        self.assertEqual((len(data),len(by_id)),(10,10))
+        self.assertEqual([by_id[i] for i in ("EVENT-1471","EVENT-1472","369575154")],
+                         ["completed","available","available"])
+        for stage in (2050,2051,2081):
+            self.c.record["copyHistory"]=[dict(id=stage,num=1)]
+            self.assertEqual(daily_status.current_events(self.c,now)[-1]["state"],"completed")
+        self.assertEqual(daily_status.current_events(self.c,now+timedelta(days=2))[-1]["state"],"closed")
+
+    def test_v597_new_year_and_weekend_are_separate(self):
+        for day in range(1,4):
+            for hour in (12,17):
+                self.play('EVENT-1472',self.holiday(day,hour))
+            now=self.holiday(day,13)
+            buffs=[dict(buffId=base+day,endTime=60000) for base in (32000,42000,72000)]
+            self.c.record.update(giftList=[451],buffs=buffs[:1])
+            self.play('EVENT-1472',now)
+            self.assertEqual(len(self.c.calls),day-1)
+            self.c.record['buffs']=[]
+            self.c.reply=lambda *_:dict(code=200,buffs=buffs)
+            self.assertEqual(self.play('EVENT-1472',now)['status'],'confirmed')
+            self.assertEqual(self.play('EVENT-1472',now)['outcome'],'AlreadyCompleted')
+        self.assertEqual([body for route,body in self.c.calls],[dict(activeId=i,pNum=1) for i in (1472,1473,1474)])
+
+    def test_v597_wrong_free_gift_receipt_does_not_count(self):
+        now=self.holiday()
+        self.c.reply=lambda *_:dict(code=200,propId=199400020)
+        self.assertEqual(self.play('EVENT-1471',now)['status'],'uncertain')
+        self.assertEqual(len(self.c.calls),1)
+
     def test_sign_today_only_including_unpadded_january(self):
         for offset in (0,1,8,27):
             now = NOW + timedelta(days=offset-1)

@@ -47,7 +47,7 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
     public string? Blocker(GameInventoryReadback bag)
     {
         if (Attempts is < 1 or > CraftingRecipeCatalog.MaxPlannedAttempts) return "请检查计划次数。";
-        if (bag.ProtectionHint is { } protection) return protection;
+        if (bag.CraftAndExchangeHint is { } protection) return protection;
         if (bag.Items == null || bag.Equipment?.Remaining == null || bag.Souls == null) return "请刷新完整背包与灵魂余额。";
         if (!Treasure && bag.Equipment.Remaining < 1) return "装备背包已满。";
         if (!Treasure && Minimums.Count>0)
@@ -61,7 +61,7 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
         if (Treasure && Growth is decimal floor && Recipe.TreasureRange is {} range && !CraftingTargets.GrowthMeets((double)range.MaximumGrowth,floor)) return "成长率目标超过配置上限。";
         if (Formula.SoulCost == null || bag.Souls < Formula.SoulCost) return "本轮灵魂不足或消耗未读取。";
         if (bag.CraftKeys?.GetValueOrDefault(Id) is not { Tokens: not null } ticket ||
-            !Guid.TryParseExact(ticket.Key, "N", out _)) return Treasure ?
+            !Guid.TryParseExact(ticket.Key, "N", out var id) || id == Guid.Empty) return Treasure ?
                 "未找到可用组合，请核对未锁定且强化等级明确为 0 的材料装备并刷新。" : "制作书或材料不足，或背包状态未核实。";
         return null;
     }
@@ -85,9 +85,17 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
         var view = initial;
         int made = 0, removed = 0;
         CraftOutcome End(string reason, bool refresh = false) => new(made, removed, reason, refresh);
+        bool autoDispose = removeMisses && HasTarget;
+        bool AccessChanged(GameInventoryReadback current) =>
+            current.PasswordRequired != initial.PasswordRequired ||
+            current.CraftAndExchangeHint != null || (autoDispose && current.DisposalBlocked);
+        if (autoDispose && (initial.DisposalBlocked || initial.ProtectionHint != null))
+            return End("当前存档不能自动出售或分解，请关闭自动处理后再制作。");
         while (made < Attempts)
         {
             if (stopped()) return End("已停止");
+            if (made > 0 && AccessChanged(view))
+                return End("账号保护状态已变化，已停止后续制作，请刷新后重新确认。", true);
             if (Blocker(view) is string reason) return End(reason);
             var ticket = view.CraftKeys![Id];
             if (Treasure ? made >= sets.Count || !ticket.Tokens.SequenceEqual(sets[made].Select(i => i.InstanceToken))
@@ -97,7 +105,7 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
             var result = await submit(ticket.Key);
             if (result.Status != "completed" || result.Inventory is not { Equipment: not null } next ||
                 next.Save != initial.Save || next.Souls != view.Souls - Formula.SoulCost)
-                return End(result.Status switch { "rejected" => "游戏拒绝制作", "stale" => result.Inventory?.ProtectionHint ?? "背包已变化",
+                return End(result.Status switch { "rejected" => "游戏拒绝制作", "stale" => result.Inventory?.CraftAndExchangeHint ?? "背包或账号状态已变化，请刷新后重新确认",
                     "not-sent" => "未提交制作", _ => "制作结果未确认，请刷新背包" }, true);
             var products = next.Equipment.Rows.Where(i => i.Crafted).ToArray();
             if (products.Length != 1 || products[0].ItemId != Recipe.ResultItemId)
@@ -108,14 +116,14 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
             var evaluation=Treasure ? CraftingTargets.EvaluateTreasure(product,Elements,Growth,Exact) : default;
             string targetReason=Treasure && HasTarget ? " · "+evaluation.Reason : "";
             if(Treasure || HasTarget)report($"第 {made}/{Attempts} 次 · {Recipe.Name} · {ObservedStats(product)}{targetReason}");
+            if (AccessChanged(next))
+                return End("账号保护状态已变化，已保留新产物并停止", true);
             if (!HasTarget) continue;
             var match = Treasure ? evaluation.Match : CraftingTargets.EquipmentMatches(product, Minimums,RequireAll);
             if (match == true) return End("新产物已达标，已停止"+targetReason);
             if (match == null || (Treasure ? !evaluation.Complete : Minimums.Keys.Any(k => !product.Attributes.ContainsKey(k))))
                 return End("属性缺失，已保留新产物并停止");
             if (!removeMisses || stopped()) continue;
-            if (next.DisposalBlocked || next.ProtectionHint!=null)
-                return End("账号保护状态已变化，已保留新产物并停止");
             var key = Treasure ? product.DismantleKey : product.ActionKey;
             if (product.Locked != false || product.InstanceToken == null || key == null ||
                 initial.Equipment!.Rows.Any(i => i.InstanceToken == product.InstanceToken))
@@ -126,6 +134,10 @@ public sealed record CraftRun(CraftingRecipe Recipe, int Variant, int Attempts,
                 after.Save != initial.Save || after.Equipment.Rows.Any(i => i.InstanceToken == product.InstanceToken))
                 return End("未达标产物处理结果未确认，请刷新背包", true);
             removed++;
+            // Ordinary crafting may still be available after disposal rights change.
+            // The original combined confirmation cannot authorize another round.
+            if (AccessChanged(after))
+                return End("账号保护状态已变化，已停止后续制作，请刷新后重新确认。", true);
             view = after;
         }
         return End(HasTarget ? "已到尝试上限，未达标" : "已按计划完成");

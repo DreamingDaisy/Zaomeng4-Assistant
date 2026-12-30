@@ -30,7 +30,7 @@ def sender(calls,reject=None,reward_items=True):
 class CompanionTests(unittest.TestCase):
     def test_all_31_paths_two_modes_repeat_and_exact_order(self):
         self.assertEqual({k:m.SPECIAL_ENTRANCES[k]['phases'] for k in PATHS},PATHS)
-        self.assertEqual(len(m.SUPPORTED_MAPS),320)
+        self.assertEqual(len(m.SUPPORTED_MAPS),321)
         for control,path in PATHS.items():
             for nonclear in (True,False):
                 trial=m.MaterialTrial();calls=[];send=sender(calls);expected=[]
@@ -42,6 +42,7 @@ class CompanionTests(unittest.TestCase):
                         self.assertEqual(result['status'],'confirmed',(control,mid))
                         quantities={d['itemId']:d['quantity'] for d in result['drops']}
                         self.assertEqual(quantities,{102000015:5 if 7002<=mid<=7005 else 1,143100005:1})
+                        self.assertFalse(result['partialDropDetails'], mid)
                         expected += [m.CREATE]+[m.BOSS]*(m.MAP_RULES[mid]['bossNotices']+(7002<=mid<=7005))+[m.FINISH,m.SETTLE]
                         if 7002<=mid<=7005:expected += [m.PET_TRAIN_REWARD]
                         self.assertEqual(trial.settle(req['runId'],lambda *_:self.fail('duplicate settle')),result)

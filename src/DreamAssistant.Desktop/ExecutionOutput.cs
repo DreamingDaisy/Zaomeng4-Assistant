@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Documents;
+using DreamAssistant.Core;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -8,15 +10,25 @@ namespace DreamAssistant.Desktop;
 
 public partial class MainWindow
 {
-    private readonly Queue<(DateTime Time,string Message,bool Warning)> executionOutput=[];
+    private sealed record OutputEntry(DateTime Time, string Message, OutputTone Tone);
+    private static string OutputBrush(OutputTone tone) => tone switch
+    {
+        OutputTone.Success => "SuccessBrush", OutputTone.Review => "WarningBrush",
+        OutputTone.Error => "ErrorBrush", _ => "TextBrush"
+    };
+    private readonly Queue<OutputEntry> executionOutput=[];
     private Window? outputWindow;
     private Action? redrawOutput;
     private bool outputRefreshQueued;
     private const int OutputLimit=2000;
 
-    private void AppendOutput(string message,bool warning)
+    private void AppendOutput(string message,bool warning) =>
+        AppendOutput(message,warning ? OutputTone.Error : OutputTone.Info);
+    private void AppendOutput(string message,OutputTone tone) =>
+        AppendOutput(new OutputEntry(DateTime.Now,message,tone));
+    private void AppendOutput(OutputEntry entry)
     {
-        executionOutput.Enqueue((DateTime.Now,message,warning));
+        executionOutput.Enqueue(entry);
         if(executionOutput.Count>OutputLimit)executionOutput.Dequeue();
         if(redrawOutput==null || outputRefreshQueued)return;
         outputRefreshQueued=true;
@@ -61,7 +73,7 @@ public partial class MainWindow
         title.VerticalAlignment=VerticalAlignment.Center;
         title.Margin=new(0,0,16,0);
         bar.Children.Add(title);
-        var warnings=new CheckBox {Content="只看异常",VerticalAlignment=VerticalAlignment.Center,Margin=new(12,0,0,0)};
+        var warnings=new CheckBox {Content="只看提示和异常",VerticalAlignment=VerticalAlignment.Center,Margin=new(12,0,0,0)};
         var follow=new CheckBox {Content="跟随最新",IsChecked=true,VerticalAlignment=VerticalAlignment.Center,Margin=new(12,0,0,0)};
         DockPanel.SetDock(follow,Dock.Right);bar.Children.Add(follow);
         DockPanel.SetDock(warnings,Dock.Right);bar.Children.Add(warnings);
@@ -77,9 +89,9 @@ public partial class MainWindow
         var count=HelpText("");count.VerticalAlignment=VerticalAlignment.Center;
         footer.Children.Add(count);
         DockPanel.SetDock(footer,Dock.Bottom);layout.Children.Add(footer);
-        var log=new TextBox
+        var log=new RichTextBox(new FlowDocument { PagePadding=new(0), LineHeight=19 })
         {
-            IsReadOnly=true,IsUndoEnabled=false,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,
+            IsReadOnly=true,IsUndoEnabled=false,AcceptsReturn=true,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalContentAlignment=HorizontalAlignment.Stretch,
             VerticalContentAlignment=VerticalAlignment.Top,Padding=new(12),MinHeight=100,
             FontFamily=Resource<FontFamily>("MonoFont"),FontSize=12.5,
@@ -90,20 +102,40 @@ public partial class MainWindow
         viewport.Padding = new(0);
         viewport.CornerRadius = new(8);
         layout.Children.Add(viewport);
+        // Keep existing paragraphs (and selection) on append. Rebuild only
+        // after a filter change, advancing the head when the queue rolls over.
+        var drawn=new Queue<OutputEntry>();
+        (string Query,bool Alerts)? filter=null;
         void Draw()
         {
-            var visible=executionOutput.Where(e=>(warnings.IsChecked!=true || e.Warning) &&
-                e.Message.Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)).ToArray();
-            int start=log.SelectionStart,length=log.SelectionLength;
+            var current=(Query:search.Text.Trim(), Alerts:warnings.IsChecked==true);
+            var visible=executionOutput.Where(e=>(!current.Alerts || e.Tone is OutputTone.Review or OutputTone.Error) &&
+                e.Message.Contains(current.Query,StringComparison.OrdinalIgnoreCase)).ToArray();
             double offset=log.VerticalOffset;
-            string content=string.Join("\r\n\r\n",visible.Select(e=>$"{e.Time:HH:mm:ss}  "+(e.Warning?"[异常]  ":"")+e.Message));
-            if(log.Text!=content)log.Text=content;
-            if(follow.IsChecked==true)log.ScrollToEnd();
-            else
+            var blocks=log.Document.Blocks;
+            if(filter!=current)
             {
-                if(length>0 && start+length<=log.Text.Length)log.Select(start,length);
-                log.ScrollToVerticalOffset(offset);
+                blocks.Clear(); drawn.Clear(); filter=current;
             }
+            while(drawn.Count>0 && (visible.Length==0 || !ReferenceEquals(drawn.Peek(),visible[0])))
+            {
+                blocks.Remove(blocks.FirstBlock!);
+                drawn.Dequeue();
+            }
+            for(int i=drawn.Count;i<visible.Length;i++)
+            {
+                var e=visible[i];
+                var label=e.Tone switch {
+                    OutputTone.Success=>"[成功]  ", OutputTone.Review=>"[提示]  ",
+                    OutputTone.Error=>"[异常]  ", _=>""
+                };
+                var line=new Paragraph(new Run($"{e.Time:HH:mm:ss}  "+label+e.Message)) { Margin=new(0,0,0,12) };
+                line.SetResourceReference(TextElement.ForegroundProperty, OutputBrush(e.Tone));
+                blocks.Add(line);
+                drawn.Enqueue(e);
+            }
+            if(follow.IsChecked==true)log.ScrollToEnd();
+            else log.ScrollToVerticalOffset(offset);
             count.Text=$"显示 {visible.Length:N0} / {executionOutput.Count:N0} 条   ·   本次运行保留最近 {OutputLimit:N0} 条，选中文字可按 Ctrl+C 复制";
         }
         search.TextChanged+=(_,_)=>Draw();

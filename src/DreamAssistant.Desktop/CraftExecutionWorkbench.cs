@@ -68,7 +68,15 @@ public partial class MainWindow
         }
         var dispose = new CheckBox { IsChecked = false, Margin = new Thickness(0, 10, 0, 5),
             Content = treasure ? "自动分解本次未达标法宝（不用保护道具，材料可能损失）" : "自动出售本次未达标装备（无法撤销）" };
-        if (run.HasTarget) dialog.Body.Children.Add(dispose);
+        if (run.HasTarget)
+        {
+            dispose.IsEnabled = !initial.DisposalBlocked && initial.ProtectionHint == null;
+            dialog.Body.Children.Add(dispose);
+            if (!dispose.IsEnabled)
+                dialog.Body.Children.Add(AppDialog.Label(treasure
+                    ? "二级密码保护生效中。本次只合成，未达标的法宝也会保留。"
+                    : "二级密码保护生效中。本次只打造，未达标的装备也会保留。"));
+        }
         dialog.AddAction("取消", DialogChoice.Cancel, isDefault: true);
         dialog.AddAction("确认制作", DialogChoice.Primary, primary: true);
         dialog.ShowDialog();
@@ -90,7 +98,7 @@ public partial class MainWindow
         try
         {
             RefreshMaterialIndicators();
-            var outcome = await run.ExecuteAsync(initial, dispose.IsChecked == true, Send, Stopped, message =>
+            var outcome = await run.ExecuteAsync(initial, dispose.IsEnabled && dispose.IsChecked == true, Send, Stopped, message =>
             {
                 craftProgress = message;
                 AppendOutput(message,false);

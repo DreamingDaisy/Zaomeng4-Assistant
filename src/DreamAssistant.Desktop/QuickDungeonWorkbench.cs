@@ -290,6 +290,8 @@ public partial class MainWindow
             if (DungeonExecutionCatalog.PlanBlocker(plan, RoutineNow) is { } error) { summary.Text = error; return; }
             save.IsEnabled = !range || Plan.Tasks.Count + plan.Tasks.Count <= 500;
             var reason = CurrentPlanBlocker(plan);
+            run.ToolTip = reason;
+            ToolTipService.SetShowOnDisabled(run,true);
             run.IsEnabled = reason == null && context != null;
             summary.Text = (range ? $"共 {plan.Tasks.Count} 关，按主线顺序运行。" :
                 $"共 {plan.Tasks[0].Settings.RepeatCount} 次。{start.Map.RouteLabel ?? start.Map.Name}") +
@@ -441,13 +443,13 @@ public partial class MainWindow
             int planned=Palace()?plan.Tasks.Count:plan.Tasks[0].Settings.RepeatCount;
             var message=$"{result.Name} · 已确认 {result.Confirmed}/{planned} 次 · {QuickCompletion.Duration(result)}。"+
                 $"灵魂 {before.Available:N0} → {before.Available+delta:N0}，净变化 {delta:+#,0;-#,0;0}。";
-            LogLocal(message);
+            LogLocal(message,ExecutionPresentation.RunTone(result));
             Notice(message);
         }
         else
         {
             const string warning="结束后的灵魂余额未确认，请同步存档后核对。";
-            LogLocal(warning,true);Notice(warning);
+            LogLocal(warning,OutputTone.Review);Notice(warning);
         }
     }
 }

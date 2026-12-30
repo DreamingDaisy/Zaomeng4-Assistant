@@ -65,7 +65,7 @@ public partial class MainWindow
             _=StartDungeonPlanAsync(new RoutinePlan { Name=flow.Name,Tasks=[copy] });return;
         }
         var availability = CheckStandalone(task);
-        LogLocal("运行任务：" + TaskLabel(task) + "。" + availability.Reason, !availability.Available);
+        LogLocal("运行任务：" + TaskLabel(task) + "。" + availability.Reason, availability.Available ? OutputTone.Info : OutputTone.Review);
         AppDialog.ShowMessage(this, "无法运行任务", TaskLabel(task) + "\n\n" + availability.Reason);
     }
     private void StartUnavailableFeature(string name)

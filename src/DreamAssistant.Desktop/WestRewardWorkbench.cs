@@ -86,7 +86,7 @@ public partial class MainWindow
             if (!accountUiClosed && AccountState.ResourceContext==context)
             {
                 inventoryRefreshNeeded=!confirmed;
-                LogLocal("城西 · "+message,!confirmed);
+                LogLocal("城西 · "+message,confirmed ? OutputTone.Success : OutputTone.Error);
                 RefreshAccountIndicators();
                 if (IsInventoryReadbackPage) RenderPage();
                 Notice(message);

@@ -131,7 +131,7 @@ class DailyOperationsTests(unittest.TestCase):
                 try:j.prepare()
                 except d.Condition:pass
                 self.assertTrue(all(len(n)<=96 for n,_ in j.steps))
-        self.assertEqual(len(d.DEFINITIONS),87)
+        self.assertEqual(len(d.DEFINITIONS),89)
         self.assertEqual((Path(__file__).resolve().parents[2] / 'backend/daily-operations.json').read_bytes(),(Path(__file__).resolve().parents[2] / 'src/DreamAssistant.Core/Data/daily-operations.json').read_bytes())
 
     def test_v596_main_quest_continuation_and_updated_catalog(self):
@@ -341,7 +341,15 @@ class DailyOperationsTests(unittest.TestCase):
                 source=ET.SubElement(root,'RECORD')
                 for k,v in r.items(): ET.SubElement(source,k).text=v
             return verified_rows(ET.tostring(root),secret=True)
-        self.assertEqual(len(verify(rows)),278)
+        self.assertEqual(len(verify(rows)),280)
+        for item in ('4047','4048'):
+            current=next(r for r in rows if r['id']==item)
+            self.assertEqual(current['hideAfterDungeonId'],'603')
+            self.assertFalse(verify([dict(current,consumePointTicket='1')]))
+        for item in ('4051','4052'):
+            current=next(r for r in rows if r['id']==item)
+            self.assertEqual((current['visibleAfterDungeonId'],current['consumeSpirit'],current['consumePointTicket']),('603','1000','-1'))
+            self.assertFalse(verify([dict(current,num='2')]))
         for item in variants:
             row=next(r for r in rows if r['id']==item)
             self.assertEqual(row['hideAfterDungeonId'],'1053')

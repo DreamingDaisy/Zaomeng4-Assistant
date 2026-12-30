@@ -249,7 +249,6 @@ public partial class MainWindow
             count.Margin = new(7, 0, 14, 0);
             count.ToolTip = $"请输入 1 至 {spec.MaxCount} 的整数";
             AutomationProperties.SetName(count, spec.Name + "次数");
-            count.TextChanged += (_, _) => refresh();
             strip.Children.Add(count);
         }
         if (strip.Children.Count > 0) content.Children.Add(strip);
@@ -297,7 +296,7 @@ public partial class MainWindow
             calendar.Padding=new(12,6,12,6);
             actions.Children.Add(calendar);
         }
-        var warning = Text($"次数应为 1 至 {spec.MaxCount} 的整数", 12, false, "ErrorBrush");
+        var warning = Text("", 12, false, "ErrorBrush");
         warning.VerticalAlignment = VerticalAlignment.Center;
         actions.Children.Add(warning);
         footer.Children.Add(actions);
@@ -305,7 +304,17 @@ public partial class MainWindow
         body.Children.Add(footer);
         body.Children.Add(content);
 
-        var plan = new RoutinePlan { Tasks = [CurrentEventsCatalog.CreateTask(catalog, spec)] };
+        var plan = new RoutinePlan { Tasks = [DraftEvent()] };
+        bool ValidSelection() => (choice == null || choice.SelectedIndex >= 0) &&
+            (count == null || int.TryParse(count.Text, out int n) && n >= 1 && n <= spec.MaxCount);
+        void UpdateSelection()
+        {
+            // Invalid text is still editable. Never parse it to construct a runnable task.
+            if (ValidSelection()) plan.Tasks[0] = DraftEvent();
+            refresh();
+        }
+        if (choice != null) choice.SelectionChanged += (_, _) => UpdateSelection();
+        if (count != null) count.TextChanged += (_, _) => UpdateSelection();
         check = () =>
         {
             var status = spec.Id=="weekend" && !VisibleRoutineCatalog.WeekendAvailable(RoutineNow)
@@ -322,7 +331,8 @@ public partial class MainWindow
             detail.Text = string.Join("\n",new[]{status?.Tooltip,extra}.Where(s=>!string.IsNullOrEmpty(s)));
             detail.Visibility = string.IsNullOrWhiteSpace(detail.Text) ? Visibility.Collapsed : Visibility.Visible;
             detail.SetResourceReference(TextBlock.ForegroundProperty, ink);
-            bool valid = count == null || int.TryParse(count.Text, out int n) && n >= 1 && n <= spec.MaxCount;
+            bool valid = ValidSelection();
+            warning.Text = choice is { SelectedIndex: < 0 } ? "请先选择活动选项" : $"次数应为 1 至 {spec.MaxCount} 的整数";
             warning.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
             add.IsEnabled = valid && status?.Tone!="closed" && VisibleRoutineCatalog.IsInSeason(plan.Tasks[0], RoutineNow);
             var blocker = spec.Id=="maze" && eventInventory?.MazePrize==true

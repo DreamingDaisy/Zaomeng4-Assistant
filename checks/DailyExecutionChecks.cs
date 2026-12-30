@@ -22,7 +22,7 @@ static class DailyExecutionChecks
                 var result=await new DungeonPlanRunner(backend,journal.Add,_=>{},Delay,backend).RunAsync(new(){Tasks=[t]});
                 Require(result.Status=="stopped" && result.Reason!.Contains("重新登录") &&
                     result.Tasks[0].UnknownPointCharges==0 && result.Tasks[0].Status=="stopped");
-                if(dungeon)Require(journal.Last().Status=="rejected" && journal.Last().PointStatus=="free");
+                if(dungeon)Require(journal.Last().Status=="rejected" && journal.Last().PointStatus=="free" && !journal.Last().Attempted && result.Attempts==0);
                 else Require(result.Attempts==0 && result.Tasks[0].DailySteps!.Count==0);
             }
         });
@@ -248,13 +248,108 @@ static class DailyExecutionChecks
                 Require(result.Tasks[0].DailySteps!.All(s=>s.Status=="confirmed"));
             }
         });
-        Test("daily_recipe_and_shortcut_keep_22_and_24_steps",async()=>
+        Test("daily_recipe_and_shortcut_cover_all_24_steps",async()=>
         {
-            foreach(var pair in new[]{("RCP-006",22),("BTN-370062326",24)})
+            foreach(var pair in new[]{("RCP-006",24),("BTN-370062326",24)})
             {
                 var t=Daily(catalog,pair.Item1);var backend=new Backend();
                 var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new() { Tasks=[t] });
                 Require(result.Confirmed==pair.Item2 && result.Tasks[0].Planned==pair.Item2);
+            }
+        });
+        Test("liveness_local_skip_preserves_following_steps_and_journal",async()=>
+        {
+            foreach (string id in new[]{"RCP-006","BTN-370062326"})
+            {
+                var backend=new Backend {RefuseFirst=true,Refusal="LivenessSkipped",OverrideCode=0};
+                var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new() {Tasks=[Daily(catalog,id)]});
+                var task=result.Tasks.Single();
+                Require(result.Status=="completed" && task.Confirmed==23 && backend.DailyCalls.Count==24 &&
+                    task.DailySteps![0].Outcome=="LivenessSkipped" && DailyHistory.Valid(task));
+            }
+        });
+        Test("liveness_uncertain_receipt_blocks_both_aliases_only_for_this_batch",async()=>
+        {
+            string[] entries=["RCP-006","BTN-370062326"];
+            foreach(var first in entries)
+            foreach(var second in entries)
+            foreach(var lost in new[]{0,15,16})
+            {
+                var b=new Backend {UnknownAt=lost,Recover=true};
+                b.OnRefresh=()=>b.UnknownAt=-1;
+                var result=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b)
+                    .RunAsync(new(){Tasks=[Daily(catalog,first),Daily(catalog,second),Daily(catalog,"RCP-008")]});
+                Require(result.Status=="partial" && b.Refreshes==1 && result.Tasks[0].Status=="uncertain" &&
+                    result.Tasks[1] is {Attempts:0,Status:"not-eligible"} && result.Tasks[2].Confirmed==1 &&
+                    b.DailyCalls.Count==lost+2);
+                var next=await new DungeonPlanRunner(b,_=>{},_=>{},Delay,b)
+                    .RunAsync(new(){Tasks=[Daily(catalog,second)]});
+                Require(next.Status=="completed" && next.Confirmed==24);
+            }
+        });
+        Test("sparse_liveness_both_entries_collect_four_and_skip_twenty",async()=>
+        {
+            foreach(var id in new[]{"RCP-006","BTN-370062326"})
+            {
+                var backend=new Backend {SparseTable=true};
+                var tracker=new TaskRewardTracker();
+                TaskRewardSummary? summary=null;
+                var run=await new DungeonPlanRunner(backend,_=>{},r=>summary=tracker.Observe(r)??summary,Delay,backend)
+                    .RunAsync(new(){Tasks=[Daily(catalog,id)]});
+                var task=run.Tasks.Single();
+                Require(run.Status=="completed" && task.Attempts==24 && task.Confirmed==4 &&
+                    DailyHistory.Valid(task) && ExecutionPresentation.MissingLivenessChecks(run)==0 &&
+                    ExecutionPresentation.RunTone(run)==OutputTone.Success && summary?.Tone==OutputTone.Success &&
+                    summary.Text.Contains("已提交 4 次") && summary.Text.Contains("宝石结晶 × 5") &&
+                    !summary.Text.Contains("待核实") && !summary.Text.Contains("未发送领取请求"));
+            }
+        });
+        Test("liveness_partial_readback_retains_counts_and_never_misreports_a_claim",async()=>
+        {
+            foreach(var id in new[]{"RCP-006","BTN-370062326"})
+            foreach(var n in new[]{0,1,23})
+            {
+                var b=new Backend {MissingLiveness=n};
+                var tracker=new TaskRewardTracker();
+                TaskRewardSummary? summary=null;
+                var result=await new DungeonPlanRunner(b,_=>{},r=>summary=tracker.Observe(r)??summary,Delay,b)
+                    .RunAsync(new(){Tasks=[Daily(catalog,id)]});
+                var row=result.Tasks.Single();
+                Require(row.Attempts==24 && DailyHistory.Valid(row) && b.Refreshes==0 && summary!=null);
+                string text=summary!.Text;
+                Require(summary.Tone==(n==0 ? OutputTone.Info : OutputTone.Review) &&
+                    summary.Tone==ExecutionPresentation.RunTone(result));
+                if(n==0)
+                    Require(result.Status=="completed" && ExecutionPresentation.IsSkipped(row) &&
+                        !text.Contains("待核实") && text.Contains("已提交 0 次"));
+                else
+                {
+                    Require(result.Status=="partial" && result.Stage.Contains($"{n} 项待核实") &&
+                        !ExecutionPresentation.IsSkipped(row) &&
+                        ExecutionPresentation.Progress(result).Contains($"{n} 项待核实") &&
+                        ExecutionPresentation.TaskLine(row).Contains($"{n} 项待核实") &&
+                        text.Contains($"{n} 项待核实") && text.Contains(n==1?"已提交 1 次":"已提交 0 次"));
+                    Require(n==1 ? row.Confirmed==1 && row.Status=="partial" :
+                        row.Confirmed==0 && summary.NoSettlement && !text.Contains("累计收益"));
+                }
+            }
+        });
+        check("liveness_missing_preflight_marker_rejects_other_workflows_and_remote_results",()=>
+        {
+            var flow=DailyExecutionCatalog.Find(Daily(catalog))!;
+            var other=DailyExecutionCatalog.Find(Daily(catalog,"RCP-008"))!;
+            var row=new DailyStepReply(Guid.NewGuid(),flow.Key,0,"rejected",0,null,"StateUnverified",
+                Detail:"记录不完整"){ContinueLiveness=true};
+            DailyStepReply Parse(DailyStepReply r,DailyWorkflow source) =>
+                OfficialGameAccountAdapter.ParseDailyReply(JsonSerializer.SerializeToElement(r,JsonFormat.Options),source,0,r.RunId);
+            Require(Parse(row,flow).ContinueLiveness);
+            foreach(var invalid in new[]{row with {Code=500},row with {Outcome="AlreadyCompleted"},
+                row with {StopSameOperation=true},row with {PointsSpent=2},row with {Status="uncertain",Code=null},
+                row with {Workflow=other.Key}})
+            {
+                bool rejected=false;
+                try{Parse(invalid,invalid.Workflow==other.Key?other:flow);}catch(InvalidDataException){rejected=true;}
+                Require(rejected);
             }
         });
         Test("daily_mixed_queue_preserves_order_and_combines_actual_rewards",async()=>
@@ -269,12 +364,12 @@ static class DailyExecutionChecks
             var backend=new Backend();var source=new RoutinePlan { Tasks=[Daily(catalog)] };DungeonExecutionRecord? persisted=null;
             backend.BeforeDaily=()=>{Require(persisted?.Tasks[0].DailySteps?.Last().Status=="pending");source.Tasks.Clear();};
             var result=await new DungeonPlanRunner(backend,_=>{},r=>persisted=r,Delay,backend).RunAsync(source);
-            Require(result.Confirmed==22 && source.Tasks.Count==0);
+            Require(result.Confirmed==24 && source.Tasks.Count==0);
         });
         Test("daily_rejected_steps_remain_rejected_and_other_claims_continue",async()=>
         {
             var backend=new Backend { RejectAt=3 };var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new() { Tasks=[Daily(catalog),Daily(catalog,"RCP-008")] });
-            Require(result.Status=="partial" && result.Tasks[0].Status=="partial" && result.Tasks[0].Confirmed==21 && result.Tasks[1].Status=="completed");
+            Require(result.Status=="partial" && result.Tasks[0].Status=="partial" && result.Tasks[0].Confirmed==23 && result.Tasks[1].Status=="completed");
             Require(result.Tasks[0].DailySteps![3].Status=="rejected" && result.Tasks[0].DailySteps![3].Rewards is null);
         });
         Test("daily_unknown_or_lost_reply_stops_whole_queue_without_retry",async()=>
@@ -406,6 +501,8 @@ static class DailyExecutionChecks
     sealed class Backend:IDailyStepBackend,IDungeonRoundBackend
     {
         public bool Full;
+        public bool SparseTable;
+        public int MissingLiveness=-1;
         public string? MazeScenario, ShopSkip;
         public int WantedSteps,QuestId,RejectCall;
         public int? OverrideCode;
@@ -444,6 +541,18 @@ static class DailyExecutionChecks
         {
             if(Full)throw new SessionHistoryFullException();
             DailyCalls.Add(step);if(step==0)Order.Add(flow.Key);BeforeDaily?.Invoke();
+            if(SparseTable)
+                return Task.FromResult(step is 0 or 11 or 13 or 17
+                    ? new DailyStepReply(id,flow.Key,step,"confirmed",200,step==17?[new(173000001,"宝石结晶",5)]:[])
+                    : new DailyStepReply(id,flow.Key,step,"rejected",0,null,"LivenessSkipped",Detail:"未发送领取请求，已跳过。"));
+            if(MissingLiveness>=0)
+            {
+                if(MissingLiveness==1 && step==1)
+                    return Task.FromResult(new DailyStepReply(id,flow.Key,step,"confirmed",200,[]));
+                bool missing=step<MissingLiveness;
+                return Task.FromResult(new DailyStepReply(id,flow.Key,step,"rejected",0,null,
+                    missing?"StateUnverified":"LivenessSkipped",Detail:missing?"记录缺失":"未达标"){ContinueLiveness=missing});
+            }
             if(RefuseFirst && DailyCalls.Count==1 || DailyCalls.Count==RejectCall)
                 return Task.FromResult(new DailyStepReply(id,flow.Key,step,"rejected",
                     OverrideCode ?? (Refusal is "AlreadyCompleted" or "NoAvailableAttempts" ? 0 : 500),null,Refusal,Detail:"本次操作未执行。"){StopSameOperation=RemoteStop});

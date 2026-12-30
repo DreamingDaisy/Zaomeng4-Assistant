@@ -46,7 +46,7 @@ def launch(mid, record, **kwargs):
 
 class SaveGuards(unittest.TestCase):
     def test_catalog_and_level_one(self):
-        self.assertEqual(len(eligibility.MAPS), 488)
+        self.assertEqual(len(eligibility.MAPS), 489)
         self.assertFalse(daily_runtime.RULES.keys() - eligibility.MAPS.keys())
         record = dict(p1=dict(level='1'), copyHistory=[])
         for mid in (2, 2003, 2020, 2046, 2173, 300101, 6021, 6026, 6002, 2007, 2068):
@@ -243,6 +243,29 @@ class GrantsAndQuotas(unittest.TestCase):
         self.assertTrue(decode_rewards(dict(items=reply['items'],futureGrants=[dict(id=9)]))[1])
         self.assertEqual(trial.ITEM_NAMES['199400038'], '云霄创建宝箱')
         self.assertEqual(trial.ITEM_NAMES['105200007'], '补签卡')
+
+    def test_normalized_grant_aliases_preserve_units_entities_and_independent_phases(self):
+        first=dict(id=123,count=1)
+        second=dict(id=124,count=3)
+        base=[dict(itemId=123,quantity=2)]
+        reply=dict(items=[first,second,first],give=[dict(id='124',count='3'),dict(itemId='123',itemNum=2)],
+                   addItems=[dict(item=second)],addItem=second,
+                   equips=[dict(id=77,entityId='a'),dict(id=77,entityId='b')])
+        rows,partial=decode_rewards(reply,'client',base=base)
+        self.assertFalse(partial)
+        self.assertEqual({r['itemId']:r['quantity'] for r in rows},{123:4,124:3,77:2})
+        rows,partial=decode_rewards(dict(items=[dict(first,entityId='unique')],
+            addItems=[dict(item=first,count=900)]), 'client')
+        self.assertEqual((rows[0]['quantity'],partial),(1,False))
+        rows,partial=decode_rewards(dict(items=[dict(first,entityId='a')],
+            addItems=[dict(item=dict(first,entityId='b'))]), 'client')
+        self.assertEqual((rows[0]['quantity'],partial),(2,False))
+        for fields in (dict(give=[dict(id=123,count=6)]),
+                       dict(newItem=[dict(id=125,count=9)]),
+                       dict(add=dict(newItem=[dict(id=123,count=8)],future=[first]))):
+            rows,partial=decode_rewards(dict(items=[first],**fields),'client')
+            self.assertTrue(partial)
+            self.assertEqual(rows[0]['quantity'],1)
 
     def test_fixed_and_prepared_keep_partial_subtotals(self):
         reply = dict(code=200,items=[dict(id=1,count=3)],horse=dict(id=7))

@@ -46,6 +46,9 @@ class InventoryActionTests(unittest.TestCase):
                 if body["goodsId"] == 45:
                     self.souls -= 5000000
                     product = 105700004
+                elif body["goodsId"] == 2121:
+                    product = 179600030
+                    self.players["arenaCoin"] -= getattr(self,"arena_cost",1000)
                 elif body["goodsId"] == 13007:
                     product = 193400001
                     currency = next(r for r in self.items if r["id"] == 143200009)
@@ -62,7 +65,7 @@ class InventoryActionTests(unittest.TestCase):
                     self.fail("Unexpected goods")
                 if self.deliver:
                     self.items.append({"id": product, "count": 1})
-                return {"code": 200, "goodsId": body["goodsId"], "goodsNum": 1}
+                return {"code": 200, "goodsId": body["goodsId"], "goodsNum": getattr(self,"goods_total",1)}
             if route in (USE_ITEM, SELL_EQUIPMENT, DISASSEMBLE_FEATHERS):
                 self.sent.append((route, body))
                 if self.timeout:
@@ -114,6 +117,72 @@ class InventoryActionTests(unittest.TestCase):
         self.assertEqual(self.apply(a["actionKey"])["status"],"stale")
         self.assertEqual(self.sent,[(USE_ITEM,{"itemId":149000001,"pNum":2})])
 
+    def test_role_scroll_chest_selection_and_exact_reward(self):
+        for player,book in ((1,119410031),(2,119420031)):
+            for mode in ('ok','wrong-book','no-reward','wrong-player','changed','locked'):
+                with self.subTest(player=player, mode=mode):
+                    self._bind_inventory_for_box(player, book, mode)
+
+    def test_huanxiang_armor_box_exact_role_and_receipt(self):
+        for player,book in ((1,119480037),(2,119490037)):
+            for mode in ('ok','wrong-book','no-reward','wrong-player','changed','locked'):
+                with self.subTest(player=player,mode=mode):
+                    self._bind_inventory_for_box(player,book,mode,199000637,(119480037,119490037))
+
+    def _bind_inventory_for_box(self, player, book, mode, box=199000618, choices=(119410031,119420031)):
+        self.players = dict(p1=dict(kindName="孙悟空",level=140),p2=dict(kindName="唐僧",level=140))
+        self.items = [dict(id=box,count=51),dict(id=book,count=1)]
+        before = self.read()['items']['rows'][0]
+        self.assertEqual((before['primaryBookId'],before['secondBookId']),choices)
+        self.assertNotEqual(before['actionKey'],before['secondActionKey'])
+        key = before['actionKey' if player==1 else 'secondActionKey']
+        previous = self.session.connection.request
+        self.sent.clear()
+        def reply(route,body):
+            answer=previous(route,body)
+            if route==USE_ITEM:
+                if mode=='wrong-book':
+                    self.items.append(dict(id=119430031,count=1))
+                elif mode!='no-reward':
+                    self.items[1]['count'] += 1
+                answer['pNum'] = 3-player if mode=='wrong-player' else player
+            return answer
+        self.session.connection.request=reply
+        try:
+            if mode=='changed':
+                self.players['p2']['kindName']='八戒'
+            if mode=='locked':
+                self.items[0]['lock']=1
+            result=self.apply(key)
+            if mode in ('changed','locked'):
+                self.assertEqual(result['status'],'stale')
+                self.assertEqual(self.sent,[])
+            else:
+                self.assertEqual(result['status'],'completed' if mode=='ok' else 'accepted')
+                self.assertEqual(self.sent,[(USE_ITEM,dict(itemId=box,pNum=player))])
+            self.assertEqual(self.apply(key)['status'],'stale')
+        finally:
+            self.session.connection.request=previous
+
+    def test_scroll_table_matches_recipes_and_does_not_enable_unrelated_gifts(self):
+        from crafting_actions import RECIPES
+        from inventory_actions import ROLE_BOOKS, InventoryActions
+        catalog={r['id']:r for r in RECIPES}
+        names=['孙悟空','唐三藏','猪八戒','沙悟净','小白龙','玉兔儿','哪吒']
+        self.assertTrue({199000617,199000618,199000619} <= ROLE_BOOKS.keys())
+        for box,books in ROLE_BOOKS.items():
+            self.assertEqual([catalog[k]['role'] for k in books],names)
+            for i,name in enumerate(names):
+                record=dict(_id='fixture',p1=dict(kindName=name,level=140),
+                            itemsBag=dict(itemCount=75,items=[dict(id=box,count=1)]))
+                view=InventoryActions().snapshot(1,record,{})
+                row=view['items']['rows'][0]
+                self.assertEqual(row['primaryBookId'],books[i])
+                self.assertNotIn('secondActionKey',row)
+        self.players=dict(p1=dict(kindName='悟空',level=140),p2=dict(kindName='未知',level=140))
+        self.items=[dict(id=i,count=1) for i in (199000618,199000616,199000620,119410031)]
+        self.assertTrue(all('actionKey' not in row for row in self.read()['items']['rows']))
+
     def test_huanxiang_stock_metadata_and_item_sale_eligibility(self):
         self.items = [{"id": item, "count": 1} for item in
                       (102000017, 103000017, 104000017, 119480037, 197000100, 199000637, 144400001, 188010001)]
@@ -132,6 +201,16 @@ class InventoryActionTests(unittest.TestCase):
                          ("幻响玄甲", "防具", 1201, "armorMo"))
         self.assertNotIn("actionKey", gear)
         self.assertFalse(self.sent)
+
+    def test_huanxiang_new_ranges_cannot_override_real_stats_or_locks(self):
+        self.equipment=[dict(id=i,entityId=str(i),hpMax=15000,lock=1) for i in range(212021051,212021059)]
+        rows=self.read()['equipment']['rows']
+        self.assertEqual(len(rows),8)
+        for row in rows:
+            self.assertTrue(row["name"].startswith("欲·幻响"))
+            self.assertIn("10343–11963",row["description"])
+            self.assertEqual(row["attributes"]["hpMax"],15000)
+            self.assertNotIn("actionKey",row)
 
     def test_current_event_item_descriptions_remain_display_only(self):
         ids = (105200007, 171300117, 171300118, 199000636, 101000101, 101000102)
@@ -264,6 +343,21 @@ class InventoryActionTests(unittest.TestCase):
                 self.assertEqual(self.souls, 5000000)
                 self.assertEqual(self.items[-1]["id"], 105700004)
 
+    def test_uncapped_shop_verifies_delta_instead_of_assuming_goods_total_is_one(self):
+        from shop_exchange import Exchange
+        offer=Exchange(45,10000000,0,None)
+        for n in (0,1,2,9,"9"):
+            self.assertTrue(offer.receipt_matches(dict(goodsId=45,goodsNum=n)))
+        for n in (-1,False,None,"err"):
+            self.assertFalse(offer.receipt_matches(dict(goodsId=45,goodsNum=n)))
+        self.assertFalse(offer.receipt_matches(dict(goodsId=99,goodsNum=9)))
+        for n in (0,9):
+            self.goods_total=n
+            key=self.read()["shopKeys"][45]
+            self.assertEqual(self.apply(key)["status"],"completed")
+        self.assertEqual(self.souls,0)
+        self.assertEqual(len(self.sent),2)
+
     def test_shop_soul_two_bundles_require_fresh_keys_and_exact_debits(self):
         key = self.read()["shopKeys"][45]
         first = self.apply(key)
@@ -313,6 +407,34 @@ class InventoryActionTests(unittest.TestCase):
         self.assertEqual(self.items[2]["count"],50)
         self.assertEqual(len(self.sent),1)
 
+    def test_crystal_manual_exchange_requires_current_offer_stage_and_arena_balance(self):
+        self.players = {"arenaCoin":2000}
+        self.shop_history.append({"id":603,"num":1})
+        self.session.activity_windows = {"shop-offers":frozenset()}
+        self.assertNotIn(2121,self.read()["shopKeys"])
+        self.session.activity_windows["shop-offers"] = {2121}
+        self.players["arenaCoin"]=999
+        self.assertNotIn(2121,self.read()["shopKeys"])
+        self.players["arenaCoin"]=2000
+        key=self.read()["shopKeys"][2121]
+        self.shop_history.pop()
+        self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertFalse(self.sent)
+        self.shop_history.append({"id":603,"num":1})
+        key=self.read()["shopKeys"][2121]
+        verified=self.session.activity_windows
+        self.session.activity_windows=None
+        self.assertNotEqual(self.apply(key)["status"],"completed")
+        self.assertFalse(self.sent)
+        self.session.activity_windows=verified
+        result=self.apply(self.read()["shopKeys"][2121])
+        self.assertEqual(result["status"],"completed")
+        self.assertEqual(result["inventory"]["arenaCoins"],1000)
+        self.assertEqual(self.sent,[("scene.itemHandler.generalShop",dict(goodsId=2121,type=2,num=1))])
+        self.arena_cost=999
+        self.assertNotEqual(self.apply(self.read()["shopKeys"][2121])["status"],"completed")
+        self.assertEqual(len(self.sent),2)
+
     def test_shop_dungeon_requirements_are_offer_specific_and_checked_again(self):
         self.items.append({"id":143200009,"count":1000})
         self.shop_history = None
@@ -321,7 +443,7 @@ class InventoryActionTests(unittest.TestCase):
         self.assertFalse(view["shopKeys"])
         self.shop_history = [{"id":1,"num":1},{"id":47,"num":1}]
         view = self.read()
-        self.assertEqual(view["shopStageAccess"],{"1":True,"1025":False})
+        self.assertEqual(view["shopStageAccess"],{"1":True,"603":False,"1025":False})
         self.assertIn(45,view["shopKeys"])
         self.assertIn(13007,view["shopKeys"])
         self.assertTrue({13008,13009}.isdisjoint(view["shopKeys"]))
@@ -431,6 +553,21 @@ class InventoryActionTests(unittest.TestCase):
         self.assertNotIn("shopKeys", self.read())
         self.assertFalse(self.sent)
 
+    def test_regular_exchange_under_protection_does_not_authorize_other_actions(self):
+        self.session.login_protection=2
+        self.protection=2
+        view=self.read()
+        self.assertTrue(view["saleProtected"])
+        self.assertNotIn("featherKeys",view)
+        self.assertNotIn("key",view["westReward"])
+        self.assertFalse(any("saleKey" in row for row in view["items"]["rows"]))
+        self.assertFalse(any("actionKey" in row for row in view["equipment"]["rows"]))
+        key=view["shopKeys"][45]
+        self.assertEqual(self.apply(key)["status"],"completed")
+        self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.souls,5000000)
+
     def test_shop_missing_delivery_and_timeout_never_replay(self):
         self.deliver = False
         key = self.read()["shopKeys"][45]
@@ -500,6 +637,7 @@ class InventoryActionTests(unittest.TestCase):
     def test_account_formats_apply_consistently_to_verified_transactions(self):
         for login,scene,expected in [
                 ("omitted",2,"protected"), (2,0,"protected"), ("2","omitted","protected"),
+                (2,"omitted","protected"), (2,"2","protected"), ("2",2,"protected"), (2,False,"protected"),
                 ("omitted","2","protected"), ("1","omitted","clear"), ("omitted","1","clear"),
                 (3,"omitted","clear"), (3,2,"protected"), (2,3,"protected"),
                 ("omitted",3,"clear"), ("omitted","0","clear"), ("omitted",0,"clear"),
@@ -515,8 +653,10 @@ class InventoryActionTests(unittest.TestCase):
                 self.assertEqual("actionKey" in view["equipment"]["rows"][0],expected=="clear")
                 self.assertEqual("saleKey" in view["items"]["rows"][0],expected=="clear")
                 self.assertEqual(view["saleProtected"],expected!="clear")
-                self.assertEqual(45 in view.get("shopKeys",{}),expected=="clear")
-                self.assertEqual("craftKeys" in view,expected=="clear")
+                stable=login in (2,"2") and scene in ("omitted",2,"2")
+                self.assertEqual("craftAndExchangeAvailable" in view,stable)
+                self.assertEqual(45 in view.get("shopKeys",{}),expected=="clear" or stable)
+                self.assertEqual("craftKeys" in view,expected=="clear" or stable)
                 self.assertFalse(self.sent)
 
     def bind_disposals(self, login="omitted", scene="omitted"):

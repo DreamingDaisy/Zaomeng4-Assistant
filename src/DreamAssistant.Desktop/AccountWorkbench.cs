@@ -47,7 +47,7 @@ public partial class MainWindow
         var backend = Path.Combine(AppContext.BaseDirectory, "backend");
         var python = Path.Combine(backend, "runtime", "python.exe");
         if (!File.Exists(python)) python = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "codex-runtimes", "codex-primary-runtime", "dependencies", "python", "python.exe");
-        accountAdapter = new(officialLogin, ShowOfficialAuthorizationAsync, backend, python);
+        accountAdapter = new(officialLogin, ShowOfficialAuthorizationAsync, backend, python, store.DirectoryPath);
         accountSession = new(accountAdapter, TimeSpan.FromMinutes(10));
         accountSession.SnapshotChanged += AccountChanged;
         officialLogin.StateChanged += OfficialLoginChanged;
@@ -115,13 +115,18 @@ public partial class MainWindow
         catch (InvalidOperationException) { }
     }
     private string ConnectionStatusText() => AccountState.SelectedSave is not null ? "已进入存档" : AccountState.Authenticated ? "已登录 · 请选择存档" : "游戏未连接";
-    private static string AccountPhaseText(AccountSessionPhase phase) => phase switch
+    private static string AccountPhaseText(AccountSessionPhase phase, OfficialGameConnectionCode? code = null) => phase switch
     {
         AccountSessionPhase.SigningIn => "正在登录…", AccountSessionPhase.LoadingSaves => "正在读取存档…",
         AccountSessionPhase.SignedIn => "已登录 · 请选择存档", AccountSessionPhase.SelectingSave => "正在进入存档…",
         AccountSessionPhase.SaveSelected => "已进入存档", AccountSessionPhase.Refreshing => "正在检查连接…",
         AccountSessionPhase.SigningOut => "正在断开游戏连接", AccountSessionPhase.Cancelled => "已取消登录",
-        AccountSessionPhase.Expired => "游戏连接已失效", AccountSessionPhase.Error => "登录未完成",
+        AccountSessionPhase.Expired => "游戏连接已失效",
+        AccountSessionPhase.Error when code == OfficialGameConnectionCode.ServerMaintenance => "官方维护中",
+        AccountSessionPhase.Error when code == OfficialGameConnectionCode.EntryClientVersionRejected => "版本不匹配",
+        AccountSessionPhase.Error when code == OfficialGameConnectionCode.TimedOut => "连接超时",
+        AccountSessionPhase.Error when code == OfficialGameConnectionCode.NetworkUnavailable => "连接异常",
+        AccountSessionPhase.Error => "登录未完成",
         AccountSessionPhase.Unavailable => "暂时无法登录", _ => "未登录"
     };
     private static string PlatformPhaseText(OfficialLoginSnapshot s) => s.Phase switch
@@ -144,7 +149,7 @@ public partial class MainWindow
         AccountDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, ConnectionInk(s));
         AccountButton.Content = s.SelectedSave is not null ? "管理存档" : s.Authenticated ? "选择存档" : "登录游戏";
         if (monitorConnection is not null) monitorConnection.Text = s.Authenticated ? "游戏已连接" : "游戏未连接";
-        if (monitorStage is not null) monitorStage.Text = s.Phase == AccountSessionPhase.SigningIn && !officialLogin.Snapshot.GameAuthorizationResponseReceived ? PlatformPhaseText(officialLogin.Snapshot) : AccountPhaseText(s.Phase);
+        if (monitorStage is not null) monitorStage.Text = s.Phase == AccountSessionPhase.SigningIn && !officialLogin.Snapshot.GameAuthorizationResponseReceived ? PlatformPhaseText(officialLogin.Snapshot) : AccountPhaseText(s.Phase,accountAdapter.DiagnosticsSnapshot.Code);
         if (monitorIdentity is not null) monitorIdentity.Text=MonitorOwner(s);
         RefreshMaterialIndicators();
     }
@@ -165,7 +170,9 @@ public partial class MainWindow
         if (captureDirectory!=null || !EditsValid()) return;
         await accountSession.LoginAsync();
         var s = AccountState;
-        LogLocal(s.SavesStatus == AccountSaveListStatus.Loaded ? $"已登录，找到 {s.Saves.Count} 个存档。" : "登录未完成：" + accountAdapter.Hint, s.Issue is not null);
+        LogLocal(s.SavesStatus == AccountSaveListStatus.Loaded ? $"已登录，找到 {s.Saves.Count} 个存档。" : "登录未完成：" + accountAdapter.Hint,
+            accountAdapter.DiagnosticsSnapshot.Code == OfficialGameConnectionCode.ServerMaintenance ? OutputTone.Review :
+            s.Issue is null ? OutputTone.Info : OutputTone.Error);
     }
     private async Task LeaveCurrentSaveAsync()
     {
@@ -239,8 +246,9 @@ public partial class MainWindow
         if (AccountState.SelectedSave is null)
         {
             string hint = accountAdapter.Hint;
-            LogLocal(hint, true);
-            AppDialog.ShowMessage(this, "进入存档失败", hint);
+            bool maintenance = accountAdapter.DiagnosticsSnapshot.Code == OfficialGameConnectionCode.ServerMaintenance;
+            LogLocal(hint, maintenance ? OutputTone.Review : OutputTone.Error);
+            AppDialog.ShowMessage(this, maintenance ? "官方维护中" : "进入存档失败", hint);
             return;
         }
         LogLocal("已进入所选存档。");
@@ -249,9 +257,14 @@ public partial class MainWindow
         s.Phase == AccountSessionPhase.SaveSelected ? "SuccessBrush" :
         s.Authenticated || s.Busy ? "AccentBrush" : "DimBrush";
 
-    private void RenderAccount() => RenderAccount(AccountState, accountAdapter.Hint);
+    private void RenderAccount()
+    {
+        var code = accountAdapter.DiagnosticsSnapshot.Code;
+        RenderAccount(AccountState, OfficialGameAccountAdapter.ConnectionHint(code), code:code);
+    }
 
-    private void RenderAccount(AccountSessionSnapshot s, string connectionHint,IReadOnlyList<UnavailableSaveSlot>? sampleSlots=null)
+    private void RenderAccount(AccountSessionSnapshot s, string connectionHint,IReadOnlyList<UnavailableSaveSlot>? sampleSlots=null,
+        OfficialGameConnectionCode? code=null)
     {
         var root = PageLayout("账号存档", "登录 4399 官方账号并选定游戏存档，随时同步资源与背包");
         var stack = new StackPanel();
@@ -265,7 +278,8 @@ public partial class MainWindow
         name.Margin = new(10, 0, 12, 0);
         header.Children.Add(name);
         bool connected = s.Phase == AccountSessionPhase.SaveSelected;
-        var phase = Text(AccountPhaseText(s.Phase), 12, true, connected ? "SuccessBrush" : s.Authenticated || s.Busy ? "AccentBrush" : "MutedBrush");
+        bool maintenance = code == OfficialGameConnectionCode.ServerMaintenance;
+        var phase = Text(AccountPhaseText(s.Phase,code), 12, true, maintenance ? "WarningBrush" : connected ? "SuccessBrush" : s.Authenticated || s.Busy ? "AccentBrush" : "MutedBrush");
         header.Children.Add(Pill(phase, connected ? "SuccessTintBrush" : s.Authenticated || s.Busy ? "TintBrush" : "ElevatedBrush"));
         var privacy=Button(hideAccountDetails?"显示账号信息":"隐藏账号信息",ToggleAccountDetails);
         privacy.Margin=new(12,0,0,0);
@@ -275,7 +289,10 @@ public partial class MainWindow
         header.Children.Add(privacy);
         var bar = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
         Add(bar, header, 0);
-        var platform = Text(s.Authenticated ? "授权已完成" : PlatformPhaseText(officialLogin.Snapshot), 12, false, "MutedBrush");
+        var web = officialLogin.Snapshot;
+        var platform = Text(s.Authenticated ? "授权已完成" :
+            s.Phase == AccountSessionPhase.Error && web.Phase == OfficialLoginPhase.AuthorizationResponseReceived
+                ? "网页授权已完成" : PlatformPhaseText(web), 12, false, "MutedBrush");
         platform.Margin = new(12, 3, 0, 0);
         Add(bar, platform, 1);
         connection.Children.Add(bar);
@@ -284,7 +301,7 @@ public partial class MainWindow
         if (!s.Authenticated) connection.Children.Add(Text("在 4399 官方网页登录，点击「授权并读取存档」。验证码和二级密码请只在官方页面或游戏内处理。", 12, false, "MutedBrush"));
         if (s.Issue is not null || s.Authenticated || s.Busy || connectionHint != "登录后可查看游戏存档。")
         {
-            var hint = Text(connectionHint, 12, false, s.Issue is null ? "MutedBrush" : "ErrorBrush");
+            var hint = Text(connectionHint, 12, false, maintenance ? "WarningBrush" : s.Issue is null ? "MutedBrush" : "ErrorBrush");
             if (!s.Authenticated) hint.Margin = new(0, 6, 0, 0);
             connection.Children.Add(hint);
         }

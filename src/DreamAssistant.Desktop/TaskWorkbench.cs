@@ -7,7 +7,7 @@ namespace DreamAssistant.Desktop;
 public partial class MainWindow
 {
     private StackPanel? monitorEvents;
-    private readonly List<(DateTime Time, string Message, bool Warning)> localEvents = [];
+    private readonly List<OutputEntry> localEvents = [];
 
     private string TaskLabel(TaskInstance task) => task.Kind == "dungeon"
         ? catalog.Families.Single(f => f.Id == task.Dungeon!.FamilyId).Name
@@ -117,10 +117,14 @@ public partial class MainWindow
         MonitorHost.Children.Add(Scroll(monitorEvents));
         RefreshMonitor();
     }
-    private void LogLocal(string message, bool warning = false)
+    private void LogLocal(string message, bool warning = false) =>
+        LogLocal(message, warning ? OutputTone.Error : OutputTone.Info);
+
+    private void LogLocal(string message, OutputTone tone)
     {
-        AppendOutput(message,warning);
-        localEvents.Add((DateTime.Now, message, warning));
+        var entry = new OutputEntry(DateTime.Now, message, tone);
+        AppendOutput(entry);
+        localEvents.Add(entry);
         if (localEvents.Count > 200) localEvents.RemoveAt(0);
         RefreshMonitor();
     }
@@ -136,7 +140,7 @@ public partial class MainWindow
             var time = Text(entry.Time.ToString("HH:mm:ss"), 11, false, "DimBrush");
             time.FontFamily = Resource<System.Windows.Media.FontFamily>("MonoFont");
             item.Children.Add(time);
-            var message = Text(entry.Message, 11, false, entry.Warning ? "ErrorBrush" : "TextBrush"); message.Margin = new Thickness(0, 5, 0, 0); item.Children.Add(message);
+            var message = Text(entry.Message, 11, false, OutputBrush(entry.Tone)); message.Margin = new Thickness(0, 5, 0, 0); item.Children.Add(message);
             monitorEvents.Children.Add(item);
         }
     }
@@ -227,7 +231,7 @@ public partial class MainWindow
     private StackPanel SettlementEditor(TaskInstance task, ExecutableDungeon? map, Action changed, bool trackDirty = true)
     {
         var editor = NumberEditor(task.Settings.SettlementDelayMs, task.InstanceId + ".settlement",
-            value => { task.Settings.SettlementDelayMs = value; changed(); }, trackDirty: trackDirty);
+            value => { task.Settings.SettlementDelayMs = value; changed(); }, trackDirty: trackDirty, maximum: 60000, owner: task);
         var input = editor.Children.OfType<TextBox>().Single();
         System.Windows.Automation.AutomationProperties.SetName(input, "结算间隔 ms");
         editor.Children.Add(SettlementWarning(input, () => [map]));
@@ -266,8 +270,7 @@ public partial class MainWindow
         {
             if (!EditsValid() || Plan.Tasks.Count >= 500) return;
             var task = Draft().Copy(); task.Enabled = true;
-            validator.RequireValid(new RoutinePlan { Tasks = [task] });
-            AddToCurrentPlan(task);
+            if (CheckPlanInputs(new RoutinePlan { Tasks = [task] })) AddToCurrentPlan(task);
         });
         add.Margin = new(0, 16, 0, 10);
         summary.Children.Add(add);
@@ -409,7 +412,7 @@ public partial class MainWindow
             note.Margin = new(0, 6, 0, 0);
             body.Children.Add(note);
         }
-        if (BeastInvasion.ForRoute(route, RoutineNow) is { } eventNote)
+        if (DungeonDropCatalog.EventNote(route, RoutineNow) is { } eventNote)
         {
             var hint = Text(eventNote, 11.5, false, "AccentBrush");
             hint.Margin = new(0, 6, 0, 0);
@@ -476,11 +479,11 @@ public partial class MainWindow
         var modeIds = new[] { "fixed", "available", "manual" };
 
         var repetition = new ComboBox { ItemsSource = repeatLabels, SelectedIndex = Array.IndexOf(modeIds, settings.RepeatMode) };
-        repetition.SelectionChanged += (_, _) => { if (!EditsValid()) { repetition.SelectedIndex = Array.IndexOf(modeIds, settings.RepeatMode); return; } settings.RepeatMode = modeIds[repetition.SelectedIndex]; Rebuild(); };
+        repetition.SelectionChanged += (_, _) => { if (!CanChangeRepeat(task, repetition.SelectedIndex)) { repetition.SelectedIndex = Array.IndexOf(modeIds, settings.RepeatMode); return; } settings.RepeatMode = modeIds[repetition.SelectedIndex]; Rebuild(); };
         var repeat = Field("重复方式", repetition);
         if (settings.RepeatMode == "fixed")
         {
-            var count = NumberEditor(settings.RepeatCount, task.InstanceId + ".repeat", value => { settings.RepeatCount = value; Edited(); });
+            var count = NumberEditor(settings.RepeatCount, task.InstanceId + ".repeat", value => { settings.RepeatCount = value; Edited(); }, maximum: 10000, owner: task);
             panel.Children.Add(FormGrid([repeat, Field("计划刷取次数", count)]));
         }
         else
@@ -504,7 +507,7 @@ public partial class MainWindow
         var pointHint=Text(DungeonPointCosts.Hint(DungeonExecutionCatalog.Find(task)),11,false,"MutedBrush");pointHint.Margin=new Thickness(0,0,0,15);panel.Children.Add(pointHint);
         var timing = Columns(new GridLength(1, GridUnitType.Star), new GridLength(10), new GridLength(1, GridUnitType.Star));
         var settlement = new StackPanel(); settlement.Children.Add(Text("结算间隔 ms", 11, false, "MutedBrush")); settlement.Children.Add(SettlementEditor(task, DungeonExecutionCatalog.Find(task), Edited));
-        var between = new StackPanel(); between.Children.Add(Text("轮间等待 ms", 11, false, "MutedBrush")); between.Children.Add(NumberEditor(settings.BetweenRoundsMs, task.InstanceId + ".between", value => { settings.BetweenRoundsMs = value; Edited(); }, 0));
+        var between = new StackPanel(); between.Children.Add(Text("轮间等待 ms", 11, false, "MutedBrush")); between.Children.Add(NumberEditor(settings.BetweenRoundsMs, task.InstanceId + ".between", value => { settings.BetweenRoundsMs = value; Edited(); }, 0, maximum: 60000, owner: task));
         Add(timing, settlement, 0); Add(timing, between, 2); panel.Children.Add(timing);
         var resources = new StackPanel();
         if (!DungeonExecutionCatalog.IsSpiral(DungeonExecutionCatalog.Find(task)))

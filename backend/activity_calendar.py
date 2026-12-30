@@ -284,6 +284,49 @@ def _info_windows(windows, entries, buttons, common, zhu_xie, yx_sign, wanted_we
                                    datetime(2099, 12, 31, 23, 59, 59, tzinfo=CHINA), ALL_DAYS)
 
 
+# V59.7 PC notice. Reused shelf dates are not sufficient to authorize a
+# claim. Bind the free SKU, the three daily IDs and each Beijing window.
+NEW_YEAR = ('newyear-gift', 'newyear-double')
+NY_START = datetime(2026, 12, 30, 14, tzinfo=CHINA)
+NY_BUFFS = {day: (32000 + day, 42000 + day, 72000 + day) for day in range(1, 4)}
+
+
+def new_year_windows(windows, entries, common):
+    def matches(identity, **fields):
+        rows = [r for r in entries if r.findtext('id') == str(identity)]
+        if len(rows) != 1:
+            return False
+        item = rows[0]
+        return (len(item) == len({v.tag for v in item}) and
+                all(item.findtext(k) == str(v) for k,v in fields.items()))
+    free = dict(ticket=-1, isNeedCode=-1, childId=-1, rewardId=-1, onlyRecord=0,
+                week='0;1;2;3;4;5;6', roleType='1;2;3;4;5;6;7')
+    if matches(1471, name='2027元旦礼包', type=6, itemType='item', propId=199000337,
+               receiveNum=1, shelfTime='2017/8/29-00:00:00', underTime='2027/1/1-23:59:59', **free):
+        windows['newyear-gift'] = ('元旦免费礼包', NY_START, datetime(2027,1,1,23,59,59,tzinfo=CHINA), ALL_DAYS)
+    if _table_matches(common, [dict(moreBuffActivityId='1472;1473;1474')]):
+        slots = []
+        for day, effects in NY_BUFFS.items():
+            end = f'2027/1/{day}-17:00:00'
+            # Day one's published shelf says 2026. The notice and buff end
+            # time both refer to 2027. Never expose the year-long interval.
+            starts = [f'2027/1/{day}-13:00:00']
+            if day == 1:
+                starts.append('2026/1/1-13:00:00')
+            if any(matches(1471+day, name=f'元旦1月{day}号buff', type=1, itemType='buff',
+                           propId=-1, receiveNum=-1, shelfTime=start, underTime=end,
+                           buffSceneId=';'.join(map(str,effects)), **free) for start in starts):
+                slots.append((datetime(2027,1,day,13,tzinfo=CHINA),datetime(2027,1,day,17,tzinfo=CHINA)))
+        if slots:
+            windows['newyear-double'] = tuple(slots)
+    if matches(1470, name='27福利-冰川掉落', type=15, underTime='2027/2/17-23:59:59'):
+        windows['glacier-boost'] = ('悲鸣冰川掉落福利', NY_START, datetime(2027,2,17,23,59,59,tzinfo=CHINA), ALL_DAYS)
+    if all(matches(1475+i,name=f'1月游戏盒签到{days}天',type=10 if i==0 else -1,
+                   underTime='2027/1/31-23:59:59') for i,days in enumerate((1,7,20,29))):
+        windows['box-jan'] = ('1 月游戏盒签到',datetime(2027,1,1,tzinfo=CHINA),
+                              datetime(2027,1,31,23,59,59,tzinfo=CHINA),ALL_DAYS)
+
+
 def parse(activity, icons, yx_sign=None, common=None, zhu_xie=None, wanted_weather=None):
     entries = list(ET.fromstring(activity))
     buttons = list(ET.fromstring(icons))
@@ -314,6 +357,7 @@ def parse(activity, icons, yx_sign=None, common=None, zhu_xie=None, wanted_weath
         except (ValueError,TypeError):
             continue
     _info_windows(windows, entries, buttons, common, zhu_xie, yx_sign, wanted_weather)
+    new_year_windows(windows, entries, common)
     return windows
 
 def public_calendar(windows, activity_maps):
@@ -322,7 +366,10 @@ def public_calendar(windows, activity_maps):
     def add(key, start, end, days):
         if start <= end and days:
             periods.append(dict(key=key, start=start.isoformat(), end=end.isoformat(), days=sorted(days)))
-    for op in (*ICONS,*FREE_EVENTS,*sorted(SEASONAL),'weekend-buff','zhu-xie',*READ_ONLY):
+    for start,end in windows.get('newyear-double', ()):
+        add('newyear-double', start, end - timedelta(seconds=1), ALL_DAYS)
+    for op in (*ICONS,*FREE_EVENTS,*sorted(SEASONAL),'weekend-buff','zhu-xie',*READ_ONLY,
+               'newyear-gift','box-jan','glacier-boost'):
         if op not in windows:continue
         _,start,end,days=windows[op]
         if op=='sailing':days=days.intersection({0,6})
@@ -346,9 +393,14 @@ def public_calendar(windows, activity_maps):
 def blocked(windows, operation, now=None):
     if operation == 'zhu-xie':
         return challenge_blocked(windows, now or datetime.now(CHINA))
-    if operation not in ICONS and operation not in FREE_EVENTS and operation not in SEASONAL and operation!='weekend-buff':return None
+    if operation not in NEW_YEAR and operation not in ICONS and operation not in FREE_EVENTS and operation not in SEASONAL and operation!='weekend-buff':return None
     if not windows or operation not in windows:
         return 'StateUnverified','未读取到当前官方活动档期，未提交操作。请重新进档后核对活动入口。'
+    if operation == 'newyear-double':
+        local=(now or datetime.now(CHINA)).astimezone(CHINA)
+        if not any(start <= local < end for start,end in windows[operation]):
+            return 'NotOpen','元旦双倍仅在 2027 年 1 月 1 至 3 日每天 13:00–17:00 开放（北京时间）。'
+        return None
     label,start,end,days=windows[operation]
     local=(now or datetime.now(CHINA)).astimezone(CHINA).replace(microsecond=0)
     if local<start:return 'NotOpen',f'{label}尚未开放，配置开始时间为 {start:%Y-%m-%d %H:%M}（北京时间）。'

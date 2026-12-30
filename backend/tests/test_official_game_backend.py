@@ -410,6 +410,84 @@ class SessionTests(unittest.TestCase):
             self.assertNotIn("SERVER PRIVATE DATA", repr(trace.call_args_list))
         self.assertNotIn(b.ROUTE_SCENE, [route for route, body in FakeConnection.created[-1].calls])
         self.assertFalse(self.session.snapshot()["connected"])
+    def test_explicit_maintenance_and_ambiguous_notices_are_distinct(self):
+        for text in ("服务器维护中，请稍后再试", "正在维护，请稍后再试", "正在进行停服维护",
+                     "停机维护", "系统升级维护中", "游戏版本更新，服务器维护中",
+                     "服务器正在进行版本更新维护", "临时停服维护中", "官方正在维护",
+                     "Server is UNDER MAINTENANCE", "Maintenance in progress"):
+            for field in ("message","reason","error","msg"):
+                self.assertEqual(b.login_rejection_reason({"code":503,field:text}), "Maintenance", text)
+        for text in ("服务器繁忙", "系统错误", "正在更新资料", "服务器正在更新资料", "用户资料维护中",
+                     "请检查是否正在维护", "维护已结束", "服务器维护结束后请刷新",
+                     "服务器将停机维护", "维护公告：明天服务器维护中", "明天停服维护",
+                     "已取消停服维护", "请关注维护公告", "并非服务器维护中", "非维护中",
+                     "网络不稳定或服务器维护中", "Server is not under maintenance",
+                     "server will be under maintenance", "游戏版本 59.7", "客户端版本",
+                     "无需更新客户端", "游戏版本说明", "当前版本正常", "<html>维护中</html>"):
+            self.assertNotIn(b.login_rejection_reason(dict(code=500,msg=text)),("Maintenance","ClientVersion"),text)
+        for code in (200,True,None,"500",{},[]):
+            self.assertNotIn(b.login_rejection_reason(dict(code=code,reason="维护中")),("Maintenance","ClientVersion"))
+        for message in ("版本过低", "游戏版本不匹配", "请更新客户端", "version mismatch"):
+            self.assertEqual(b.login_rejection_reason(dict(code=500,msg=message)), "ClientVersion")
+        self.assertEqual(b.login_rejection_reason(dict(code=500,msg="网络异常，服务器可能维护中")), "Network")
+        self.assertEqual(b.login_rejection_reason(dict(code=503)), "NoMessage")
+
+    def test_login_rejections_are_classified_at_the_failing_stage_only(self):
+        normal = FakeConnection.request
+        for route, fallback in ((b.ROUTE_GATE,"GatewayRejected"),(b.ROUTE_AUTH,"GameAuthorizationRejected"),
+                                (b.ROUTE_ENTRY,"EntryRejected"),(b.ROUTE_SCENE,"SceneRejected")):
+            for text, expected in (("正在维护，请稍后再试","ServerMaintenance"),
+                                   ("网络连接异常","LoginNetworkError"),
+                                   ("游戏版本不匹配","EntryClientVersionRejected"),
+                                   ("请稍后再试",fallback),(None,fallback)):
+                with self.subTest(route=route, text=text):
+                    sent = []
+                    def receive(conn, key, body=None, timeout=20):
+                        sent.append(key)
+                        if key == route:
+                            return dict(code=500, message=text, other='private-identity')
+                        return normal(conn, key, body, timeout)
+                    with patch.object(FakeConnection,'request',receive), patch.object(b,'trace') as log:
+                        with self.assertRaisesRegex(b.BackendError, '^'+expected+'$'):
+                            self.session.connect(self.request)
+                            self.session.select(1)
+                        self.assertEqual(sent.count(route),1)
+                        self.assertEqual(sent[-1],route)
+                        self.assertIsNone(self.session.selected)
+                        self.assertNotIn('private-identity',str(log.call_args_list))
+                        if text:
+                            self.assertNotIn(text,str(log.call_args_list))
+        with self.assertRaisesRegex(b.BackendError, '^ServerMaintenance$'):
+            b.reject_login(dict(code=503,msg="停机维护"),"handshake","HandshakeRejected")
+        with self.assertRaisesRegex(b.BackendError, '^HandshakeRejected$'):
+            b.reject_login(dict(code=503,msg="wrong version"),"handshake","HandshakeRejected")
+
+    def test_resource_reentry_maintenance_never_retries_as_a_version_change(self):
+        for stop in (b.ROUTE_ENTRY,b.ROUTE_SCENE):
+            self.session.connect(self.request)
+            self.session.select(1)
+            connector = self.session.connection
+            original = connector.request
+            def receive(route, body):
+                if route == stop:
+                    return dict(code=500, error='游戏版本更新，服务器正在维护中')
+                return original(route, body)
+            with patch.object(connector,'request',side_effect=receive) as send, \
+                 patch.object(self.session,'version_resolver',return_value=999) as resolve:
+                with self.assertRaisesRegex(b.BackendError,'^ServerMaintenance$'):
+                    self.session.read_resources(True)
+                resolve.assert_not_called()
+                self.assertEqual(sum(q.args[0]==b.ROUTE_ENTRY for q in send.call_args_list),1)
+                self.assertIsNone(self.session.selected)
+
+    def test_successful_replies_ignore_announcement_text(self):
+        original=FakeConnection.request
+        def announced(conn, route, body=None, timeout=20):
+            return dict(original(conn,route,body,timeout), message='服务器维护中',reason='版本过低')
+        with patch.object(FakeConnection,'request',announced):
+            self.session.connect(self.request)
+            self.assertEqual(self.session.select(1)['selectedRid'],1)
+
     def test_entry_failure_diagnostic_uses_only_fixed_reasons(self):
         for reply, reason in [({"code": 500, "msg": "客户端版本过低 private-value"}, "ClientVersion"),
                               ({"code": 500, "message": "Already logged in private-value"}, "ConcurrentSession"),

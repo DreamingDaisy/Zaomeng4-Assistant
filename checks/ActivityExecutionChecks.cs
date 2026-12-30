@@ -134,7 +134,7 @@ internal static class ActivityExecutionChecks
         }
         Test("activity_all_25_entries_and_30_variants_use_selected_maps_delays_and_confirmed_loot",async()=>
         {
-            Require(ActivityExecutionCatalog.Defaults.Count==25 && ActivityExecutionCatalog.Variants.Count==30 && DungeonExecutionCatalog.Maps.Count==261);
+            Require(ActivityExecutionCatalog.Defaults.Count==25 && ActivityExecutionCatalog.Variants.Count==30 && DungeonExecutionCatalog.Maps.Count==262);
             foreach(var choice in ActivityExecutionCatalog.Variants)
             {
                 var task=Target(choice);var backend=new Backend();var delays=new List<int>();var journal=new List<MaterialRunRecord>();

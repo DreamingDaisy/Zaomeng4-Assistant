@@ -217,6 +217,49 @@ class WantedExecutionTests(unittest.TestCase):
                 self.assertEqual((b.calls.count(CREATE), b.calls.count(CLAIM)), (1, 1))
                 self.assertEqual(b.calls.count(ACCEPT), 1)
 
+    def test_shenyu_continues_after_same_save_stale_ready_and_verified_quota(self):
+        ids = [12001, 13001, 11001, 12002, 14001]
+        for retain in (True, False):
+            b = Board(ids[0])
+            job = b.prepare()
+            for i, identity in enumerate(ids):
+                b.pool = ids[:] if retain else ids[i:]
+                b.used = i
+                b.after = [dict(taskId=identity, taskState=1)]
+                result = execute(job, i)
+                self.assertEqual(result['status'], 'confirmed', result)
+                self.assertIn(f'#{identity}', result['detail'])
+            self.assertEqual((b.calls.count(ACCEPT), b.calls.count(CLAIM)), (5, 5))
+
+    def test_shenyu_stale_assignment_needs_a_consistent_same_save_debit(self):
+        for mode in ('unchanged', 'two-debits', 'not-ready', 'wrong-save', 'only-old'):
+            b = Board(12001)
+            job = b.prepare()
+            self.assertEqual(execute(job)['status'], 'confirmed')
+            b.pool = [12001] if mode == 'only-old' else [12001, 13001]
+            b.used = {'unchanged':0, 'two-debits':2}.get(mode, 1)
+            if mode == 'not-ready':
+                b.record['task']['curTasks'][0]['taskState'] = 0
+            if mode == 'wrong-save':
+                b.session.read_resources = lambda *_: setattr(b.session, 'selected', 2)
+            result = execute(job, 1)
+            self.assertNotEqual(result['status'], 'confirmed', (mode, result))
+            self.assertEqual((b.calls.count(ACCEPT),b.calls.count(CLAIM)), (1,1))
+
+    def test_shenyu_rechecks_current_assignment_before_selecting_from_pool(self):
+        b = Board(12001)
+        job = b.prepare()
+        self.assertEqual(execute(job)['status'], 'confirmed')
+        b.pool = [13001, 11001]
+        b.used = 1
+        def late():
+            b.record['task']['curTasks'] = [dict(taskId=11001,taskState=1)]
+        b.late = late
+        answer = execute(job, 1)
+        self.assertEqual(answer['status'],'confirmed',answer)
+        self.assertIn('#11001',answer['detail'])
+        self.assertEqual((b.calls.count(ACCEPT),b.calls.count(CLAIM)),(1,2))
+
     def test_batch_can_advance_after_a_confirmed_handover(self):
         b = Board(10031)
         b.pool.append(10032)
@@ -272,6 +315,45 @@ class WantedExecutionTests(unittest.TestCase):
             self.assertIn(label,result['detail'])
             self.assertNotIn('private',str(result))
             self.assertEqual(b.calls,[LOOKUP,ACCEPT])
+
+    def test_handover_grants_once_and_ignores_matched_state_for_both_boards(self):
+        for identity in (10031,11001,12001,13002):
+            b = Board(identity)
+            item = dict(id=110000001,count=1)
+            b.overrides[CLAIM] = dict(code=200, taskId=str(identity), taskData=[dict(taskId=identity)],
+                items=[item],equips=None, addExp='1110340',addSpirit=1792070,totalSpirit=900000000,
+                newItem=[dict(id=item['id'],count=52)],shows=[item])
+            result = b.run()
+            self.assertEqual(result['status'],'confirmed',result)
+            self.assertEqual(result['unknownRewardParts'],0)
+            self.assertEqual([(d['itemId'],d['quantity']) for d in result['rewards']],[(110000001,1)])
+            self.assertEqual(result['gains'],[])
+            self.assertEqual(b.calls.count(CLAIM),1)
+
+    def test_task_progress_conflict_keeps_verified_items_with_one_review(self):
+        b = Board(11001)
+        events = []
+        b.session.daily_tasks.trace=lambda name,**kw:events.append((name,kw))
+        b.overrides[CLAIM] = dict(code=200,taskId=11001,taskData=[dict(taskId=11002)],
+            items=[dict(id=110000001,count=1)],addExp=10000,addSpirit=4)
+        result=b.run()
+        self.assertEqual(result['status'],'confirmed')
+        self.assertEqual(result['gains'],[])
+        self.assertEqual(result['unknownRewardParts'],1)
+        self.assertTrue(result['partialDropDetails'])
+        self.assertEqual({f['reason'] for name,f in events if name=='DailyGrantReview'},{'task-state'})
+        self.assertEqual(b.calls.count(CLAIM),1)
+
+    def test_handover_only_reports_items_even_with_experience_and_spirit(self):
+        for extra in (dict(spirit=99999,totalSpirit=88888,exp=12345),
+                      dict(addExp=555,addSpirit=2000),dict(addExp=None,addSpirit=None)):
+            b = Board(10031)
+            b.overrides[CLAIM] = dict(dict(code=200,taskId=10031,items=[]),**extra)
+            result = b.run()
+            self.assertEqual(result['gains'],[])
+            self.assertEqual(result['rewards'],[])
+            self.assertEqual(result['unknownRewardParts'],0)
+            self.assertEqual(b.calls.count(CLAIM),1)
 
     def test_conflicting_receipts_do_not_start_or_credit_another_task(self):
         for route in (ACCEPT, CLAIM):

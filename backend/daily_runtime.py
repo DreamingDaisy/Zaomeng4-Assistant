@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import datetime,timezone,timedelta
 from material_trial import MaterialTrial,MAP_RULES,SPECIAL_ENTRANCES,ITEM_NAMES,is_bag_space_rejection
 from point_costs import price_for,observe_charge
-from reward_decoding import decode_rewards
+from reward_decoding import decode_rewards, review_grant
 from resource_projection import wire_uint,history_counts,merge_balances
 from eligibility import check_map_eligibility
 import west_reward
@@ -243,10 +243,21 @@ class Job:
         if amount<=0:return
         if not self.settings.get('allowPointCurrency') or integer(self.settings.get('pointBudget',0))<self.points+amount:raise Condition('PermissionRequired')
         if self.ctx.current_points()<amount:raise Condition('InsufficientResources')
-    def read_rewards(self,reply,projection='reward'):
-        rows, partial = decode_rewards(reply, projection)
-        if partial:self.unknown_rewards+=1
-        if rows is not None:self.reward_parts.append(rows)
+    def review_rewards(self, issues, stage):
+        trace = getattr(getattr(getattr(self.ctx, 'session', None), 'daily_tasks', None), 'trace', None)
+        text = review_grant(issues, trace, stage)
+        if text and text not in self.details:
+            self.details.append(text)
+
+    def read_rewards(self, reply, projection='reward', *, task_id=None):
+        issues = set()
+        rows, _ = decode_rewards(reply, 'client' if projection == 'reward' else projection,
+                                 issues=issues, task_id=task_id)
+        if issues:
+            self.unknown_rewards += 1
+            self.review_rewards(issues, 'task' if projection == 'task' else 'prepared')
+        if rows is not None:
+            self.reward_parts.append(rows)
     def act(self,route,body,projection=None,points=0,costs=None,*,verify_souls=False,check_receipt=None):
         self.point_permission(points)
         for resource,n in (costs or {}).items():self.permission(resource,n)
@@ -303,7 +314,10 @@ class Job:
                     self.details.append('神秘商店已通过同一存档余额回读确认扣款。')
                 if after is None or before_souls-after!=n:raise Uncertain()
                 self.observed_costs[resource]+=n;self.ctx.resources['values']['souls']=after
-        if projection:self.read_rewards(reply,projection)
+        if projection == 'task':
+            self.read_rewards(reply, projection, task_id=body['taskId'])
+        elif projection:
+            self.read_rewards(reply, projection)
         if self.point_status in ('unknown','mismatch'):raise Uncertain()
         return reply
     def guardian_feathers(self):
@@ -614,7 +628,7 @@ def validate_request(request):
     for key,low,high in [('settlementDelayMs',1,60000),('betweenRoundsMs',0,60000),('reserveStamina',0,2147483647)]:
         if type(settings.get(key)) is not int or not low<=settings[key]<=high:raise ValueError('daily timing or reserve')
     if settings.get('onInsufficient','skip') not in ('skip','stop'):raise ValueError('daily shortage policy')
-    if definition['operation'] in ('yunxiao-sign', 'christmas-gift') and (
+    if definition['operation'] in ('yunxiao-sign', 'christmas-gift', 'newyear-gift', 'newyear-double') and (
         options['count'] != 1 or options['day'] or options['allowItems'] or options['itemLimit']
         or settings.get('allowActivityItems') or settings['allowPointCurrency'] or settings['pointBudget']
         or settings.get('repeatCount', 1) != 1 or settings.get('repeatMode', 'fixed') != 'fixed'):

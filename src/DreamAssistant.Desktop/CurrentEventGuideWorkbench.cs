@@ -133,7 +133,7 @@ public partial class MainWindow
         view.Margin=new(8,0,0,0);
         DockPanel.SetDock(view,Dock.Right);
         strip.Children.Add(view);
-        var label=Text("V59.6 资料",12,true,"MutedBrush");
+        var label=Text("V59.7 资料",12,true,"MutedBrush");
         label.VerticalAlignment=VerticalAlignment.Center;
         strip.Children.Add(label);
         content.Children.Add(strip);
@@ -145,7 +145,7 @@ public partial class MainWindow
     private void ShowPatchGuide()
     {
         var dialog=new AppDialog(this,"魔音幽谷与 140 级奖励",714);
-        dialog.Body.Children.Add(HelpText("V59.6 配置预览。请在游戏内核对前置任务、领取资格和到账情况。"));
+        dialog.Body.Children.Add(HelpText("V59.7 配置预览。请在游戏内核对前置任务、领取资格和到账情况。"));
         void Section(string title,string line)
         {
             var group=new StackPanel();

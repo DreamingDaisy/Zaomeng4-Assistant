@@ -12,7 +12,8 @@ public enum OfficialGameConnectionCode
     ReadingSaves, EnteringSave, SaveEntered, Cancelled, TimedOut,
     CertificateRejected, NetworkUnavailable, AuthenticationRejected,
     SessionEnded, InvalidResponse, BackendUnavailable, SelectionRejected,
-    ProtocolUnavailable, TlsUnavailable, EndpointRejected, Closed, EntryClientVersionRejected, EntryVersionUnavailable
+    ProtocolUnavailable, TlsUnavailable, EndpointRejected, Closed, EntryClientVersionRejected, EntryVersionUnavailable,
+    ServerMaintenance, GatewayRejected
 }
 
 // Only operational facts belong in diagnostics. Identity, browser messages and
@@ -37,6 +38,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         "GatewayUnreachable", "TlsUnavailable", "CertificatePinMismatch", "HandshakeRejected",
         "SessionHistoryFull", "ProtocolInvalid", "TimedOut", "Disconnected", "SessionKicked", "HeartbeatTimeout",
         "GameAuthorizationRejected", "GatewayRejected", "RecordsUnavailable", "SaveUnavailable",
+        "ServerMaintenance", "LoginNetworkError",
         "EntryRejected", "EntryClientVersionRejected", "EntryVersionUnavailable", "SceneRejected", "SceneIdentityUnverified", "EndpointRejected",
         "ResourceUnverified", "RouteRejected", "InvalidRequest", "NotConnected", "InternalError", "ResponseTooLarge", "OperationInProgress"
     };
@@ -66,8 +68,10 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         lock(sync)return account!=null && state?.Account==account ? state.Inactive : [];
     }
 
+    private readonly string? dataDirectory;
+
     public OfficialGameAccountAdapter(OfficialWebLoginSession session,
-        Func<CancellationToken, Task> showAuthorization, string backendDirectory, string pythonExecutable)
+        Func<CancellationToken, Task> showAuthorization, string backendDirectory, string pythonExecutable, string? dataDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(showAuthorization);
@@ -76,6 +80,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         loginSession = session;
         this.showAuthorization = showAuthorization;
         this.backendDirectory = Path.GetFullPath(backendDirectory);
+        this.dataDirectory = dataDirectory is null ? null : Path.GetFullPath(dataDirectory);
         this.pythonExecutable = Path.GetFullPath(pythonExecutable);
         diagnostics = new(Available ? OfficialGameConnectionCode.Ready : OfficialGameConnectionCode.RuntimeUnavailable,
             DateTimeOffset.UtcNow, false, 0, false, true);
@@ -91,7 +96,8 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
     public string DiagnosticCode => DiagnosticsSnapshot.Code.ToString();
     public string? BackendErrorCode { get { lock (sync) return backendErrorCode; } }
     public event Action<OfficialGameConnectionDiagnostics>? DiagnosticsChanged;
-    public string Hint => DiagnosticsSnapshot.Code switch
+    public string Hint => ConnectionHint(DiagnosticsSnapshot.Code);
+    public static string ConnectionHint(OfficialGameConnectionCode code) => code switch
     {
         OfficialGameConnectionCode.RuntimeUnavailable => "无法启动游戏连接。请将整个使用包解压到同一目录，再打开助手。",
         OfficialGameConnectionCode.AwaitingManualAuthorization => "请在官方网页登录，然后点击「授权并读取存档」。",
@@ -101,10 +107,12 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         OfficialGameConnectionCode.EnteringSave => "正在进入存档…",
         OfficialGameConnectionCode.SaveEntered => "已进入存档。",
         OfficialGameConnectionCode.CertificateRejected => "游戏服务器的证书验证失败。请稍后重试。",
-        OfficialGameConnectionCode.NetworkUnavailable => "无法连接游戏服务器。请检查网络后重试。",
+        OfficialGameConnectionCode.ServerMaintenance => "官方服务器正在维护，暂时无法进入游戏。请在维护结束后重新登录。",
+        OfficialGameConnectionCode.GatewayRejected => "游戏网关暂未接受连接。请稍后重试。",
+        OfficialGameConnectionCode.NetworkUnavailable => "暂时无法连接游戏服务器。请检查网络连接，稍后重试。",
         OfficialGameConnectionCode.AuthenticationRejected => "游戏授权失败。请重新登录官方账号。",
         OfficialGameConnectionCode.SelectionRejected => "进入存档失败。请重新选择存档，或查看登录诊断。",
-        OfficialGameConnectionCode.EntryClientVersionRejected => "游戏版本验证失败。请重新登录后再试。",
+        OfficialGameConnectionCode.EntryClientVersionRejected => "游戏版本验证失败，客户端版本与服务器要求不匹配。请重新登录以读取最新版本。",
         OfficialGameConnectionCode.EntryVersionUnavailable => "暂时无法读取官方客户端版本。请检查网络，稍后重新选择存档。",
         OfficialGameConnectionCode.ProtocolUnavailable => "暂时无法与游戏服务器通信。请稍后重试。",
         OfficialGameConnectionCode.TlsUnavailable => "无法建立加密连接。请查看登录诊断。",
@@ -112,7 +120,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         OfficialGameConnectionCode.SessionEnded => "游戏连接已断开，请重新登录。",
         OfficialGameConnectionCode.InvalidResponse => "无法读取游戏状态。请重新登录或选择存档。",
         OfficialGameConnectionCode.BackendUnavailable => "游戏连接启动失败。请重新解压使用包后再试。",
-        OfficialGameConnectionCode.TimedOut => "连接超时，请重试。",
+        OfficialGameConnectionCode.TimedOut => "连接游戏服务器超时。请检查网络连接，稍后重试。",
         OfficialGameConnectionCode.Cancelled => "已取消连接。",
         OfficialGameConnectionCode.Closed => "已断开游戏连接。",
         _ => "登录后可查看游戏存档。"
@@ -423,9 +431,10 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         ReadStatusAsync<EventPageReadback>(account, save, "events-status", result =>
         {
             if (!result.TryGetProperty("events", out var rows) || rows.ValueKind != JsonValueKind.Array ||
-                rows.GetArrayLength() != CurrentEventsCatalog.StatusCount) throw InvalidResponse();
+                rows.GetArrayLength() < CurrentEventsCatalog.StatusCount || rows.GetArrayLength() > CurrentEventsCatalog.StatusCount + 3) throw InvalidResponse();
             var events = rows.Deserialize<List<CurrentEventLiveStatus>>(JsonFormat.Options)!;
             if (events.Any(e => e == null || !e.Valid()) ||
+                events.Count(e => !CurrentEventsCatalog.ExtraStatus(e.Id)) != CurrentEventsCatalog.StatusCount ||
                 events.Select(e => e.Id).Distinct().Count() != events.Count) throw InvalidResponse();
             return new(events.AsReadOnly(), result.TryGetProperty("eventInventory",out var extra)
                 ? EventInventory.Read(extra) : null);
@@ -473,6 +482,9 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false)
         };
+        // Scope connection diagnostics to the same data directory as the login log.
+        if (dataDirectory is null) start.Environment.Remove("DREAM_ASSISTANT_DATA_DIR");
+        else start.Environment["DREAM_ASSISTANT_DATA_DIR"] = dataDirectory;
         // Ignore Python environment customization and the user's site packages.
         foreach (var argument in new[] { "-E", "-s", "-B", "-u", Path.Combine(backendDirectory, "official_game_backend.py") })
             start.ArgumentList.Add(argument);
@@ -653,8 +665,10 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
         var mapped = code switch
         {
             "CertificatePinMismatch" or "certificate-pin-mismatch" or "tls-pin-mismatch" or "certificate-rejected" => OfficialGameConnectionCode.CertificateRejected,
-            "GameAuthorizationRejected" or "GatewayRejected" or "authentication-rejected" or "auth-rejected" or "authorization-rejected" => OfficialGameConnectionCode.AuthenticationRejected,
-            "GatewayUnreachable" or "network-unavailable" or "network-error" or "connection-failed" => OfficialGameConnectionCode.NetworkUnavailable,
+            "ServerMaintenance" => OfficialGameConnectionCode.ServerMaintenance,
+            "GatewayRejected" => OfficialGameConnectionCode.GatewayRejected,
+            "GameAuthorizationRejected" or "authentication-rejected" or "auth-rejected" or "authorization-rejected" => OfficialGameConnectionCode.AuthenticationRejected,
+            "GatewayUnreachable" or "LoginNetworkError" or "network-unavailable" or "network-error" or "connection-failed" => OfficialGameConnectionCode.NetworkUnavailable,
             "TimedOut" or "HeartbeatTimeout" or "timeout" or "timed-out" => OfficialGameConnectionCode.TimedOut,
             "Disconnected" or "SessionKicked" or "NotConnected" or "session-ended" or "session-expired" or "not-connected" or "disconnected" => OfficialGameConnectionCode.SessionEnded,
             "SaveUnavailable" or "EntryRejected" or "SceneRejected" or "SceneIdentityUnverified" => OfficialGameConnectionCode.SelectionRejected,

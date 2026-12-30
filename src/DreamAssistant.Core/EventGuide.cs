@@ -146,6 +146,24 @@ public static class EventGuide
         if(Active("box-sign",new(2026,12,1),dec))
             entries.Add(new("box-sign","12 月游戏盒签到","外部签到",dec,
                 "在 4399 游戏盒核对本月累计签到。客户端列出 1、7、20、29 天四档，领取条件以游戏盒为准。"));
+        if(Active("box-jan",new(2027,1,1),new(2027,1,31)))
+            entries.Add(new("box-jan","1 月游戏盒签到","外部签到",new(2027,1,31),
+                "在 4399 游戏盒查看本月累计签到，达到 1、7、20、29 天时核对相应奖励。请在游戏盒内操作。"));
+        if (now.Beijing>=VisibleRoutineCatalog.NewYearPatch)
+        {
+            if (Active("glacier-boost",new(2026,12,30),new(2027,2,17)))
+                entries.Add(new("glacier-boost","悲鸣冰川掉落福利","骑装材料",new(2027,2,17),
+                    "活动期间炎晶、木晶、沙晶、瑰晶掉落增加。副本与扫荡均以实际结算为准。"));
+            if (Active("newyear-gift",new(2026,12,30),new(2027,1,1)))
+                entries.Add(new("newyear-gift","元旦免费礼包","免费领取",new(2027,1,1),
+                    "在活动任务领取免费礼包，打开后可得还魂丹 ×3、3 级宝石袋、造梦西游烟花和大灵魂药剂。商城 2,027 点券的同名礼包为另一商品。"));
+            if (day<=new DateOnly(2027,1,3) && (now.Calendar?.Has("newyear-double")??true))
+                entries.Add(new("newyear-double","元旦火爆双倍","分时开放",new(2027,1,3),
+                    "1 月 1、2、3 日每天 13:00 至 17:00（北京时间）开放领取，掉宝率、灵魂、经验加成与周末双倍分开核对。是否叠加以游戏为准。"));
+            if (Active("map:2081",new(2026,12,30),new(2027,1,10)))
+                entries.Add(new("xingtian","时光之舟 · 挑战刑天","免费挑战",new(2027,1,10),
+                    "不同难度共用每日免费次数。可从活动任务进入，助手不会自动追加次数。"));
+        }
         if(Active("recharge-return",prior,new(2027,1,6)))
             entries.Add(new("recharge-return","充值大回馈与宝券商店","付费活动",new(2027,1,6),
                 "累计充值超过 40,000 点券后，每再满 10,000 点券额外获得 1 个惊喜宝箱，最多 16 个。宝券可在活动商店兑换。",Paid:true));

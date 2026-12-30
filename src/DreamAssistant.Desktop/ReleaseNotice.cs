@@ -16,6 +16,20 @@ public partial class MainWindow
     private sealed record PastReleaseNotice(string Version, string Date, string Title, string Body);
 
     private const string LocalNews = """
+        元旦快乐！本次更新已适配游戏官方 V59.7 版本。
+
+        - 新增噩梦魔音幽谷及相关日常、支线任务。
+        - 同步元旦系列活动、商城商品及最新物品资料。
+        - 完善双人角色宝箱领取、悬赏任务及掉落统计。
+        - 修复 Issue 中反馈的装备打造二级密码误判问题。
+        - 优化部分界面及运行提示，修复其他已知 Bug。
+
+        本次更新涉及的内容较多，部分功能可能仍存在测试不充分的情况。如在使用过程中遇到问题，欢迎随时前往 GitHub Issues 反馈。
+
+        感谢大家的支持与反馈，祝各位新年快乐！
+        """;
+
+    private const string IssueFixNews = """
         本次更新修复了大家在 Issue #2 和 #3 中反馈的几个问题。
         软件测试可能未覆盖所有使用场景，如遇异常，欢迎随时在 GitHub Issues 反馈！✨
         """;
@@ -56,6 +70,11 @@ public partial class MainWindow
 
     private static readonly PastReleaseNotice[] PreviousNotices =
     [
+        new(
+            "0.77.2",
+            "2026-12-28",
+            "悬赏与周末双倍修复",
+            IssueFixNews),
         new(
             "0.77.1",
             "2026-12-27",
@@ -199,6 +218,16 @@ public partial class MainWindow
         _=CheckReleaseAsync(false);
     }
 
+    // The updater may cache the complete Markdown release, including the
+    // heading already displayed by the native dialog.
+    private static string NoticeBody(string text, Version version)
+    {
+        var newline = text.IndexOf('\n');
+        if (newline < 0 || text[..newline].Trim() != $"# 🎉 造梦行囊 v{version} 更新公告") return text;
+        var body = text[(newline+1)..].Trim();
+        return body.Length == 0 ? text : body;
+    }
+
     private void ShowReleaseNotice(bool onlyUnread,string? text=null,Version? version=null)
     {
         if(text==null)
@@ -225,6 +254,15 @@ public partial class MainWindow
         var window=new AppDialog(this,"版本公告",Math.Min(728, SystemParameters.WorkArea.Width)){ShowActivated=captureDirectory==null};
         releaseNotice=window;
         var header = VersionHeader("造梦行囊", noticeVersion, 18);
+        var celebration = AnnouncementIcon("🎉");
+        AutomationProperties.SetName(celebration, "🎉");
+        celebration.VerticalAlignment = VerticalAlignment.Center;
+        celebration.Margin = new(0,0,8,0);
+        header.Children.Insert(0, celebration);
+        var heading = Text("更新公告", 16, true);
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        heading.Margin = new(10,0,0,0);
+        header.Children.Add(heading);
         header.Margin = new(0, 0, 0, 12);
         var latestTag = Pill(Text("最新版本", 11, true, "AccentBrush"), "TintBrush");
         latestTag.BorderThickness = new(1);
@@ -238,7 +276,7 @@ public partial class MainWindow
 
         var timeline = new StackPanel();
         var timelineScroll = Scroll(timeline);
-        var announcement = BuildRichAnnouncementText(text);
+        var announcement = BuildRichAnnouncementText(NoticeBody(text, version ?? ReleaseUpdate.Current));
         announcement.LineHeight = 27;
         var currentCard = Callout(announcement, "HeroSurfaceBrush", "TintBorderBrush");
         currentCard.CornerRadius = new(10);

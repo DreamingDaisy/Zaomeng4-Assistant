@@ -99,7 +99,7 @@
     ],
     "steps": [
       {
-        "name": "提交日常活跃度 1",
+        "name": "领取任务活跃度 · 每日登录",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 1,
@@ -109,7 +109,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 2",
+        "name": "领取任务活跃度 · 药园浇灌",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 2,
@@ -119,7 +119,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 3",
+        "name": "领取任务活跃度 · 使用点券",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 3,
@@ -129,7 +129,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 4",
+        "name": "领取任务活跃度 · 竞技挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 4,
@@ -139,7 +139,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 5",
+        "name": "领取任务活跃度 · 斗宠大会",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 5,
@@ -149,7 +149,7 @@
         "delayAfterMs": 1000
       },
       {
-        "name": "提交日常活跃度 6",
+        "name": "领取任务活跃度 · 悬赏任务",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 6,
@@ -159,7 +159,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 7",
+        "name": "领取任务活跃度 · 神秘商店",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 7,
@@ -169,7 +169,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 8",
+        "name": "领取任务活跃度 · 福星挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 8,
@@ -179,7 +179,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 9",
+        "name": "领取任务活跃度 · 禄星挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 9,
@@ -189,7 +189,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 10",
+        "name": "领取任务活跃度 · 寿星挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 10,
@@ -199,7 +199,7 @@
         "delayAfterMs": 1000
       },
       {
-        "name": "提交日常活跃度 11",
+        "name": "领取任务活跃度 · 生存冒险",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 11,
@@ -209,7 +209,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 12",
+        "name": "领取任务活跃度 · 4399冒险",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 12,
@@ -219,7 +219,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 13",
+        "name": "领取任务活跃度 · 拜师学艺",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 13,
@@ -229,7 +229,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 14",
+        "name": "领取任务活跃度 · 联盟贡献",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 14,
@@ -239,7 +239,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 15",
+        "name": "领取任务活跃度 · 主题挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 15,
@@ -249,7 +249,27 @@
         "delayAfterMs": 1000
       },
       {
-        "name": "领取活跃度 30 奖励",
+        "name": "领取任务活跃度 · 洗炼羽毛",
+        "route": "scene.livenessHandler.getLivenessPoint",
+        "body": {
+          "id": 17,
+          "type": 0
+        },
+        "projection": "liveness",
+        "delayAfterMs": 0
+      },
+      {
+        "name": "领取任务活跃度 · 日常任务",
+        "route": "scene.livenessHandler.getLivenessPoint",
+        "body": {
+          "id": 16,
+          "type": 0
+        },
+        "projection": "liveness",
+        "delayAfterMs": 0
+      },
+      {
+        "name": "日活跃宝箱 · 30 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 30,
@@ -259,7 +279,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 60 奖励",
+        "name": "日活跃宝箱 · 60 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 60,
@@ -269,7 +289,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 90 奖励",
+        "name": "日活跃宝箱 · 90 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 90,
@@ -279,7 +299,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 120 奖励",
+        "name": "日活跃宝箱 · 120 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 120,
@@ -289,7 +309,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 150 奖励",
+        "name": "日活跃宝箱 · 150 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 150,
@@ -299,7 +319,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 450 奖励",
+        "name": "周活跃宝箱 · 450 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 450,
@@ -309,7 +329,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 1050 奖励",
+        "name": "周活跃宝箱 · 1050 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 1050,
@@ -331,7 +351,7 @@
     ],
     "steps": [
       {
-        "name": "提交日常活跃度 1",
+        "name": "领取任务活跃度 · 每日登录",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 1,
@@ -341,7 +361,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 2",
+        "name": "领取任务活跃度 · 药园浇灌",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 2,
@@ -351,7 +371,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 3",
+        "name": "领取任务活跃度 · 使用点券",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 3,
@@ -361,7 +381,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 4",
+        "name": "领取任务活跃度 · 竞技挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 4,
@@ -371,7 +391,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 5",
+        "name": "领取任务活跃度 · 斗宠大会",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 5,
@@ -381,7 +401,7 @@
         "delayAfterMs": 1000
       },
       {
-        "name": "提交日常活跃度 6",
+        "name": "领取任务活跃度 · 悬赏任务",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 6,
@@ -391,7 +411,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 7",
+        "name": "领取任务活跃度 · 神秘商店",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 7,
@@ -401,7 +421,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 8",
+        "name": "领取任务活跃度 · 福星挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 8,
@@ -411,7 +431,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 9",
+        "name": "领取任务活跃度 · 禄星挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 9,
@@ -421,7 +441,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 10",
+        "name": "领取任务活跃度 · 寿星挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 10,
@@ -431,7 +451,7 @@
         "delayAfterMs": 1000
       },
       {
-        "name": "提交日常活跃度 11",
+        "name": "领取任务活跃度 · 生存冒险",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 11,
@@ -441,7 +461,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 12",
+        "name": "领取任务活跃度 · 4399冒险",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 12,
@@ -451,7 +471,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 13",
+        "name": "领取任务活跃度 · 拜师学艺",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 13,
@@ -461,7 +481,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 14",
+        "name": "领取任务活跃度 · 联盟贡献",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 14,
@@ -471,7 +491,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 15",
+        "name": "领取任务活跃度 · 主题挑战",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 15,
@@ -481,7 +501,7 @@
         "delayAfterMs": 1000
       },
       {
-        "name": "提交日常活跃度 17",
+        "name": "领取任务活跃度 · 洗炼羽毛",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 17,
@@ -491,7 +511,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "提交日常活跃度 16",
+        "name": "领取任务活跃度 · 日常任务",
         "route": "scene.livenessHandler.getLivenessPoint",
         "body": {
           "id": 16,
@@ -501,7 +521,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 30 奖励",
+        "name": "日活跃宝箱 · 30 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 30,
@@ -511,7 +531,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 60 奖励",
+        "name": "日活跃宝箱 · 60 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 60,
@@ -521,7 +541,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 90 奖励",
+        "name": "日活跃宝箱 · 90 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 90,
@@ -531,7 +551,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 120 奖励",
+        "name": "日活跃宝箱 · 120 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 120,
@@ -541,7 +561,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 150 奖励",
+        "name": "日活跃宝箱 · 150 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 150,
@@ -551,7 +571,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 450 奖励",
+        "name": "周活跃宝箱 · 450 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 450,
@@ -561,7 +581,7 @@
         "delayAfterMs": 0
       },
       {
-        "name": "领取活跃度 1050 奖励",
+        "name": "周活跃宝箱 · 1050 点",
         "route": "scene.livenessHandler.getReward",
         "body": {
           "id": 1050,

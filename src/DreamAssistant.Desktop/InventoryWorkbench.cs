@@ -109,9 +109,8 @@ public partial class MainWindow
     {
         if (!CanActInventory || items.Length == 0 || AccountState.Account is not { } account ||
             AccountState.ResourceContext is not { } context || CurrentInventoryView is not { DisposalBlocked: false } snapshot ||
-            !ReferenceEquals(snapshot.Equipment, bag) || items.Any(i => i.InstanceToken == null ||
-            i.ActionKey == null || i.Locked != false || i.Quantity != 1 || !bag.Rows.Any(r => ReferenceEquals(r, i))) ||
-            items.Select(i => i.InstanceToken).Distinct().Count() != items.Length) return;
+            !ReferenceEquals(snapshot.Equipment, bag) || !SaleableItems(bag).IsSupersetOf(items) ||
+            items.Distinct(ReferenceEqualityComparer.Instance).Count() != items.Length) return;
         var dialog = new AppDialog(this, $"出售 {items.Length} 件装备");
         dialog.Body.Children.Add(AppDialog.Label(SaveCaption(context.Save.SaveId)));
         dialog.Body.Children.Add(Text(items.Length==1 ? "仅出售以下一件装备，无法撤销。请核对背包序号和属性。" :
@@ -140,7 +139,8 @@ public partial class MainWindow
                 var matches = inventoryReadback?.Equipment?.Rows.Where(r => r.InstanceToken == item.InstanceToken).ToArray();
                 if (matches is not [{ ActionKey: { } key, Locked: false, Quantity: 1 }] ||
                     matches[0].ItemId != item.ItemId || inventoryReadback?.DisposalBlocked != false ||
-                    inventoryReadback.Save != context.Save)
+                    inventoryReadback.Save != context.Save || inventoryReadback.Equipment is not { } currentBag ||
+                    !SaleableItems(currentBag).Contains(matches[0]))
                 { reason = "装备状态已变更，停止出售"; break; }
                 batchProgress = $"已售 {done}/{items.Length} · 正在核对 {item.Name}";
                 if (IsInventoryReadbackPage) RenderPage();
@@ -200,25 +200,41 @@ public partial class MainWindow
 
     private AppDialog UseItemsDialog(GameInventoryItem item,long stock,int? preferredRole,Action<int,int> update)
     {
-        var dialog=new AppDialog(this,"使用道具");
+        bool chest=item.PrimaryBookId.HasValue;
+        var dialog=new AppDialog(this,chest ? "打开宝箱" : "使用道具");
         if (AccountState.ResourceContext is { } context)
             dialog.Body.Children.Add(AppDialog.Label(SaveCaption(context.Save.SaveId)));
         dialog.Body.Children.Add(AppDialog.Label($"{item.Name} · #{item.ItemId} · 持有 {stock:N0} 个",15));
         var players=UsePlayerSelector(item,preferredRole);
-        dialog.Body.Children.Add(Field("道具使用人物",players));
+        dialog.Body.Children.Add(Field(chest ? "领取角色" : "道具使用人物",players));
+        if(chest)
+        {
+            dialog.Body.Children.Add(AppDialog.Label(item.Description));
+            AutomationProperties.SetName(players,"宝箱领取角色");
+        }
         var count=new TextBox {Text="1",MaxLength=6};
         AutomationProperties.SetName(count,"使用次数");
         dialog.Body.Children.Add(Field($"使用次数（最多 {Math.Min(stock,10000):N0}）",count));
         var note=AppDialog.Label("");
         dialog.Body.Children.Add(note);
         dialog.AddAction("取消",DialogChoice.Cancel,isDefault:true);
-        var submit=dialog.AddAction("确认使用",DialogChoice.Primary,primary:true);
+        var submit=dialog.AddAction(chest ? "确认领取" : "确认使用",DialogChoice.Primary,primary:true);
         void Refresh()
         {
             int n=ItemUseBatch.ParseCount(count.Text,stock);
             int role=players.SelectedIndex+1;
             update(role,n);
             submit.IsEnabled=n>0 && role>0;
+            if (chest)
+            {
+                var book=role switch { 1=>item.PrimaryBookId, 2=>item.SecondBookId, _=>null };
+                var recipe=CraftingRecipeCatalog.Recipes.FirstOrDefault(r=>r.Id==book);
+                submit.IsEnabled=n>0 && recipe!=null;
+                note.Text=role==0?"请选择由 1P 或 2P 领取。":recipe==null?"无法核对制作书，请刷新背包。":
+                    n==0?"请输入不超过库存和上限的正整数。":
+                    $"{players.SelectedItem} 领取 · 预计获得 {recipe.Name}制作书 × {n}。逐个开箱并核对到账，操作无法撤销。";
+                return;
+            }
             note.Text=role==0?"请先选择使用人物。":n==0?"请输入不超过库存和上限的正整数。":
                 $"将给 {players.SelectedItem} 使用 {n} 个，预计剩余 {stock-n:N0} 个。每次使用后重新核对，已使用的道具无法撤销。";
         }
@@ -257,7 +273,7 @@ public partial class MainWindow
                 var gains=ItemUseBatch.Gains(inventoryReadback!.Items!,view.Items!).ToArray();
                 inventoryReadback=view;
                 AppendOutput($"{player}P · {item.Name} · 已使用 {n}/{count} 个"+
-                    (gains.Length>0?" · 背包净增 "+string.Join("、",gains):""),false);
+                    (gains.Length>0?" · 背包净增 "+string.Join("、",gains):""),OutputTone.Success);
             });
         }
         catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or
@@ -269,7 +285,7 @@ public partial class MainWindow
             {
                 inventoryRefreshNeeded=done!=count && reason!="已停止。";
                 inventoryMessage=$"{player}P · {item.Name} · 已核对 {done}/{count} 个。{reason}";
-                LogLocal(inventoryMessage,inventoryRefreshNeeded);
+                LogLocal(inventoryMessage,inventoryRefreshNeeded ? OutputTone.Error : done==count ? OutputTone.Success : OutputTone.Info);
                 RefreshAccountIndicators();WriteConnectionDiagnostic();
                 if(IsInventoryReadbackPage)RenderPage();
             }
@@ -357,7 +373,7 @@ public partial class MainWindow
             if (preview.Equipment is { } bag) await SellSelectedAsync(bag,[item]);
             return;
         }
-        if(!CurrentBagItem(item) || preferredRole==2 && item.SecondActionKey==null)return;
+        if(!CanUseBagItem(item) || preferredRole==2 && item.SecondActionKey==null)return;
         await UseItemsAsync(item,preview,account,context,preferredRole);
     }
 
@@ -529,6 +545,9 @@ public partial class MainWindow
         };
     }
 
+    private bool CanUseBagItem(GameInventoryItem item) => CurrentBagItem(item) && item.Locked!=true &&
+        item.ActionKey!=null && item.ValidUseRoles("items");
+
     private bool CurrentBagItem(GameInventoryItem item)=>CanActInventory &&
         CurrentInventoryView?.Items?.Rows.Any(r=>ReferenceEquals(r,item))==true;
 
@@ -625,7 +644,7 @@ public partial class MainWindow
         foreach(UsePlayer player in options.Items)
         {
             int role=++number;
-            var use=new MenuItem {Header=$"给 {player.Label} 使用…",IsEnabled=CurrentBagItem(item)};
+            var use=new MenuItem {Header=item.PrimaryBookId.HasValue ? $"{player.Label} 领取…" : $"给 {player.Label} 使用…",IsEnabled=CanUseBagItem(item)};
             use.Click+=async (_,_)=>await ApplyInventoryActionAsync(item,false,preferredRole:role);
             menu.Items.Add(use);
         }
@@ -665,14 +684,20 @@ public partial class MainWindow
         details.Children.Add(info);
         if (!string.IsNullOrWhiteSpace(item.Description))
             details.Children.Add(Text(item.Description, 12));
-        if (!equipment && !feathers && item.SaleKey!=null && item.ValidPropSale("items"))
+        if (!equipment && !feathers && item.SaleKey!=null && item.ValidPropSale("items") && CurrentBagItem(item))
             details.Children.Add(Text($"右键可出售本组全部 {item.Quantity:N0} 个，不支持部分出售。",12,false,"MutedBrush"));
         if (item.ActionKey is not null && !feathers)
         {
-            var action = Button(equipment ? "出售这件装备…" : "使用…", () => { });
-            action.IsEnabled = CanActInventory && (!equipment ||
-                CurrentInventoryView is {DisposalBlocked:false} current && item.Locked==false &&
-                item.InstanceToken!=null && item.Quantity==1 && current.Equipment?.Rows.Any(r=>ReferenceEquals(r,item))==true);
+            var action = Button(equipment ? "出售这件装备…" : item.PrimaryBookId.HasValue ? "打开宝箱…" : "使用…", () => { });
+            action.IsEnabled = equipment
+                ? CanActInventory && CurrentInventoryView is { DisposalBlocked:false, Equipment: { } gear } &&
+                    SaleableItems(gear).Contains(item)
+                : CanUseBagItem(item);
+            if (!action.IsEnabled)
+            {
+                action.ToolTip = "请刷新背包，核对当前存档、物品锁定状态和可用操作。";
+                ToolTipService.SetShowOnDisabled(action,true);
+            }
             action.Margin = new Thickness(0, 10, 0, 0);
             action.HorizontalAlignment = HorizontalAlignment.Left;
             action.Click += async (_, _) => await ApplyInventoryActionAsync(item, equipment);

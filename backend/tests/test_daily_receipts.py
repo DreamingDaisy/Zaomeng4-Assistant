@@ -242,6 +242,28 @@ class DailyReceiptTests(unittest.TestCase):
 
 
 class QuestReceiptTests(unittest.TestCase):
+    def test_full_daily_quota_blocks_only_new_accepts(self):
+        for action in ('accept','complete'):
+            b = Peer()
+            b.record['task']['dailyTasksNum'] = 5
+            result = b.quest(action=action)
+            self.assertEqual(result['outcome'], 'NoAvailableAttempts', result)
+            self.assertFalse(b.calls)
+        b = Peer()
+        b.record['task'].update(dailyTasksNum=5,curTasks=[dict(taskId=20002,taskState=1)])
+        self.assertEqual(b.quest(action='claim')['status'], 'confirmed')
+        self.assertEqual(b.calls, [(CLAIM,{'taskId':20002})])
+        for vip,used in [(0,None),(0,4),(7,5)]:
+            b=Peer()
+            b.ctx.scene['user']['vipLevel']=vip
+            b.record['task']['dailyTasksNum']=used
+            self.assertEqual(b.quest()['status'],'confirmed')
+            self.assertEqual(b.calls,[(ACCEPT,{'taskId':20002})])
+        b=Peer()
+        b.record['task']['dailyTasksNum']=5
+        self.assertEqual(b.quest(110071,'accept','QUEST-SIDE')['status'],'confirmed')
+
+
     def test_conflicting_assignment_never_starts_a_fight_or_a_claim(self):
         for key,branch in ((20002,'QUEST-DAILY'),(110071,'QUEST-SIDE')):
             for act in ('accept','complete'):

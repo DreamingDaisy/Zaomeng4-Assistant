@@ -5,26 +5,84 @@ def number(value):
     try:return legacy_uint(value)
     except ValueError:return None
 
+def _task_state(tasks, identity):
+    if isinstance(tasks, dict):
+        matches=[tasks[key] for key in (str(identity),identity) if key in tasks]
+    elif isinstance(tasks, list):
+        matches=[r for r in tasks if isinstance(r,dict) and number(r.get('id'))==identity]
+    else:
+        return None
+    if len(matches)!=1 or not isinstance(matches[0],dict):
+        return None
+    row=matches[0]
+    if 'id' in row and number(row['id'])!=identity:
+        return None
+    status=number(row.get('isCompleted'))
+    return status if status in (0, 1, 2) else None
+
+
+def _absent_from_daily_table(state, identity):
+    """EveryDayProxy.getAllReward walks supplied rows, not all template IDs.
+
+    Require a real daily snapshot before treating absence as an ordinary skip.
+    Never turn a malformed/conflicting row or a missing table into status zero.
+    """
+    tasks = state.get('tasks')
+    if (number(state.get('dayActivePoint')) is None or
+            not isinstance(state.get('dayRewardHistory'), dict)):
+        return False
+    if isinstance(tasks, dict):
+        entries = tasks.items()
+    elif isinstance(tasks, list):
+        entries = ((row.get('id') if isinstance(row, dict) else None, row) for row in tasks)
+    else:
+        return False
+    seen = set()
+    for key, row in entries:
+        item = number(key)
+        if (not item or item == identity or item in seen or not isinstance(row, dict)
+                or number(row.get('id', key)) != item):
+            return False
+        seen.add(item)
+    return True
+
+
+def has_liveness_data(state):
+    """A missing row does not invalidate a separate, verified claim."""
+    if not isinstance(state, dict):
+        return False
+    tasks = state.get('tasks')
+    return (any(_task_state(tasks,i) is not None for i in range(1,18))
+            or any(number(state.get(k)) is not None and isinstance(state.get(h),dict)
+                   for k,h in (('dayActivePoint','dayRewardHistory'),('activePoint','weekRewardHistory'))))
+
+
 def liveness_condition(spec,state):
-    # EveryDayProxy35180/35181: tasks.isCompleted==1 is claimable;
+    # EveryDayProxy.getAllReward: tasks.isCompleted==1 is claimable;
     # daily and weekly rewards use different point totals and histories.
     unknown = ('StateUnverified', '活跃度领取条件未核实，未发送领取请求。')
     if not isinstance(state, dict):
         return unknown
     route=spec['route'];identity=spec['body']['id']
     if route.endswith('getLivenessPoint'):
-        tasks=state.get('tasks');row=None
-        if isinstance(tasks,dict):row=tasks.get(str(identity),tasks.get(identity))
-        elif isinstance(tasks,list):row=next((r for r in tasks if isinstance(r,dict) and number(r.get('id'))==identity),None)
-        if not isinstance(row, dict) or number(row.get('isCompleted')) is None:
+        completed=_task_state(state.get('tasks'),identity)
+        if completed is None:
+            if _absent_from_daily_table(state, identity):
+                return 'ConditionNotMet', '今日活跃表未列出此项，未发送领取请求。'
             return unknown
-        if number(row['isCompleted']) != 1:
+        if completed != 1:
             return 'ConditionNotMet','此活跃任务当前不可领取，未发送领取请求。'
     elif route.endswith('getReward'):
         weekly=spec['body']['type']==1
         history=state.get('weekRewardHistory' if weekly else 'dayRewardHistory')
-        if isinstance(history,dict) and bool(history.get(str(identity),history.get(identity))):
-            return 'AlreadyCompleted','此档活跃奖励已领取，已跳过。'
+        if isinstance(history,dict) and (str(identity) in history or identity in history):
+            if str(identity) in history and identity in history:
+                return unknown
+            mark=history.get(str(identity),history.get(identity))
+            if mark is True or (number(mark) or 0)>0:
+                return 'AlreadyCompleted','此档活跃奖励已领取，已跳过。'
+            if mark is not False and number(mark)!=0:
+                return unknown
         points=number(state.get('activePoint' if weekly else 'dayActivePoint'))
         if points is None or not isinstance(history, dict):
             return unknown

@@ -48,6 +48,8 @@ public partial class MainWindow
         var confirm=dialog.AddAction("确认"+verb,DialogChoice.Primary);
         if(role==0)
         {
+            if (unit.Level is >=138)
+                dialog.Body.Children.Add(Text("该个体已达 138 级，请先在官方游戏内核对放生条件。",12,true,"WarningBrush"));
             string phrase=$"放生{row.Slot}";
             dialog.Body.Children.Add(AppDialog.Label($"放生不可撤销。请对照游戏中的个体信息，确认后输入「{phrase}」。"));
             var input=new TextBox {MaxLength=phrase.Length};

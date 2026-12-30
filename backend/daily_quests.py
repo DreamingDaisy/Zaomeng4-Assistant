@@ -90,7 +90,7 @@ def daily_quota(ctx):
         data=ctx.record.get('task')
         if not isinstance(data,dict):return None
         completed=ids(data.get('dailyTasks'))
-        used=wire_integer(data.get('dailyTasksNum'),10000)
+        used=wire_integer(data.get('dailyTasksNum',ctx.record.get('dailyTasksNum')),10000)
         if (len(completed)!=len(set(completed)) or len(completed)>used or
             any(TASKS.get(i,{}).get('taskClass')!='2' for i in completed)):
             return None
@@ -99,6 +99,10 @@ def daily_quota(ctx):
         return None
 
 def _start_task(j,task_id):
+    if TASKS[task_id]['taskClass']=='2':
+        quota=daily_quota(j.ctx)
+        if quota is not None and quota['used'] >= quota['maximum']:
+            raise Condition('NoAvailableAttempts',detail='今日新接日常任务的次数已用完，已跳过接取。')
     def check(reply):
         # taskData is repeated. A side quest may activate other tasks too.
         # Keep old receipts with no ID, but require a unique match whenever
@@ -125,7 +129,7 @@ def handover(j,task_id):
         if 'taskId' in reply and wire_uint(reply['taskId'])!=task_id:
             j.details.append('交付回执的任务编号不符，未计入该笔奖励')
             raise Uncertain()
-    j.act('scene.taskHandler.handoverTask',{'taskId':task_id},'reward',check_receipt=check)
+    j.act('scene.taskHandler.handoverTask',{'taskId':task_id},'task',check_receipt=check)
     # Report only this handover, excluding any earlier battle drops.
     if len(j.reward_parts)==previous:
         text='交付奖励明细未读取'
@@ -386,7 +390,11 @@ def _wanted_names(identities):
     names=list(dict.fromkeys(TASKS[i]['name'] for i in identities))
     return '、'.join(names[:6])+('等' if len(names)>6 else '')
 
-def wanted(j,shenyu=False,selected=None,handled=frozenset()):
+def wanted(j,shenyu=False,selected=None,handled=None):
+    # Only a completed batch step records the pre-handover quota. This ledger
+    # lives on the current job and cannot be shared across saves or boards.
+    if handled is None:
+        handled={}
     require_wanted(j.ctx, shenyu)
     group='神域悬赏' if shenyu else '普通悬赏'
     targets=_wanted_filter(j,shenyu)
@@ -394,6 +402,23 @@ def wanted(j,shenyu=False,selected=None,handled=frozenset()):
         data,_=wanted_data(j.ctx,shenyu)
         current=_wanted_current(j.ctx)
         maximum,used,choices,completed,doubles=wanted_group(j.ctx,data,shenyu,current)
+        if shenyu and handled and (handled.keys() & current.keys()) - completed:
+            # curTasks can still describe the fight just settled. Let late
+            # observations arrive before doing one bounded same-save readback.
+            current=_wanted_current(j.ctx,0.6)
+            if (handled.keys() & current.keys()) - completed:
+                j.ctx.refresh()
+                data,_=wanted_data(j.ctx,True)
+                current=_wanted_current(j.ctx)
+            maximum,used,choices,completed,doubles=wanted_group(j.ctx,data,True,current)
+            stale=(handled.keys() & current.keys()) - completed
+            if stale:
+                # A successful handover AND the matching weekly debit are
+                # required. Never erase a newly accepted or ambiguous task.
+                before,cap=next(reversed(handled.values()))
+                if (maximum==cap and used==before+1 and 'tasks' in data['shenyu']
+                        and all(is_ready(current[i]) for i in stale)):
+                    current={i:r for i,r in current.items() if i not in stale}
     period='本周' if shenyu else '今日'
     remaining=max(0,maximum-used)
     selection=f'指定 #{selected}' if selected is not None else '或'.join(targets) or '全部类型'
@@ -412,7 +437,7 @@ def wanted(j,shenyu=False,selected=None,handled=frozenset()):
     chosen=[i for i in known if (selected is None or selected==i) and (not targets or TASKS[i]['name'] in targets)]
     # An unchanged assignment after a confirmed handover is not permission
     # to submit the same operation again, even after a list refresh.
-    if handled.intersection(pending):
+    if handled.keys() & set(pending):
         raise Condition('StateUnverified',detail=summary+'仍显示本批已交付的任务。请重新查询，未重复提交。')
     if chosen and all(i in handled for i in chosen):
         raise Condition('StateUnverified',detail=summary+'仅匹配本批已交付的任务。请重新查询，未重新接取。')
@@ -442,6 +467,8 @@ def wanted(j,shenyu=False,selected=None,handled=frozenset()):
     with _wanted_stage(j,'核对任务状态'):
         ready=is_ready(actual)
     complete(j,identity,actual is not None,ready)
+    if selected is None:
+        handled[identity]=(used,maximum)
     return identity
 
 def _requirements(row,accepted,old,level,passed,*,executing=False):
@@ -495,14 +522,14 @@ def build(j,op):
         return
     if op in ('wanted','wanted-shenyu'):
         vip=wire_integer(field(j.ctx.scene,'vipLevel'),8);count=6 if vip>=(7 if op=='wanted-shenyu' else 1) else 5
-        handled=set()
+        handled={}
         stopped=False
         def next_wanted():
             nonlocal stopped
             if stopped:
                 raise Condition('StateUnverified',detail='本批悬赏已停止，请刷新任务列表后再执行。')
             stopped=True
-            handled.add(wanted(j,op=='wanted-shenyu',handled=handled))
+            wanted(j,op=='wanted-shenyu',handled=handled)
             stopped=False
         label='或'.join(_wanted_filter(j,op=='wanted-shenyu')) or '全部类型'
         for n in range(count):j.add(f'核对并完成下一项悬赏 · {label} · 第{n+1}项',next_wanted)

@@ -89,6 +89,7 @@ public partial class MainWindow
 
         int done = 0;
         string reason = "已停止";
+        var tone = OutputTone.Info;
         var view = initial;
         stopExchange = false;
         exchanging = readingResources = inventoryOperationPending = true;
@@ -99,7 +100,7 @@ public partial class MainWindow
             while (done < count && !stopExchange && !accountUiClosed && AccountState.ResourceContext == context)
             {
                 if (offer.ExchangeBlocker(view, count - done, DateTimeOffset.UtcNow) is string blocked)
-                { reason = blocked; break; }
+                { reason = blocked; tone = OutputTone.Review; break; }
                 exchangeProgress = $"{offer.Name} · 已确认 {done}/{count} 份，正在核对第 {done + 1} 份";
                 if (IsInventoryReadbackPage) RenderPage();
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
@@ -109,8 +110,9 @@ public partial class MainWindow
                 if (reply.Status != "completed" || reply.Inventory is not { } next || next.Save != context.Save ||
                     shop.Balance(next) != shop.Balance(view) - offer.Price || !offer.ConfirmedLimits(view, next))
                 {
+                    tone = reply.Status is "stale" or "not-sent" ? OutputTone.Review : OutputTone.Error;
                     reason = reply.Status switch {
-                        "stale" => reply.Inventory?.ProtectionHint ?? "背包、余额或限购已变化，请刷新",
+                        "stale" => reply.Inventory?.CraftAndExchangeHint ?? "背包、账号状态、余额或限购已变化，请刷新",
                         "rejected" => "游戏拒绝兑换，请核对实际在售条件",
                         "not-sent" => "未提交，请重新进档",
                         _ => "本份结果未确认，请刷新核对，避免重复兑换"
@@ -119,6 +121,13 @@ public partial class MainWindow
                     break;
                 }
                 done++;
+                if (done < count && (next.PasswordRequired != view.PasswordRequired || next.CraftAndExchangeHint != null))
+                {
+                    reason = "账号保护状态已变化，已停止后续兑换";
+                    tone = OutputTone.Review;
+                    inventoryRefreshNeeded = true;
+                    break;
+                }
                 view = next;
             }
         }
@@ -127,6 +136,7 @@ public partial class MainWindow
         {
             if (AccountState.ResourceContext == context) inventoryRefreshNeeded = true;
             reason = "本份结果未确认，请刷新核对，避免重复兑换";
+            tone = OutputTone.Error;
         }
         finally
         {
@@ -135,7 +145,7 @@ public partial class MainWindow
             {
                 inventoryMessage = $"{offer.Name} · 确认兑换 {done}/{count} 份，已核对扣款 {done * (decimal)offer.Price:N0} {shop.Currency}" +
                     (done == count ? "。" : $"。{reason}。");
-                LogLocal(inventoryMessage, done != count);
+                LogLocal(inventoryMessage, done == count ? OutputTone.Success : tone);
                 RefreshAccountIndicators();
                 if (IsInventoryReadbackPage) RenderPage();
             }
@@ -295,6 +305,8 @@ public partial class MainWindow
             toolbar.Children.Add(Text(status, 12, false, inventoryError is null ? "MutedBrush" : "ErrorBrush"));
         }
 
+        if (shopCategoryId == "arena")
+            toolbar.Children.Add(HelpText("通关噩梦魔音幽谷后，每份幻响魔晶消耗 1,000 竞技币。仅手动确认后兑换。"));
         var panel = InventorySurface(toolbar, columns);
 
         void ShowSelected()

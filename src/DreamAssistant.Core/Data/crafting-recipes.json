@@ -1,6 +1,6 @@
 {
   "sourceSha256": {"Make.xml": "e4c63ef853a9f1fca83b454d3d908aa78b6b7d117af40858f54f0f374384dd4a", "Compose.xml": "fbc88451c4afc8ea17c8afa2dac5f71c6d723e2eacc2ca551449970ce79dc605", "Prop.xml": "f11faa80533464f25ecd0802f9ed4f518edd69b52ff5000ba8c22d1ab012c42c", "Equipment.xml": "3ab6b71e944e1b264a6409e98dec2fbe9e2b4636b9aa2c2c69daae5739a94d8d", "Magicweapon.xml": "4e05bad5b119c23f5ea48e0ea7e82c80aa6c15979813c0899cb46d7b3f76ecb4", "CreateRole.xml": "78990bb63fb382594ffbae126a7c3c2e4bf624afb7c69a439880f5f397921afd"},
-  "syncSha256": "6d88ec3f03e6553b506515d4bf25d18ae26a3e83662cfe2dc9ce293830f523d2",
+  "syncSha256": "307ee32300ba91c328c953e71f72d91bf3c88f3895e3b05a8623528d87195964",
   "recipes": [
     {"id":119310001,"name":"风廉麟甲","kind":"equipment","resultItemId":231001002,"role":"孙悟空","slot":"armor","suite":"风廉","variants":[{"label":"制作配方","requirements":[{"itemId":119310001,"name":"风廉麟甲制作书","quantity":1,"bag":"items","isScroll":true},{"itemId":102000001,"name":"棕椰木","quantity":40,"bag":"items","isScroll":false},{"itemId":104000001,"name":"金蚕丝","quantity":40,"bag":"items","isScroll":false}],"soulCost":2000}]},
     {"id":119320001,"name":"风廉袈裟","kind":"equipment","resultItemId":231002002,"role":"唐三藏","slot":"armor","suite":"风廉","variants":[{"label":"制作配方","requirements":[{"itemId":119320001,"name":"风廉袈裟制作书","quantity":1,"bag":"items","isScroll":true},{"itemId":102000001,"name":"棕椰木","quantity":27,"bag":"items","isScroll":false},{"itemId":104000001,"name":"金蚕丝","quantity":54,"bag":"items","isScroll":false}],"soulCost":2000}]},

@@ -340,13 +340,13 @@ def settled_materials(reply, pending, picked_ids=None, *, issues=None):
 def special_materials(base, reply):
     # Only getSpecialDrop uses add.items for increments. Never apply this
     # translation to syncDropInfoNew, which returns replacement bag stacks.
-    return decode_rewards(reply.get('add'), base=base)[0]
+    return decode_rewards(reply.get('add'), 'special', base=base)[0]
 
 
 def training_materials(base, reply):
     if not isinstance(reply, dict) or reply.get('code') != 200:
         return None
-    return decode_rewards(reply, base=base)[0]
+    return decode_rewards(reply, 'training', base=base)[0]
 
 
 from collections import OrderedDict
@@ -645,8 +645,12 @@ class MaterialTrial:
             self.trace('TrialFailed',stage='entry',errorType=type(error).__name__,mapId=self.map_id)
             self.payload=None
         return self.public()
-    def add_grant(self, reply):
-        self.drops, partial = decode_rewards(reply, base=self.drops)
+    def add_grant(self, reply, projection='reward'):
+        issues = set()
+        self.drops, partial = decode_rewards(reply, projection, base=self.drops, issues=issues)
+        # Stable diagnostics only. No player data, dynamic keys or raw replies.
+        for reason in sorted(issues):
+            self.trace('TrialGrantReview', stage=projection, reason=reason)
         if partial:self.drop_issues.add('other')
         self.unread_drops |= partial
 
@@ -667,7 +671,8 @@ class MaterialTrial:
                 if isinstance(response,dict) and response.get('code')==200 and cur==self.zhu_xie_current+1 and cur<=8:
                     self.status='confirmed';self.error=None
                     # No item envelope is not proof of no rewards. Score is not an item.
-                    self.drops, self.unread_drops = decode_rewards(response)
+                    self.drops = []
+                    self.add_grant(response, 'activity')
                 elif isinstance(response,dict) and type(response.get('code')) is int:self.error='SettlementRejected'
                 return self.public()
             self.trace('TrialSettlementMapping',format='mobIds:int;killMonsters:str;pickItems:str',count=len(payload['pickItems']))
@@ -685,12 +690,12 @@ class MaterialTrial:
                     reward=send(SPECIAL_REWARD,{'id':self.map_id})
                     if not isinstance(reward,dict) or reward.get('code')!=200:
                         self.drops=None;self.error='SettlementRejected';return self.public()
-                    self.add_grant(reward.get('add', {}))
+                    self.add_grant(reward.get('add', {}), 'special')
                 if self.rules[self.map_id].get('petTrainReward'):
                     reward=send(PET_TRAIN_REWARD,{})
                     if not isinstance(reward,dict) or reward.get('code')!=200:
                         self.drops=None;self.error='SettlementRejected';return self.public()
-                    self.add_grant(reward)
+                    self.add_grant(reward, 'training')
                 activity=self.rules[self.map_id].get('activityReward')
                 # A successful sync also occurs on non-clears. Any explicit
                 # loss overrides the requested completion mode.
@@ -718,7 +723,7 @@ class MaterialTrial:
                     if self.map_id==2173:
                         self.treasure_quota['used']+=1
                         self.treasure_quota['remaining']-=1
-                    self.add_grant(reward)
+                    self.add_grant(reward, 'activity')
                 self.status='confirmed';self.error=None;self.reward_rows=result_summary(response)
                 self.trace('TrialRewardProjection',count=len(self.drops) if self.drops is not None else 0,
                            format='unknown' if self.drops is None else 'partial' if self.unread_drops else 'known')

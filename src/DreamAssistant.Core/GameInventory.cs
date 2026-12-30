@@ -8,7 +8,8 @@ public sealed record GameInventoryItem(uint ItemId, string Name, string Category
     uint? QualityCode = null, string? EquipmentPart = null, bool? Locked = null, IReadOnlyList<uint>? FiveElements = null,
     string? InstanceToken = null, bool Crafted = false, string? DismantleKey = null,
     string? PrimaryRole = null, string? SecondRole = null, string? SecondActionKey = null,
-    string? SaleKey = null,uint? SalePrice = null)
+    string? SaleKey = null,uint? SalePrice = null,
+    uint? PrimaryBookId = null, uint? SecondBookId = null)
 {
     public bool ValidPropSale(string bag)
     {
@@ -22,6 +23,14 @@ public sealed record GameInventoryItem(uint ItemId, string Name, string Category
     {
         static bool Valid(string? label)=>!string.IsNullOrWhiteSpace(label) &&
             label.Length<=140 && !label.Any(char.IsControl);
+        if (PrimaryBookId != null || SecondBookId != null)
+        {
+            if (PrimaryRole == null || PrimaryBookId == null || (SecondBookId == null) != (SecondRole == null))
+                return false;
+            foreach (var book in new[] { PrimaryBookId, SecondBookId })
+                if (book.HasValue && !CraftingRecipeCatalog.Recipes.Any(r => r.Id == book && r.Kind == "equipment"))
+                    return false;
+        }
         if (PrimaryRole==null && SecondRole==null && SecondActionKey==null) return true;
         if (bag!="items" || !Valid(PrimaryRole) || !Guid.TryParseExact(ActionKey,"N",out var first) || first==Guid.Empty) return false;
         if (SecondRole==null && SecondActionKey==null) return true;
@@ -82,6 +91,7 @@ public sealed record GameInventoryReadback(GameSaveKey Save, DateTimeOffset Obse
     IReadOnlyDictionary<uint, uint>? ShopPurchases = null, IReadOnlyDictionary<uint, bool>? ShopStageAccess = null)
 {
     // Live resource observations are scoped to this read, never to a persisted plan or run.
+    [System.Text.Json.Serialization.JsonIgnore] public long? ArenaCoins { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset? BalanceObservedAt { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public long? Stamina { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public long? Points { get; init; }
@@ -117,6 +127,14 @@ public sealed record GameInventoryReadback(GameSaveKey Save, DateTimeOffset Obse
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string? ReleaseHint => ActionHint(DisposalProtection, "放生");
+
+    // V59.6 separates production and regular exchange from disposal. This
+    // capability is read only from a live, account-bound inventory response.
+    [System.Text.Json.Serialization.JsonIgnore] public bool CraftAndExchangeAvailable { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CraftAndExchangeHint => PasswordRequired && SaleProtected && CraftAndExchangeAvailable
+        ? null : ProtectionHint;
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string? ProtectionHint => PasswordRequired
@@ -267,6 +285,13 @@ public sealed partial class OfficialGameAccountAdapter
                 (!protectedSale && field.GetString() != "clear")) throw InvalidResponse();
             return field.GetString();
         }
+        bool standard = false;
+        if (inventory.TryGetProperty("craftAndExchangeAvailable", out var access))
+        {
+            if (access.ValueKind != JsonValueKind.True || !passwordRequired ||
+                flag.ValueKind != JsonValueKind.True) throw InvalidResponse();
+            standard = true;
+        }
         var featherProtection = ReadDecision("featherProtection");
         var disposalProtection = ReadDecision("disposalProtection");
         if (featherProtection != null && disposalProtection != null &&
@@ -285,7 +310,9 @@ public sealed partial class OfficialGameAccountAdapter
                 entry.GetString() is "free" or "used" or "resume" ? entry.GetString() : "unknown",
             ParseFeatherKeys(inventory), ParseUnverifiedShopIds(inventory), passwordRequired, featherProtection, disposalProtection,
             ParseShopCounts(inventory, "shopPurchases"), ParseShopStageAccess(inventory))
-            { BalanceObservedAt = observedAt, Stamina = stamina, Points = points };
+            { ArenaCoins = inventory.TryGetProperty("arenaCoins", out var coins) && coins.ValueKind == JsonValueKind.Number &&
+                coins.TryGetUInt32(out var amount) ? amount : null,
+              BalanceObservedAt = observedAt, Stamina = stamina, Points = points, CraftAndExchangeAvailable = standard };
     }
 
     private static (DateTimeOffset? ObservedAt, long? Souls, long? Stamina, long? Points)
@@ -364,7 +391,7 @@ public sealed partial class OfficialGameAccountAdapter
         var stages = new Dictionary<uint,bool>();
         foreach (var row in data.EnumerateObject())
         {
-            if (row.Name is not ("1" or "1025") || row.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            if (row.Name is not ("1" or "603" or "1025") || row.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 !stages.TryAdd(uint.Parse(row.Name, CultureInfo.InvariantCulture),row.Value.GetBoolean()))
                 return null;
         }

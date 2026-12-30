@@ -1,4 +1,4 @@
-"""Project the three legacy storefront views from local official config tables."""
+"""Project the supported storefront views from local official config tables."""
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
@@ -37,7 +37,14 @@ def project(shop_data, dungeon_data):
     offers = []
     for row in read_rows(shop_data):
         shop = EXCHANGE_CURRENCIES.get(row["changeID"])
-        if shop is not None:
+        if row["id"] == "2121":
+            expected = {"type":"2", "itemId":"179600030", "num":"1", "jjcMoney":"1000",
+                        "consumeSpirit":"-1", "changeID":"-1", "visibleAfterDungeonId":"603",
+                        "hideAfterDungeonId":"-1", "consumeYB":"-1", "extGem":"0"}
+            if any(row.get(k) != v for k,v in expected.items()):
+                raise ValueError("Arena offer changed")
+            shop, price = "arena", 1000
+        elif shop is not None:
             price = int(row["purchaseNum"])
         elif int(row["consumeSpirit"]) > 0:
             shop, price = "souls", int(row["consumeSpirit"])
@@ -80,8 +87,8 @@ def main():
         entries = []
         for offer in offers:
             raw = source[offer["id"]]
-            if (raw["itemType"] != "1" or any(int(raw[key]) > 0 for key in
-                    ("consumeYB", "yuanxiaoMoney", "jjcMoney", "petjjcMoney", "baoQuan", "needDevote",
+            if (raw["itemType"] != "1" or (offer["shop"] != "arena" and int(raw["jjcMoney"]) > 0) or any(int(raw[key]) > 0 for key in
+                    ("consumeYB", "yuanxiaoMoney", "petjjcMoney", "baoQuan", "needDevote",
                      "integral", "xinYuanBi", "beiKe", "bonusPoints", "plantPoints", "extGem"))):
                 raise ValueError("Unexpected currency or item type")
             entries.append({k: v for k, v in offer.items() if k not in

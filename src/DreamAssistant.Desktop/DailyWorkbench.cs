@@ -35,6 +35,8 @@ public partial class MainWindow
             "dungeon-recipe"=>"按目标和阶数挑战，结算后记录材料和制作书。",
             "survival"=>"按北京时间自动续答或开始今日免费冒险，逐题按最新属性选择最高分路线。不消耗点券。",
             "yunxiao-sign"=>"仅签到当天，已签到时跳过，不补签。",
+            "newyear-gift"=>"只领取免费元旦礼包。商城同名礼包需点券，不会购买。",
+            "newyear-double"=>"北京时间 1 月 1 至 3 日每天 13:00–17:00 开放。只处理当日免费活动。",
             "christmas-gift"=>"每个账号仅领取一次免费登录礼包，不购买商城礼包。",
             "weekend-buff"=>"周五至周日分别核对掉宝率、灵魂和经验。三项生效时跳过，部分生效时暂停领取。",
             "league-donate"=>"每次消耗 1,000 灵魂，为联盟增加贡献。",
@@ -66,7 +68,7 @@ public partial class MainWindow
         { panel.Children.Add(Text(task.DefinitionId=="BTN-370062323"?DailyHint(task):"按顺序领取免费奖励。",12,false,"MutedBrush"));return; }
         string op=definition.Operation;var options=task.Daily;var settings=task.Settings;
         var hint=Text(DailyHint(task),12,false,"AccentBrush");hint.Margin=new(0,12,0,16);panel.Children.Add(hint);
-        if(op is "survival" or "yunxiao-sign" or "christmas-gift" or "forum") return;
+        if(op is "survival" or "yunxiao-sign" or "christmas-gift" or "newyear-gift" or "newyear-double" or "forum") return;
         if(task.Kind=="quest")
         {
             var action=new ComboBox { ItemsSource=new[]{"接取并完成后交付","仅接取","仅交付已完成任务"},SelectedIndex=Array.IndexOf(new[]{"complete","accept","claim"},options.TaskAction) };
@@ -85,7 +87,7 @@ public partial class MainWindow
             var preference=new ComboBox {ItemsSource=new[]{"最省灵魂","优先高摊位"},
                 SelectedIndex=options.SecretHighStall==true?1:0};
             var number=NumberEditor(options.Count,task.InstanceId+".daily.count",
-                v=>{options.Count=v;changed();},trackDirty:false);
+                v=>{options.Count=v;changed();},trackDirty:false,maximum:10000,owner:task);
             var field=Field("本轮购买次数",number);
             var price=NumberEditor(options.SecretPriceLimit??0,task.InstanceId+".daily.shopLimit",
                 v=>{options.SecretPriceLimit=v;changed();},0,false);
@@ -137,7 +139,7 @@ public partial class MainWindow
             panel.Children.Add(alchemyHint);
         }
         if(op!="dungeon-recipe" && op!="secret-shop" && op is not ("three-stars" or "spiral-five" or "rescue-npc" or "fish-notes" or "fishing" or "summer-points" or "forum" or "time-reset") && !op.StartsWith("wanted") && !op.StartsWith("quest-") && !task.Values.ContainsKey("count"))
-            panel.Children.Add(Field(op is "arena" or "pet-arena"?"计划次数（仅固定次数时生效）":"计划次数",NumberEditor(options.Count,task.InstanceId+".daily.count",v=>{ options.Count=v;changed(); },trackDirty:false)));
+            panel.Children.Add(Field(op is "arena" or "pet-arena"?"计划次数（仅固定次数时生效）":"计划次数",NumberEditor(options.Count,task.InstanceId+".daily.count",v=>{ options.Count=v;changed(); },trackDirty:false,maximum:10000,owner:task)));
         if(op=="pet-arena")
         {
             var teams=new List<FrameworkElement>();var selectors=new List<ComboBox>();
@@ -187,19 +189,19 @@ public partial class MainWindow
             panel.Children.Add(Field("保留体力",NumberEditor(settings.ReserveStamina,task.InstanceId+".daily.reserve",v=>{settings.ReserveStamina=v;changed();},0,false)));
         }
         if(op=="secret-shop")
-            panel.Children.Add(Field("每笔购买间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false)));
+            panel.Children.Add(Field("每笔购买间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false,60000,task)));
         else if(op is "arena" or "pet-arena")
-            panel.Children.Add(Field("场次间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false)));
+            panel.Children.Add(Field("场次间隔 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false,60000,task)));
         else panel.Children.Add(FormGrid([
             Field("结算间隔 ms",SettlementEditor(task, null, changed, trackDirty: false)),
-            Field("步骤间等待 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false))]));
+            Field("步骤间等待 ms",NumberEditor(settings.BetweenRoundsMs,task.InstanceId+".daily.between",v=>{settings.BetweenRoundsMs=v;changed();},0,false,60000,task))]));
         var budgets=new StackPanel();destination=budgets;
         if(op!="secret-shop")
         {
             Toggle("允许使用点券",settings.AllowPointCurrency,v=>settings.AllowPointCurrency=v);
             budgets.Children.Add(Field("本项点券上限",NumberEditor(settings.PointBudget,task.InstanceId+".daily.points",v=>{settings.PointBudget=v;changed();},0,false)));
             Toggle("允许消耗道具",options.AllowItems,v=>options.AllowItems=v);
-            budgets.Children.Add(Field("道具消耗数量上限",NumberEditor(options.ItemLimit,task.InstanceId+".daily.items",v=>{options.ItemLimit=v;changed();},0,false)));
+            budgets.Children.Add(Field("道具消耗数量上限",NumberEditor(options.ItemLimit,task.InstanceId+".daily.items",v=>{options.ItemLimit=v;changed();},0,false,10000,task)));
             Toggle("允许消耗联盟贡献",options.AllowContribution,v=>options.AllowContribution=v);
             budgets.Children.Add(Field("贡献消耗上限",NumberEditor(options.ContributionBudget,task.InstanceId+".daily.contribution",v=>{options.ContributionBudget=v;changed();},0,false)));
         }
@@ -217,9 +219,17 @@ public partial class MainWindow
         var task=source.Copy();task.Enabled=true;var dialog=new AppDialog(this,"配置任务 · "+TaskLabel(task),740);
         BuildDailyOptions(dialog.Body,task,()=>{});
         dialog.AddAction("取消",DialogChoice.Cancel);
-        void Finish(DialogChoice choice){ if(!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task))return;validator.RequireValid(new RoutinePlan { Tasks=[task] });dialog.Finish(choice); }
+        void Finish(DialogChoice choice){ if(!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task))return;if(CheckPlanInputs(new RoutinePlan { Tasks=[task] }))dialog.Finish(choice); }
         var join=Button("加入执行方案",()=>Finish(DialogChoice.Primary),!runDirect);join.Margin=new(8,0,0,0);dialog.Actions.Children.Add(join);
         var run=Button("单独启动",()=>Finish(DialogChoice.Secondary),runDirect);run.Margin=new(8,0,0,0);dialog.Actions.Children.Add(run);
+        void CheckInputs()
+        {
+            var invalid = HasInputErrors(task);
+            join.IsEnabled = run.IsEnabled = !invalid;
+            join.ToolTip = run.ToolTip = invalid ? "请修正标红的参数。" : null;
+        }
+        dialog.Body.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => CheckInputs()), true);
+        CheckInputs();
         dialog.ShowDialog();inputErrors.RemoveWhere(k=>k.StartsWith(task.InstanceId.ToString(),StringComparison.Ordinal));
         if(dialog.Choice==DialogChoice.Primary)AddToCurrentPlan(task);
         else if(dialog.Choice==DialogChoice.Secondary)StartStandalone(task);

@@ -2267,6 +2267,22 @@
       "operation": "quest-side",
       "defaultCount": 1,
       "fields": []
+    },
+    {
+      "kind": "action",
+      "definitionId": "EVENT-1471",
+      "name": "元旦免费礼包",
+      "operation": "newyear-gift",
+      "defaultCount": 1,
+      "fields": []
+    },
+    {
+      "kind": "action",
+      "definitionId": "EVENT-1472",
+      "name": "元旦火爆双倍",
+      "operation": "newyear-double",
+      "defaultCount": 1,
+      "fields": []
     }
   ],
   "cases": [
@@ -6507,6 +6523,7 @@
     "2134": "悲鸣冰川",
     "2021": "神兽森林",
     "1018": "噩梦万佛朝阁",
-    "1004": "须弥山"
+    "1004": "须弥山",
+    "603": "噩梦魔音幽谷"
   }
 }

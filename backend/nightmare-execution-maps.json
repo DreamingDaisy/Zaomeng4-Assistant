@@ -415,6 +415,17 @@
     "continuation": false
   },
   {
+    "controlId": 597000603,
+    "mapId": 603,
+    "name": "噩梦魔音幽谷",
+    "bossNotices": 0,
+    "staminaCost": 60,
+    "phases": [
+      603
+    ],
+    "continuation": false
+  },
+  {
     "controlId": 369394350,
     "mapId": 10260,
     "name": "噩梦通冥铁索-BOSS",

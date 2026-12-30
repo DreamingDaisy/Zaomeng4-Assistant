@@ -5,7 +5,7 @@ namespace DreamAssistant.Core;
 
 public sealed record ShopCategory(string Id, string Name, string Currency, uint? CurrencyItemId)
 {
-    public long? Balance(GameInventoryReadback? inventory) => CurrencyItemId is uint itemId
+    public long? Balance(GameInventoryReadback? inventory) => Id == "arena" ? inventory?.ArenaCoins : CurrencyItemId is uint itemId
         ? inventory?.Items?.Rows.Where(row => row.ItemId == itemId).Sum(row => (long)row.Quantity)
         : inventory?.Souls;
 }
@@ -55,10 +55,10 @@ public sealed record ShopOffer(uint Id, uint ItemId, string Name, string Shop, i
     public string? StageBlocker(GameInventoryReadback bag)
     {
         if (VisibleAfter.Count == 0 && HiddenAfter.Count == 0) return null;
-        // V59.6 uses only these two conditions across the supported 96 rows.
-        uint id = VisibleAfter switch { ["玄武门"] => 1, ["孤魂岭-BOSS"] => 1025, _ => 0 };
+        // Unrecognized gates must not allow an exchange.
+        uint id = VisibleAfter switch { ["玄武门"] => 1, ["孤魂岭-BOSS"] => 1025, ["噩梦魔音幽谷"] => 603, _ => 0 };
         if (id==0 || HiddenAfter.Count!=0) return "当前通关条件未核实，仅可预览。";
-        var name = id == 1 ? "玄武门" : "孤魂岭 Boss 房";
+        var name = id switch { 1 => "玄武门", 603 => "噩梦魔音幽谷", _ => "孤魂岭 Boss 房" };
         if (bag.ShopStageAccess == null || !bag.ShopStageAccess.TryGetValue(id,out var passed))
             return $"{name}通关记录未读取，请刷新背包。";
         return passed ? null : $"需要通关{name}后才能兑换。";
@@ -87,7 +87,7 @@ public sealed record ShopOffer(uint Id, uint ItemId, string Name, string Shop, i
         if (WindowAt(now) is ShopWindowStatus.Closed or ShopWindowStatus.Scheduled or ShopWindowStatus.Expired)
             return "商品不在配置的可兑换时段。";
         if (bag?.Items == null) return "请进入存档并刷新背包。";
-        if (bag.ProtectionHint is { } protection) return protection;
+        if (bag.CraftAndExchangeHint is { } protection) return protection;
         if (bag.UnverifiedShopIds?.Contains(Id)==true)
             return "本次官方配置缺失或与本地商品不一致，仅可预览。请重新登录核对。";
         if (PurchaseLimit is int limit)
@@ -125,6 +125,7 @@ public static class ShopPreviewCatalog
     public const int MaxBudgetBundles = 10_000;
     public static IReadOnlyList<ShopCategory> Categories { get; } = Array.AsReadOnly<ShopCategory>([
         new("souls", "灵魂商店", "灵魂", null),
+        new("arena", "竞技商店", "竞技币", null),
         new("mid-autumn", "中秋商店", "月饼", 143200001),
         new("theme", "主题商店", "主题币", 143200009)
     ]);

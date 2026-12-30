@@ -70,6 +70,8 @@ def project_bag(bag, equipment):
         item_key = str(item_id)
         name, category, description = config.get(item_key, (f"未知物品 #{item_id}", "未分类", ""))
         name = ITEM_NAMES.get(item_key, name)
+        if equipment and (limits := CATALOG.get("baseRanges", {}).get(item_key)):
+            description = description + " · 基础范围（以实物为准）" + limits
         attributes = {}
         if equipment:
             for key in ATTRIBUTES:

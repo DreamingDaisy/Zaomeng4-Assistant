@@ -357,18 +357,32 @@ public partial class MainWindow : Window
     }
     private void UpdateSummary(TaskInstance task)
     { if (rowSummaries.TryGetValue(task.InstanceId, out var summary)) summary.Text = Summary(task); }
-    private StackPanel NumberEditor(int initial, string key, Action<int> changed, int minimum = 1, bool trackDirty = true)
+    private bool HasInputErrors(TaskInstance task) =>
+        inputErrors.Any(k => k.StartsWith(task.InstanceId + ".", StringComparison.Ordinal));
+
+    private bool CanChangeRepeat(TaskInstance task, int nextMode)
+    {
+        if (nextMode < 0) return false;
+        var key = task.InstanceId + ".repeat";
+        if (nextMode != 0 && inputErrors.Count == 1 && inputErrors.Contains(key))
+            inputErrors.Remove(key); // The invalid text never replaced the last valid count.
+        return EditsValid();
+    }
+
+    private StackPanel NumberEditor(int initial, string key, Action<int> changed, int minimum = 1,
+        bool trackDirty = true, int maximum = int.MaxValue, TaskInstance? owner = null)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 7, 0, 17) };
         var input = new TextBox { Text = initial.ToString(CultureInfo.InvariantCulture), MaxLength = 12, Height = 38 };
         input.FontFamily = Resource<FontFamily>("MonoFont");
-        var error = Text($"请输入 {minimum:N0} 到 {int.MaxValue:N0} 之间的整数。", 10, false, "ErrorBrush"); error.Margin = new Thickness(0, 5, 0, 0); error.Visibility = Visibility.Collapsed;
+        var error = Text((owner == null ? "" : $"「{CostLabel(owner)}」") + $"请输入 {minimum:N0} 到 {maximum:N0} 之间的整数。", 10, false, "ErrorBrush"); error.Margin = new Thickness(0, 5, 0, 0); error.Visibility = Visibility.Collapsed;
         input.TextChanged += (_, _) =>
         {
-            bool valid = int.TryParse(input.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value >= minimum;
+            bool valid = int.TryParse(input.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value >= minimum && value <= maximum;
             if (valid) { inputErrors.Remove(key); changed(value); input.SetResourceReference(Control.BorderBrushProperty, "LineBrush"); error.Visibility = Visibility.Collapsed; }
             else { inputErrors.Add(key); input.SetResourceReference(Control.BorderBrushProperty, "ErrorBrush"); error.Visibility = Visibility.Visible; }
             if (trackDirty) MarkDirty();
+            else if (!valid) RefreshMaterialIndicators();
         };
         panel.Children.Add(input); panel.Children.Add(error); return panel;
     }
@@ -389,8 +403,24 @@ public partial class MainWindow : Window
         string? name = AskName(copy ? "复制执行方案" : "新建执行方案", "方案名称", copy ? (Plan.Name.Length < 72 ? Plan.Name + " · 副本" : "日常副本") : "新的方案");
         if (name is null || !TrySave()) return;
         var plan = copy ? Plan.Copy(name) : new RoutinePlan(); plan.Name = name;
-        state.ActiveProfile.Plans.Add(plan); state.ActiveProfile.ActivePlanId = plan.PlanId;
-        selectedTask = null; dailyQuery = ""; onlyEnabled = false; MarkDirty(); TrySave(); RenderPage();
+        SaveNewPlan(plan);
+    }
+    private void SaveNewPlan(RoutinePlan plan)
+    {
+        // The current workspace was saved before adding this plan. A failed write
+        // (including the size limit) must not leave an unsavable copy selected.
+        var profile = state.ActiveProfile;
+        var previous = profile.ActivePlanId;
+        profile.Plans.Add(plan);
+        profile.ActivePlanId = plan.PlanId;
+        if (!TrySave())
+        {
+            profile.Plans.Remove(plan);
+            profile.ActivePlanId = previous;
+            RefreshFooter();
+            return;
+        }
+        selectedTask = null; dailyQuery = ""; onlyEnabled = false; RenderPage();
     }
     private void RenamePlan()
     {
@@ -416,16 +446,7 @@ public partial class MainWindow : Window
                     string.Join("\n", reviewed.Select(TaskLabel))), "确认导入");
             review.ShowDialog();
             if (review.Choice != DialogChoice.Primary || !TrySave()) return;
-            var profile = state.ActiveProfile;
-            var previous = profile.ActivePlanId;
-            profile.Plans.Add(imported); profile.ActivePlanId = imported.PlanId;
-            MarkDirty();
-            if (!TrySave())
-            {
-                profile.Plans.Remove(imported); profile.ActivePlanId = previous;
-                return;
-            }
-            selectedTask = null; dailyQuery = ""; onlyEnabled = false; RenderPage();
+            SaveNewPlan(imported);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         { Notice("导入失败。\n" + ex.Message); }
@@ -725,15 +746,15 @@ public partial class MainWindow : Window
         if (materialTrialActive)
         {
             materialStopRequested = true; planRunner?.RequestStop(); e.Cancel = true;
-            LogLocal("正在停止，当前结算完成后即可关闭窗口。",true); return;
+            LogLocal("正在停止，当前结算完成后即可关闭窗口。"); return;
         }
         if (HasActiveWriteOperation)
         {
             stopBatch = stopCraft = stopExchange = true;
             e.Cancel = true;
             const string msg = "正在提交或核对游戏内操作，请等待当前步骤完成后再关闭窗口。";
-            LogLocal(msg, true);
-            ShowToast(msg, "error");
+            LogLocal(msg, OutputTone.Review);
+            ShowToast(msg);
             return;
         }
         if (!dirty) return;
@@ -791,7 +812,7 @@ public partial class MainWindow : Window
                 Plan.Tasks.Add(FeatureOrganization.CreateAction(catalog.Button("BTN-370062313")));
                 selectedTask = dailyTask;
                 state.ActiveProfile.FarmingDraft = sample.Copy();
-                LogLocal("布局检查：载入离线配置样例，未启动游戏。", true);
+                LogLocal("布局检查：载入离线配置样例，未启动游戏。");
             }
             var originalSize = (Width, Height);
             if (compactChecks) (Width, Height) = (MinWidth, MinHeight);

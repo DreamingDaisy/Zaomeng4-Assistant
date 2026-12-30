@@ -280,7 +280,7 @@ internal static class DungeonPlanRunnerChecks
                 Require(backend.Stamina==600 && backend.ThemeRemaining==(map.QuotaLimit>0?map.QuotaLimit-2:0));
                 Require(result.Drops.Single().Quantity==e.Path.Length*6);
             }
-            Require(DungeonExecutionCatalog.Maps.Count==261);
+            Require(DungeonExecutionCatalog.Maps.Count==262);
         });
         Test("companion_stop_completes_four_scenes_and_tail_failure_keeps_front_drops",async()=>
         {

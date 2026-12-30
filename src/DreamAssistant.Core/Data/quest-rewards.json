@@ -3967,5 +3967,52 @@
         "Count": 1
       }
     ]
+  },
+  "100052": {
+    "DungeonId": 603,
+    "Locations": [
+      {
+        "Id": 603,
+        "Name": "噩梦魔音幽谷"
+      }
+    ],
+    "TaskName": "击败噩梦香音神",
+    "RewardId": 70052,
+    "Group": "side",
+    "Souls": 23190000,
+    "Experience": 4892550,
+    "Items": [
+      {
+        "Id": 179600030,
+        "Name": "幻响魔晶",
+        "Count": 3
+      },
+      {
+        "Id": 107100002,
+        "Name": "中级幸运符",
+        "Count": 1
+      }
+    ]
+  },
+  "20056": {
+    "DungeonId": 603,
+    "Locations": [
+      {
+        "Id": 603,
+        "Name": "噩梦魔音幽谷"
+      }
+    ],
+    "TaskName": "战噩梦香音神",
+    "RewardId": 40056,
+    "Group": "daily",
+    "Souls": 2352689,
+    "Experience": 343420,
+    "Items": [
+      {
+        "Id": 179600030,
+        "Name": "幻响魔晶",
+        "Count": 1
+      }
+    ]
   }
 }

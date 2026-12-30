@@ -99,6 +99,37 @@ public static class OfficialGameAdapterChecks
             await Rejected(() => f.Adapter.SelectSaveAsync(account, save.Key, CancellationToken.None));
             Require(!f.Adapter.DiagnosticsSnapshot.SelectedConfirmed && !f.Adapter.DiagnosticsSnapshot.WorkerRunning, "sent entry became confirmation");
         });
+        AsyncCheck("official_adapter_login_failure_uses_approved_hints_only", async () =>
+        {
+            foreach(var (reason,code,word) in new[]{
+                ("ServerMaintenance",OfficialGameConnectionCode.ServerMaintenance,"维护结束"),
+                ("GatewayRejected",OfficialGameConnectionCode.GatewayRejected,"网关"),
+                ("GameAuthorizationRejected",OfficialGameConnectionCode.AuthenticationRejected,"授权失败"),
+                ("GatewayUnreachable",OfficialGameConnectionCode.NetworkUnavailable,"检查网络"),
+                ("LoginNetworkError",OfficialGameConnectionCode.NetworkUnavailable,"检查网络"),
+                ("TimedOut",OfficialGameConnectionCode.TimedOut,"超时"),
+                ("EntryClientVersionRejected",OfficialGameConnectionCode.EntryClientVersionRejected,"不匹配"),
+                ("Untrusted-ServerMaintenance",OfficialGameConnectionCode.InvalidResponse,"无法读取")})
+            {
+                using var f=new Fixture(pythonExecutable,"deny-"+reason);
+                try { await f.Adapter.LoginAsync(CancellationToken.None); throw new Exception("Unexpected login"); }
+                catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException or TimeoutException) {}
+                var snapshot=f.Adapter.DiagnosticsSnapshot;
+                Require(snapshot.Code==code && !snapshot.WorkerRunning && !snapshot.SelectedConfirmed &&
+                    f.Adapter.Hint.Contains(word) && (f.Adapter.Hint.Contains("维护")== (reason=="ServerMaintenance")) &&
+                    f.Adapter.BackendErrorCode==(reason.StartsWith("Untrusted-")?"InvalidBackendReply":reason),reason);
+            }
+        });
+        AsyncCheck("official_adapter_entry_maintenance_keeps_diagnostic_without_confirming_save", async () =>
+        {
+            using var f=new Fixture(pythonExecutable,"entry-maintenance");
+            var account=await f.Adapter.LoginAsync(CancellationToken.None);
+            var save=(await f.Adapter.GetSavesAsync(account,CancellationToken.None)).Single();
+            await Rejected(()=>f.Adapter.SelectSaveAsync(account,save.Key,CancellationToken.None));
+            Require(f.Adapter.DiagnosticsSnapshot.Code==OfficialGameConnectionCode.ServerMaintenance &&
+                f.Adapter.BackendErrorCode=="ServerMaintenance" && f.Adapter.Hint.Contains("维护结束") &&
+                !f.Adapter.DiagnosticsSnapshot.SelectedConfirmed,"maintenance became a generic failure or selection");
+        });
         AsyncCheck("official_adapter_reports_save_entry_version_rejection", async () =>
         {
             using var f = new Fixture(pythonExecutable, "entry-version-rejected");
@@ -722,6 +753,12 @@ for line in sys.stdin:
     request = json.loads(line)
     command = request['command']
     rid = request['id']
+    if command == 'connect' and MODE.startswith('deny-'):
+        print(json.dumps({'id': rid, 'ok': False, 'error': MODE[5:]}), flush=True)
+        continue
+    if command == 'select' and MODE == 'entry-maintenance':
+        print(json.dumps({'id': rid, 'ok': False, 'error': 'ServerMaintenance'}), flush=True)
+        continue
     if MODE == 'pin-rejected':
         print(json.dumps({'id': rid, 'ok': False, 'error': 'certificate-pin-mismatch'}), flush=True)
         continue

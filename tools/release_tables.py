@@ -19,8 +19,8 @@ DATA = PROJECT / "src/DreamAssistant.Core/Data"
 BACKEND = PROJECT / "backend"
 TITLES = {
     "功能370项对照": 370, "日常76字段对照": 76, "日常193组路线对照": 193,
-    "主线66关核对": 66, "罗汉堂27关核对": 27, "177项任务奖励对照": 177,
-    "193项悬赏奖励对照": 193, "商城96档商品核对": 96, "317件打造属性对照": 317,
+    "主线66关核对": 66, "罗汉堂27关核对": 27, "179项任务奖励对照": 179,
+    "193项悬赏奖励对照": 193, "商城97档商品核对": 97, "317件打造属性对照": 317,
 }
 
 
@@ -109,7 +109,7 @@ def generated():
         subprocess.run([sys.executable, "-B", TOOLS / "report_daily_routes.py", routes],
                        check=True, stdout=subprocess.PIPE)
         return {"日常193组路线对照": routes.read_bytes(), "日常76字段对照": field_table(read("catalog")),
-                "177项任务奖励对照": reward_table(False), "193项悬赏奖励对照": reward_table(True)}
+                "179项任务奖励对照": reward_table(False), "193项悬赏奖励对照": reward_table(True)}
 
 
 def source(folder, title):
@@ -141,7 +141,7 @@ def verified_tables(folder):
     for title, expected in TITLES.items():
         require(len(tables[title]) == expected, title)
     cleanup = (DATA.parent / "UpdatePackage.cs").read_text("utf8")
-    for title in ("日常76字段对照", "主线66关核对", "177项任务奖励对照", "193项悬赏奖励对照", "功能370项对照",
+    for title in ("日常76字段对照", "主线66关核对", "179项任务奖励对照", "193项悬赏奖励对照", "功能370项对照",
                   "317件打造属性对照"):
         digest = hashlib.sha256(data[title]).hexdigest().upper()
         require(f'"{title}", "{digest}"' in cleanup, "upgrade fingerprint " + title)
@@ -185,10 +185,10 @@ def verified_tables(folder):
             require(ingredient["name"] == inventory["items"][prop][0] == names["items"][prop], prop)
     shop = read("shop-preview")
     offers = indexed(shop["offers"], "id")
-    currency = {"souls":"灵魂", "theme":"主题币", "mid-autumn":"月饼"}
+    currency = {"souls":"灵魂", "theme":"主题币", "mid-autumn":"月饼", "arena":"竞技币"}
     fields = {"名称":"name", "物品编号":"itemId", "每份件数":"quantity", "每份价格":"price",
               "配置限购":"purchaseLimit", "每周限购":"weeklyLimit", "上架时间":"startsAt", "下架时间":"endsAt"}
-    for key, row in indexed(tables["商城96档商品核对"], "商品编号", offers).items():
+    for key, row in indexed(tables["商城97档商品核对"], "商品编号", offers).items():
         r = offers[key]
         require(all(row[h] == ("" if r[k] is None else str(r[k])) for h, k in fields.items())
                 and row["配置关闭"] == ("是" if r["configuredClosed"] else "否")

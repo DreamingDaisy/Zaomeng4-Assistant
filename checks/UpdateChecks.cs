@@ -27,8 +27,8 @@ internal static class UpdateChecks
 
     public static void Run(string root,Action<string,Action> check,Action<bool,string> assert,Action<Action> reject)
     {
-        check("release_version_0_77_2", () =>
-            assert(ReleaseUpdate.Current == new Version(0, 77, 2), "release version"));
+        check("release_version_matches_candidate", () =>
+            assert(ReleaseUpdate.Current == new Version(0, 77, 3), "release version"));
         var folder=Path.Combine(root,"updater-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         const string repo="demo/test";

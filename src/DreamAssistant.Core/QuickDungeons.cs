@@ -29,12 +29,13 @@ public sealed record QuickStage(string Family, string Region, string Label, Exec
         return $"{Map.MapId} {Label} {Map.Name} {p?.Boss} {p?.Reward}".Contains(text,StringComparison.OrdinalIgnoreCase);
     }
     private string? EventNote(RoutineMoment now) =>
-        Drops != null ? BeastInvasion.ForRoute(Map, now) : null;
+        Drops != null ? DungeonDropCatalog.EventNote(Map, now) : null;
 
     public bool Matches(string term, RoutineMoment now)
     {
         if (Matches(term)) return true;
         var text = term.Trim();
+        if (Map.ExecutionCategory=="mount") return EventNote(now)?.Contains(text,StringComparison.Ordinal)==true;
         return ("凶兽入侵".Contains(text, StringComparison.Ordinal) || "凶兽宝箱".Contains(text, StringComparison.Ordinal))
             && EventNote(now) != null;
     }
@@ -186,7 +187,9 @@ public sealed record QuickCompletion(DungeonExecutionRecord Run,GameResourceRead
         {
             int index=first.Value-offset;
             while(index<latest.Tasks.Count && latest.Tasks[index].Attempts!=0)index++;
-            if(index>=latest.Tasks.Count || latest.Tasks.Skip(index).Any(t=>t.Attempts!=0 || t.Status!="waiting"))return null;
+            if(index>=latest.Tasks.Count || latest.Tasks.Skip(index).Any(t=>t.Attempts!=0 ||
+                t.Confirmed!=0 || t.UnknownPointCharges!=0 || t.PointsSpent!=0 ||
+                t.Status is not ("waiting" or "not-started" or "insufficient" or "stopped")))return null;
             first=offset+index;
         }
         return first is {} start ? (start,offset+latest.Tasks.Count-1) : null;

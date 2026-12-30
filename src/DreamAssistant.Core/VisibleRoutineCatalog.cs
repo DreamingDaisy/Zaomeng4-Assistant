@@ -60,6 +60,7 @@ public static class VisibleRoutineCatalog
     private static RoutineWindow Season(int month, int day, int year = 2026) =>
         new("seasonal", new(year, month, day));
 
+    public static readonly DateTimeOffset NewYearPatch = new(2026,12,30,14,0,0,TimeSpan.FromHours(8));
     // Keys are definition IDs or current-event dungeon control IDs.
     public static IReadOnlyDictionary<string,RoutineWindow> Windows { get; } = Build();
 
@@ -78,6 +79,9 @@ public static class VisibleRoutineCatalog
         result["371299709"] = new("seasonal",new(2027,1,1),new(2026,12,17));
         result["372070188"] = new("seasonal",new(2026,12,23),new(2026,12,17)); // ZhuXie.showTime, not the reward removal date
         result["EVENT-1465"] = new("seasonal", new(2027,1,20), new(2026,12,24));
+        result["EVENT-1471"] = new("seasonal",new(2027,1,1),new(2026,12,30));
+        result["EVENT-1472"] = new("seasonal",new(2027,1,3),new(2027,1,1));
+        result["369575154"] = new("seasonal",new(2027,1,10),new(2026,12,30));
         result["EVENT-1468"] = new("seasonal",new(2026,12,31),new(2026,12,17));
         result["RCP-009"] = result["BTN-370062318"] = Season(1,6,2027);
         result["RCP-010"] = result["BTN-370062319"] = Season(12,2);
@@ -97,17 +101,20 @@ public static class VisibleRoutineCatalog
     private static readonly Dictionary<string,string> CalendarKeys = DailyExecutionCatalog.Definitions
         .Where(d=>d.Operation is "maze" or "sailing" or "fishing" or "fish-notes" or "yuanxiao" or
             "eliminate" or "dragon-boat" or "christmas-gift" or "yunxiao-sign" or
-            "compose-seed" or "summer-points" or "red-packet" or "moon-cake")
+            "newyear-gift" or "newyear-double" or "compose-seed" or "summer-points" or "red-packet" or "moon-cake")
         .ToDictionary(d=>d.DefinitionId,d=>d.Operation)
         .Concat(new Dictionary<string,string> {
             ["BTN-372553779"]="alchemy",
             ["BTN-369941437"]="spring-ladder", ["BTN-371026622"]="summer-ladder",
             ["BTN-370062323"]="weekend-buff", ["372070188"]="zhu-xie",
-            ["371299709"]="map:1014", ["372263364"]="map:2173"
+            ["369575154"]="map:2081", ["371299709"]="map:1014", ["372263364"]="map:2173"
         }).ToDictionary(x=>x.Key,x=>x.Value);
 
     public static bool IsVisible(string definitionId, RoutineMoment now)
     {
+        if (definitionId=="EVENT-1472" && (now.Beijing.Hour<13 || now.Beijing.Hour>=17)) return false;
+        if (definitionId is "369575154" or "EVENT-1471" or "EVENT-1472" &&
+            (!Windows[definitionId].IsVisible(now.At) || now.Beijing < NewYearPatch)) return false;
         if (now.Calendar is { } calendar && CalendarKeys.TryGetValue(definitionId,out var key))
             return calendar.Open(key,now,checkWeekday:key!="weekend-buff");
         if (definitionId=="BTN-372553779") return false;

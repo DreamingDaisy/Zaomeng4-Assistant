@@ -88,6 +88,7 @@ public sealed class PlanValidator(Catalog catalog)
                     throw new InvalidDataException("一键日常的任务顺序或类型不正确。");
             }
             var planIds = new HashSet<Guid>();
+            if (profile.FarmingDraft is { Kind: not "dungeon" }) throw new InvalidDataException("刷图草稿必须是副本任务。");
             if (profile.FarmingDraft is not null) RequireValid(new RoutinePlan { Name = "刷图配置草稿", Tasks = [profile.FarmingDraft] });
             if (profile.Farming is null || profile.Farming.FeatureId is not ("farming.youdu.mainline" or "farming.youdu.nightmare") || profile.Farming.RepeatCount < 1 || profile.Farming.SettlementDelayMs < 1)
                 throw new InvalidDataException("刷材料配置中的副本、次数或结算间隔无效。");

@@ -86,6 +86,10 @@ class CraftChecks(unittest.TestCase):
                 sparse=actions.snapshot(1,record,{},account_status=self.session.inventory_status())
                 self.assertIn(name,sparse["craftKeys"])
                 coverage[recipe["kind"]]+=1
+                scoped=actions.snapshot(1, record, {"isPassword":2},account_status="protected",standard_operations=True)
+                self.assertIn(name,scoped["craftKeys"])
+                self.assertTrue(scoped["saleProtected"])
+                self.assertFalse(any("actionKey" in row or "dismantleKey" in row for row in scoped["equipment"]["rows"]))
                 self.assertNotIn("craftKeys",actions.snapshot(1,record,{"isPassword":2},account_status="default"))
                 bag = actions.snapshot(1, record, {"isPassword": 0})
                 key = bag["craftKeys"][f"{recipe['id']}-{index}"]["key"]
@@ -127,6 +131,80 @@ class CraftChecks(unittest.TestCase):
                 item["count"] += 1
             record["spirit"] -= 1
             self.assertNotIn(key, actions.snapshot(1, record, {"isPassword": 0}).get("craftKeys", {}))
+
+    def test_issue5_equipment_with_protected_account_keeps_every_product(self):
+        self.session.login_protection=2
+        self.scene_user["isPassword"]="2"
+        first=self.read()
+        self.assertTrue(first["saleProtected"])
+        self.assertTrue(first["craftAndExchangeAvailable"])
+        for _ in range(2):
+            key=first["craftKeys"]["119310001-0"]["key"]
+            result=self.apply(key)
+            self.assertEqual(result["status"],"completed")
+            first=result["inventory"]
+            product,=[x for x in first["equipment"]["rows"] if x.get("crafted")]
+            self.assertNotIn("actionKey",product)
+            self.assertNotIn("dismantleKey",product)
+            self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertEqual([r for r,_ in self.calls],[MAKE,MAKE])
+        self.assertEqual(self.souls,6000)
+
+    def test_issue5_protected_treasure_materials_are_not_sale_tickets(self):
+        self.session.login_protection="2"
+        self.scene_user.pop("isPassword")
+        self.gear+=[dict(id=i,entityId="part"+str(j),level=0,lock=0)
+                    for j,i in enumerate((210001001,211001001,215000001))]
+        view=self.read()
+        self.assertFalse(any("actionKey" in x for x in view["equipment"]["rows"]))
+        ticket=view["craftKeys"]["419000001-0"]
+        self.assertEqual(len(set(ticket["tokens"])),3)
+        self.gear[-1]["lock"]=1
+        self.assertEqual(self.apply(ticket["key"])["status"],"stale")
+        self.assertNotIn("419000001-0",self.read()["craftKeys"])
+        self.gear[-1].update(lock=0,level=1)
+        self.assertNotIn("419000001-0",self.read()["craftKeys"])
+        self.gear[-1]["level"]=0
+        made=self.apply(self.read()["craftKeys"]["419000001-0"]["key"])
+        self.assertEqual(made["status"],"completed")
+        product,=[x for x in made["inventory"]["equipment"]["rows"] if x.get("crafted")]
+        self.assertNotIn("actionKey",product)
+        self.assertNotIn("dismantleKey",product)
+        self.assertEqual([r for r,_ in self.calls],[COMPOSE])
+
+    def test_issue5_conflicting_or_invalid_protection_and_stale_save_fail_closed(self):
+        self.session.login_protection=2
+        self.scene_user["isPassword"]=2
+        key=self.read()["craftKeys"]["119310001-0"]["key"]
+        self.scene_user["isPassword"]=0
+        self.assertEqual(self.apply(key)["status"],"stale")
+        for flag in (0,1,3,False,"invalid"):
+            self.scene_user["isPassword"]=flag
+            view=self.read()
+            self.assertNotIn("craftAndExchangeAvailable",view)
+            self.assertNotIn("craftKeys",view)
+            self.assertNotIn("shopKeys",view)
+        self.scene_user["isPassword"]=2
+        self.read()
+        self.session.daily_scene["curRecord"]["_id"]="other"
+        self.assertFalse(self.session._standard_inventory_operations())
+        self.assertFalse(self.calls)
+
+    def test_issue5_server_refusal_stops_without_reusing_ticket(self):
+        self.session.login_protection=2
+        self.scene_user["isPassword"]=2
+        key=self.read()["craftKeys"]["119310001-0"]["key"]
+        received=[]
+        original=self.session.connection.request
+        def reject(route,body):
+            if route==MAKE:
+                received.append(route)
+                return {"code":500}
+            return original(route,body)
+        self.session.connection.request=reject
+        self.assertEqual(self.apply(key)["status"],"rejected")
+        self.assertEqual(self.apply(key)["status"],"stale")
+        self.assertEqual(received,[MAKE])
 
     def test_default_craft_rechecks_account_materials_and_uniqueness(self):
         self._omit_optional_flag()

@@ -7,7 +7,7 @@ public sealed record CurrentEventSpec(
     bool SupportsCountMode = false, bool SupportsCountInput = false, int MaxCount = 1,
     bool IncludeInBatch = true);
 
-// V59.6 rotation. Keep historical bindings in the execution catalogs for saved plans.
+// V59.7 rotation. Keep historical bindings in the execution catalogs for saved plans.
 public static class CurrentEventsCatalog
 {
     private static readonly IReadOnlyList<CurrentEventSpec> Rotation = Array.AsReadOnly<CurrentEventSpec>(
@@ -33,6 +33,15 @@ public static class CurrentEventsCatalog
         new("christmas-gift", "圣诞奇遇礼包", "每账号一次 · 12 月 31 日截止", "action",
             "仅领取免费踏雪礼包，物品以实际回执为准。另售的圣诞礼包需 3,200 点券，助手不会购买。", "领取免费礼包",
             DefinitionId: "EVENT-1468"),
+        new("newyear-gift", "元旦免费礼包", "免费 · 1 月 1 日截止", "action",
+            "含还魂丹 ×3、3 级宝石袋、造梦西游烟花和大灵魂药剂。请留 1 个道具空格。", "领取免费礼包",
+            DefinitionId: "EVENT-1471"),
+        new("newyear-double", "元旦火爆双倍", "13:00–17:00", "action",
+            "1 月 1 至 3 日每日一次。单独核对元旦掉宝率、灵魂和经验加成，周末双倍另计。", "领取当日加成",
+            DefinitionId: "EVENT-1472"),
+        new("xingtian", "时光之舟 · 挑战刑天", "每日 1 次 · 1 月 10 日截止", "dungeon",
+            "三个难度共用次数。仅挑战剩余免费次数，不购买追加次数。", "免费挑战",
+            ControlId: 369575154),
         new("maze", "迷宫寻宝", "消耗灵魂 · 单独添加", "action",
             "最多尝试前 3 格，出奖即停。每次解除冷却消耗 10,000 灵魂，合计最多 20,000 灵魂。", "核对并寻宝",
             DefinitionId: "BTN-370062318", IncludeInBatch: false)
@@ -40,7 +49,8 @@ public static class CurrentEventsCatalog
 
     // The seven live status rows have a fixed schema. The maze exposes only
     // observed board positions and an optional cooldown in the inventory view.
-    internal static int StatusCount => Rotation.Count(s=>s.Id!="maze");
+    internal static bool ExtraStatus(string id) => id is "EVENT-1471" or "EVENT-1472" or "369575154";
+    internal const int StatusCount = 7;
 
     public static IReadOnlyList<CurrentEventSpec> ItemsAt(RoutineMoment now) =>
         Rotation.Where(s => VisibleRoutineCatalog.IsVisible(

@@ -64,6 +64,8 @@ public partial class MainWindow
         var character = AppDialog.Label(save.CharacterName);
         character.Margin = new(0, 4, 0, 10);
         dialog.Body.Children.Add(character);
+        if (save.Level is >=138)
+            dialog.Body.Children.Add(Text("本档角色已达 138 级，请先在官方游戏内核对高等级存档的删除条件。",12,true,"WarningBrush"));
         var warning = Text("此操作将删除整个游戏存档，无法撤销。双人存档的两位角色都会被删除。", 12, true, "ErrorBrush");
         warning.LineHeight = 19;
         dialog.Body.Children.Add(Callout(warning, "ErrorTintBrush", "ErrorTintBrush"));

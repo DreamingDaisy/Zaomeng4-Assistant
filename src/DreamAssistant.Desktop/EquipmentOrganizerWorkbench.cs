@@ -63,13 +63,32 @@ public partial class MainWindow
     private const string LowFeatherQualities = "低品质（绿、蓝、紫）";
     private const string LegacyEquipmentQualities = "白、绿、蓝、紫、橙";
 
+    private static HashSet<GameInventoryItem> SaleableItems(GameInventoryBag bag)
+    {
+        static HashSet<string> Duplicates(IEnumerable<string?> values) =>
+            values.OfType<string>().GroupBy(s => s,StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count()>1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var tokens=Duplicates(bag.Rows.Select(i=>i.InstanceToken));
+        var keys=Duplicates(bag.Rows.Select(i=>i.ActionKey));
+        var result=new HashSet<GameInventoryItem>(ReferenceEqualityComparer.Instance);
+        foreach(var item in bag.Rows)
+            if(item is {Locked:false,Quantity:1} && Guid.TryParseExact(item.ActionKey,"N",out var key) && key!=Guid.Empty &&
+                Guid.TryParseExact(item.InstanceToken,"N",out var token) && token!=Guid.Empty &&
+                !tokens.Contains(item.InstanceToken!) && !keys.Contains(item.ActionKey!))
+                result.Add(item);
+        return result;
+    }
+
     private UIElement BuildEquipmentOrganizer(GameInventoryBag bag, bool current, bool feathers = false, Action<int>? updateFreed = null)
     {
         var selection = feathers ? featherOrganizer : equipmentOrganizer;
         string itemType = feathers ? "羽毛" : "装备";
         if (!current || !ReferenceEquals(bag, selection.Bag)) selection.Selected.Clear();
         selection.Bag = current ? bag : null;
-        var rows = bag.Rows.Select((item, index) => new EquipmentOrganizerRow(index, item, current, feathers, this)).ToArray();
+        var saleable = feathers ? null : SaleableItems(bag);
+        bool protectedBag = !feathers && CurrentInventoryView is {DisposalBlocked:true} view && ReferenceEquals(view.Equipment,bag);
+        var rows = bag.Rows.Select((item,index) => new EquipmentOrganizerRow(index,item,current,feathers,this,
+            !feathers && (protectedBag || !saleable!.Contains(item)))).ToArray();
         string legacyQualities = feathers ? LowFeatherQualities : LegacyEquipmentQualities;
         var availableQualities = rows.Select(row => row.Quality).ToHashSet();
         IEnumerable<string> qualityOptions = feathers
@@ -144,7 +163,7 @@ public partial class MainWindow
             bool Eligible(EquipmentOrganizerRow entry)=>current && CanActInventory &&
                 CurrentInventoryView is {DisposalBlocked:false} view && ReferenceEquals(bag,view.Equipment) &&
                 ReferenceEquals(selection.Bag,bag) && ReferenceEquals(list.SelectedItem,entry) &&
-                entry.Item is {Quantity:1,Locked:false,ActionKey:not null,InstanceToken:not null};
+                entry.CanInclude;
             AttachRowMenu(list,menu,selected=>{
                 target=selected as EquipmentOrganizerRow;
                 title.Header=target==null?"未选择装备":$"序号 {target.Index+1} · {target.Item.Name} · {target.Quality}";
@@ -257,21 +276,28 @@ public partial class MainWindow
             else expectedRemaining.Visibility = Visibility.Collapsed;
             int withheld = current && selection.Quality == legacyQualities ? visible.Count(row => !row.CanInclude) : 0;
             excluded.Text = withheld > 0 ? $"当前有 {withheld:N0} 项已锁定或锁定状态未读取。" : "";
-            excluded.Visibility = withheld > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (current && !feathers)
+            {
+                int previewOnly=visible.Count(row=>!row.CanInclude && row.Item.Locked==false);
+                int locked=visible.Count(row=>row.Item.Locked!=false);
+                excluded.Text=string.Join(" ", new[]{locked>0 ? $"已锁定或锁定状态未读取 {locked} 项。" : "",
+                    protectedBag ? "当前背包暂不可出售，装备仅可查看。" :
+                    previewOnly>0 ? $"有 {previewOnly} 项缺少有效出售凭据或数量异常，仅可查看，未计入腾出格数。" : ""}
+                    .Where(s=>s.Length>0));
+            }
+            excluded.Visibility = excluded.Text.Length>0 ? Visibility.Visible : Visibility.Collapsed;
             chosen.ItemsSource = selected.Select(row => row.PreviewLabel).ToArray();
             chosen.Visibility = selected.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             clear.IsEnabled = selected.Length > 0;
             sell.IsEnabled = CanActInventory && selected.Length > 0 && (feathers ?
                 FeatherPreviewFor(selected.Select(r => r.Item).ToArray()) != null :
                 CurrentInventoryView is {DisposalBlocked:false} saleView && ReferenceEquals(saleView.Equipment,bag) &&
-                selected.All(IsSaleCandidate));
+                selected.All(row=>row.CanInclude));
             sell.ToolTip = feathers ? "官方一键分解按整组品质执行（支持雪鸟绿、蓝凫蓝、紫燕紫及金鹏金，彤鹤红与赤乌橙受保护）；也可直接点上方「一键分解低品质羽毛」。" :
                 sell.IsEnabled ? "确认清单后按顺序出售，逐件核对背包。" :
                 CurrentInventoryView?.SaleHint ?? "请选择当前存档中未锁定且可出售的装备。";
             ToolTipService.SetShowOnDisabled(sell, true);
 
-            static bool IsSaleCandidate(EquipmentOrganizerRow row) =>
-                row.Item is { Locked: false, Quantity: 1, ActionKey: not null, InstanceToken: not null };
             includeVisible.IsEnabled = visible.Any(row => row.CanInclude && !selection.Selected.Contains(row.Index));
             excludeVisible.IsEnabled = visible.Any(row => row.CanInclude && selection.Selected.Contains(row.Index));
         }
@@ -547,7 +573,7 @@ public partial class MainWindow
         }
     }
 
-    private sealed class EquipmentOrganizerRow(int index, GameInventoryItem item, bool current, bool feathers, MainWindow owner)
+    private sealed class EquipmentOrganizerRow(int index, GameInventoryItem item, bool current, bool feathers, MainWindow owner, bool previewOnly)
     {
         public int Index { get; } = index;
         public GameInventoryItem Item { get; } = item;
@@ -565,13 +591,13 @@ public partial class MainWindow
         public bool ProtectedFeather => feathers && Item.QualityCode is uint q &&
             EquipmentOrganization.FeatherQualityCodes.Contains(q) &&
             !EquipmentOrganization.DisassemblableFeatherQualities.Contains(q);
-        public bool CanInclude => current && Item.Locked == false && (!feathers ||
+        public bool CanInclude => current && !previewOnly && Item.Locked == false && (!feathers ||
             Item.QualityCode is uint q && EquipmentOrganization.DisassemblableFeatherQualities.Contains(q));
         public bool MatchesLegacyQuality => feathers ? Item.QualityCode is 1 or 2 or 3 : EquipmentOrganization.IsLegacyBulkQuality(Item.QualityCode);
         public bool Included { get; set; }
         public string SelectLabel => $"选择整理第 {Index + 1} 项 {Item.Name}";
         public string Label => feathers ? $"{Item.Name} · {Quality} · {Item.Quantity:N0} 件" : $"{Item.Name} · {Quality} · {Part}";
-        public string LockLabel => Item.Locked switch { true => "已锁定", null => "锁定状态未读取", _ => ProtectedFeather ? "受保护" : CanInclude ? "可整理" : "—" };
+        public string LockLabel => Item.Locked switch { true => "已锁定", null => "锁定状态未读取", _ => ProtectedFeather ? "受保护" : previewOnly ? "仅查看" : CanInclude ? "可整理" : "—" };
         public string PreviewLabel => $"{Index + 1}. {Item.Name} × {Item.Quantity:N0}";
     }
 }

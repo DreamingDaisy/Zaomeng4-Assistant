@@ -1875,7 +1875,10 @@
       "originalControlId": 372553779,
       "group": "活动日常 / 九转炼丹",
       "executionAvailable": false,
-      "originalPath": ["活动日常", "九转炼丹"]
+      "originalPath": [
+        "活动日常",
+        "九转炼丹"
+      ]
     },
     {
       "id": "BTN-372506524",
@@ -7608,6 +7611,17 @@
               ],
               "constraintHint": "stamina",
               "executionAvailable": false
+            },
+            {
+              "id": 597000603,
+              "name": "魔音幽谷",
+              "originalName": "噩梦魔音幽谷",
+              "originalPath": [
+                "噩梦副本",
+                "六欲魔天"
+              ],
+              "constraintHint": "stamina",
+              "executionAvailable": true
             }
           ]
         }

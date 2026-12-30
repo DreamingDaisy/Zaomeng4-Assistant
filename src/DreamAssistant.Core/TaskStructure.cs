@@ -50,6 +50,8 @@ public static class ConfigurationMigration
 {
     public static void Upgrade(RoutinePlan plan)
     {
+        if (plan is null || plan.Tasks is null || plan.Tasks.Any(t => t is null))
+            throw new InvalidDataException("方案或任务列表包含空项。");
         if (plan.SchemaVersion is 1 or 2) plan.SchemaVersion = 3;
         if (plan.SchemaVersion != 3) throw new InvalidDataException("不支持该方案版本。");
         foreach (var task in plan.Tasks ?? []) if (task?.Kind=="dungeon") { DungeonCatalogCompatibility.Normalize(task.Dungeon); NormalizeActivity(task); }
@@ -67,7 +69,7 @@ public static class ConfigurationMigration
         foreach (var profile in state.Profiles ?? [])
         {
             if (profile is null || profile.Plans is null) throw new InvalidDataException("档案或方案列表无效。");
-            foreach (var plan in profile.Plans ?? []) Upgrade(plan);
+            foreach (var plan in profile.Plans) Upgrade(plan);
             if(profile.QuickDaily is {} quick) QuickDailyPlan.IncludeSurvival(catalog,quick);
             if(profile.SaveDailyPlans!=null)
                 foreach(var saved in profile.SaveDailyPlans.Values)
@@ -75,6 +77,7 @@ public static class ConfigurationMigration
             if (profile.FarmingDraft?.Kind=="dungeon") { DungeonCatalogCompatibility.Normalize(profile.FarmingDraft.Dungeon); NormalizeActivity(profile.FarmingDraft); }
             if (legacy && profile.FarmingDraft is null && profile.Farming is not null)
             {
+                if (string.IsNullOrWhiteSpace(profile.Farming.FeatureId)) throw new InvalidDataException("旧版副本标识无效。");
                 uint id = profile.Farming.FeatureId.EndsWith("nightmare", StringComparison.Ordinal) ? 0x1627e538u : 0x16276fa8u;
                 var family = catalog.Families.Single(f => f.Regions.Any(r => r.Stages.Any(s => s.Id == id)));
                 var region = family.Regions.Single(r => r.Stages.Any(s => s.Id == id));

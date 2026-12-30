@@ -122,7 +122,13 @@ public partial class MainWindow
             {
                 // Keep the last successful observation with its original time.
                 // Account invalidation still clears it if the connection is lost.
-                LogLocal("资源同步失败，请查看「登录诊断」。", true);
+                var code = accountAdapter.DiagnosticsSnapshot.Code;
+                if (code is OfficialGameConnectionCode.ServerMaintenance or OfficialGameConnectionCode.EntryClientVersionRejected
+                    or OfficialGameConnectionCode.EntryVersionUnavailable or OfficialGameConnectionCode.NetworkUnavailable
+                    or OfficialGameConnectionCode.TimedOut)
+                    LogLocal("资源同步未完成。" + OfficialGameAccountAdapter.ConnectionHint(code),
+                        code == OfficialGameConnectionCode.ServerMaintenance ? OutputTone.Review : OutputTone.Error);
+                else LogLocal("资源同步失败，请查看「登录诊断」。", true);
             }
         }
         finally

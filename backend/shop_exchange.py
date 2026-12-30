@@ -12,12 +12,12 @@ from inventory_projection import project_inventory, uint
 
 CATALOG = json.loads(Path(__file__).with_name("shop-exchange.json").read_text(encoding="utf8"))
 OFFERS = {o["id"]: o for o in CATALOG["offers"]}
-SHOPS = {"souls": (None, (0, 6, 8, 24)), "theme": (143200009, (13,)), "mid-autumn": (143200001, (4,))}
+SHOPS = {"arena": (None, (2,)), "souls": (None, (0, 6, 8, 24)), "theme": (143200009, (13,)), "mid-autumn": (143200001, (4,))}
 
 
-# V59.6 Shop.xml, filtered to the 96 catalog offers. The full row hashes are
+# V59.7 Shop.xml, filtered to the 97 catalog offers. The full row hashes are
 # checked at login. No configured hideAfterDungeonId in this set.
-_STAGE_GATES = {**dict.fromkeys(OFFERS, 1), 13008: 1025, 13009: 1025,
+_STAGE_GATES = {**dict.fromkeys(OFFERS, 1), 2121: 603, 13008: 1025, 13009: 1025,
                 24013: None, 24022: None, 24112: None}
 _LIMITED = frozenset(o["id"] for o in OFFERS.values() if o["purchaseLimit"] is not None)
 
@@ -42,7 +42,7 @@ def purchase_counts(raw):
 
 
 def _stage_access(record):
-    """Only the two gates read by ShopModelManager.hasDungeon are exposed."""
+    """Expose only the gates required by the supported stores."""
     rows = record.get("copyHistory")
     if not isinstance(rows, list) or len(rows) > 10000:
         return {}
@@ -51,7 +51,7 @@ def _stage_access(record):
         if not isinstance(row, dict):
             return {}
         mid = uint(row.get("id"))
-        if mid not in (1, 1025):
+        if mid not in (1, 603, 1025):
             continue
         # LevelModelManager uses num for passNum. A parent map (47)
         # does not imply that its special room (1025) was cleared.
@@ -60,7 +60,7 @@ def _stage_access(record):
             checked[mid] = None
         else:
             checked[mid] = count > 0
-    return {str(mid): checked.get(mid, False) for mid in (1, 1025) if checked.get(mid, False) is not None}
+    return {str(mid): checked.get(mid, False) for mid in (1, 603, 1025) if checked.get(mid, False) is not None}
 
 
 def _conditions(record):
@@ -109,7 +109,16 @@ def stock(view):
     return result
 
 
+def _balance(offer,record,counts):
+    if offer["shop"] == "arena":
+        return uint(record.get("arenaCoin"))
+    currency = offer["currency"]
+    return counts[currency] if currency else uint(record.get("spirit"), 2**53 - 1)
+
+
 def quote(offer, record, view, counts, now, *, conditions=None):
+    if offer["shop"] == "arena" and (offer["id"],offer["itemId"],offer["price"],offer["quantity"]) != (2121,179600030,1000,1):
+        return None
     currency, types = SHOPS[offer["shop"]]
     if (counts is None or offer["configuredClosed"] or offer["currency"] != currency
             or offer["type"] not in types or offer["price"] <= 0 or offer["quantity"] <= 0
@@ -127,7 +136,7 @@ def quote(offer, record, view, counts, now, *, conditions=None):
         bought = purchases.get(str(offer["id"]), 0)
         if bought >= offer["purchaseLimit"]:
             return None
-    balance = counts[currency] if currency else uint(record.get("spirit"), 2**53 - 1)
+    balance = _balance(offer,record,counts)
     item = offer["itemId"]
     if balance is None or balance < offer["price"] or item == currency:
         return None
@@ -158,12 +167,17 @@ class Exchange:
     def receipt_matches(self, reply):
         # Client backBuyGeneral assigns goodsNum as an absolute total per offer.
         # Missing fields need an independently verified ledger and bag readback.
+        if self.goods == 2121 and any(key in reply and uint(reply[key]) != 0 for key in
+                                      ("costGem","consumeYB","costYB","consumeSpirit","costPointTicket")):
+            return False
         if "goodsId" in reply and uint(reply["goodsId"]) != self.goods:
             return False
         if "goodsNum" not in reply:
             return True
-        expected = 1 if self.purchased is None else self.purchased + 1
-        return uint(reply["goodsNum"]) == expected
+        total = uint(reply["goodsNum"])
+        # Only lifetime-capped goods have a known per-offer baseline. For all
+        # others confirmed() verifies the exact delta and any weekly limit.
+        return total is not None and (self.purchased is None or total == self.purchased + 1)
 
     def confirmed(self, record):
         offer = OFFERS[self.goods]
@@ -175,8 +189,7 @@ class Exchange:
             purchases = purchase_counts(record.get("shopBuyNum"))
             if purchases is None or purchases.get(str(self.goods)) != self.purchased + 1:
                 return False
-        currency = offer["currency"]
-        remaining = counts[currency] if currency else uint(record.get("spirit"), 2**53 - 1)
+        remaining = _balance(offer,record,counts)
         weekly = view["weeklyShopPurchases"]
         return remaining == self.balance - offer["price"] and (self.weekly_used is None or
             weekly is not None and weekly.get(offer["itemId"]) == self.weekly_used + 1)
@@ -186,11 +199,14 @@ def issue_exchanges(record, view, targets, verified=None):
     counts = stock(view)
     now = datetime.now(timezone.utc)
     conditions = _conditions(record)
+    view["arenaCoins"] = uint(record.get("arenaCoin"))
     view["shopStageAccess"], view["shopPurchases"] = conditions
     keys = {}
     if verified is not None:
         view["shopUnverified"] = sorted(OFFERS.keys()-verified)
     for offer in OFFERS.values():
+        if offer["shop"] == "arena" and verified is None:
+            continue
         if verified is not None and offer["id"] not in verified:
             continue
         target = quote(offer, record, view, counts, now, conditions=conditions)

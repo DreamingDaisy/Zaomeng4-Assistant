@@ -106,6 +106,18 @@ public static class CraftingRecipeChecks
                 new(new("fixture","fixture","fixture","1"),DateTimeOffset.UtcNow,new(40,0,[]),
                     new(20,rows.Length,rows),Souls:souls,CraftKeys:new Dictionary<string,CraftTicket>{{run.Id,new(Key(),[])}});
             var initial = Snapshot(6000,old);
+            var protectedBag = initial with {SaleProtected=true,PasswordRequired=true,CraftAndExchangeAvailable=true};
+            Require(run.Blocker(protectedBag)==null && protectedBag.DisposalBlocked && protectedBag.FeatherBlocked &&
+                protectedBag.SaleHint!=null && protectedBag.ReleaseHint!=null && protectedBag.ProtectionHint!=null,
+                "production eligibility must not affect disposal or purchase of extra attempts");
+            Require(run.Blocker(protectedBag with {CraftAndExchangeAvailable=false})!=null &&
+                run.Blocker(protectedBag with {PasswordRequired=false})!=null &&
+                run.Blocker(protectedBag with {CraftKeys=null})!=null &&
+                run.Blocker(protectedBag with {Souls=0})!=null,
+                "legacy, unknown, missing ingredients and missing funds must still stop");
+            var prevented = run.ExecuteAsync(protectedBag,true,_=>throw new Exception("unexpected automatic disposal"),
+                ()=>false,_=>{}).GetAwaiter().GetResult();
+            Require(prevented.Produced==0 && prevented.Removed==0, "reject combined disposal before production");
             foreach(var invalid in new[]{new Dictionary<string,decimal>{{"atk",1}},new Dictionary<string,decimal>{{"phyDef",48}}})
             {
                 var invalidRun=run with { Minimums=invalid };
@@ -114,6 +126,11 @@ public static class CraftingRecipeChecks
             }
             var miss = old with { Crafted=true, ActionKey=Key(), InstanceToken="new1", Attributes=new Dictionary<string,double>{{"phyDef",44}} };
             var hit = old with { Crafted=true, ActionKey=Key(), InstanceToken="new2", Attributes=new Dictionary<string,double>{{"phyDef",45}} };
+            var protectedKeep = (run with {Attempts=1}).ExecuteAsync(protectedBag,false,
+                _=>Task.FromResult(new GameInventoryActionResult("completed",protectedBag with {
+                    Souls=4000,Equipment=new(20,2,[old,miss with {ActionKey=null}])})),
+                ()=>false,_=>{}).GetAwaiter().GetResult();
+            Require(protectedKeep.Produced==1 && protectedKeep.Removed==0 && !protectedKeep.NeedsRefresh,"ordinary crafting keeps the product");
             var partial=run with { Minimums=new Dictionary<string,decimal>{{"phyDef",45},{"hpMax",1350}} };
             var oneMatch=hit with {Attributes=new Dictionary<string,double>{{"phyDef",45},{"hpMax",1170}}};
             int submits=0;
@@ -140,6 +157,19 @@ public static class CraftingRecipeChecks
             }
             var afterFirst = Snapshot(4000,old,miss);
             var sold = Snapshot(4100,old);
+            foreach (bool allowCraft in new[]{true,false})
+            {
+                int calls=0;
+                var guarded=sold with {SaleProtected=true,PasswordRequired=true,CraftAndExchangeAvailable=allowCraft};
+                var interrupted=run.ExecuteAsync(initial,true,k=>{
+                    calls++;
+                    Require(calls<=2 && k==(calls==1?initial.CraftKeys![run.Id].Key:miss.ActionKey),
+                        "no next craft after sale changes protection");
+                    return Task.FromResult(new GameInventoryActionResult("completed",calls==1?afterFirst:guarded));
+                },()=>false,_=>{}).GetAwaiter().GetResult();
+                Require(calls==2 && interrupted is {Produced:1,Removed:1,NeedsRefresh:true} &&
+                    interrupted.Reason.Contains("保护状态"),"sale must retain confirmed progress before stopping");
+            }
             var steps = new Queue<(string Key,GameInventoryReadback View)>([
                 (initial.CraftKeys![run.Id].Key,afterFirst),(miss.ActionKey!,sold),(sold.CraftKeys![run.Id].Key,Snapshot(2100,old,hit))]);
             var result = run.ExecuteAsync(initial,true,k => {
@@ -218,6 +248,21 @@ public static class CraftingRecipeChecks
                 ()=>false,_=>{}).GetAwaiter().GetResult();
             Require(result.Produced==1 && result.Removed==0 && result.Reason.Contains("五行完全匹配") &&
                 result.Reason.Contains("成长率达标"),result.Reason);
+            var second=parts.Select(i=>i with {InstanceToken=Guid.NewGuid().ToString("N")}).ToArray();
+            var twoSets=initial with {Equipment=new(10,6,[..parts,..second])};
+            var firstMiss=product with {FiveElements=[5],InstanceToken="first",DismantleKey=Guid.NewGuid().ToString("N")};
+            var afterFirst=next with {Equipment=new(10,4,[..second,firstMiss])};
+            var afterRemoval=afterFirst with {Equipment=new(10,3,second),SaleProtected=true,PasswordRequired=true,
+                CraftAndExchangeAvailable=true,CraftKeys=new Dictionary<string,CraftTicket>{
+                    [run.Id]=new(Guid.NewGuid().ToString("N"),second.Select(i=>i.InstanceToken!).ToArray())}};
+            int submitted=0;
+            var interrupted=run.ExecuteAsync(twoSets,true,k=>{
+                submitted++;
+                Require(submitted<=2 && k==(submitted==1?key:firstMiss.DismantleKey),"no second synthesis");
+                return Task.FromResult(new GameInventoryActionResult("completed",submitted==1?afterFirst:afterRemoval));
+            },()=>false,_=>{}).GetAwaiter().GetResult();
+            Require(submitted==2 && interrupted is {Produced:1,Removed:1,NeedsRefresh:true} &&
+                interrupted.Reason.Contains("保护状态"),"stop after protection changes during dismantling");
             var any=run with {Exact=false,Growth=1.3m};
             foreach(var candidate in new[]{
                 product with {FiveElements=[5]},

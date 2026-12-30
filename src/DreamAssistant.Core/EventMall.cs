@@ -7,10 +7,10 @@ public sealed record EventMallEntry(int Id, string Group, string Name, string Ti
 {
     public string PriceText => $"{Price.ToString("N0", CultureInfo.InvariantCulture)} {Currency}";
     public string LimitText => Limit is int n ? $"限购 {n} 次" : "未标限购";
-    public string Deadline => $"{End.Month} 月 {End.Day} 日截止";
+    public string Deadline => End==DateTimeOffset.MaxValue ? "通关后开放" : $"{End.Month} 月 {End.Day} 日截止";
 }
 
-// V59.6 Mall.xml, Fashion.xml, CreateRole.xml and Prop.xml, read-only.
+// V59.7 Mall.xml, Fashion.xml, CreateRole.xml and Prop.xml, read-only.
 // Keep the actual shelfTime for auditing. Some shelf rows predate this
 // rotation by years, so the guide only presents them from this patch onward.
 // Price is the configured cost, never a calculation from the discount label.
@@ -23,6 +23,7 @@ public static class EventMall
     private static readonly DateTimeOffset DecemberEnd = Beijing(2026,12,31,23,59,59);
     private static readonly DateTimeOffset ChristmasEnd = Beijing(2027,1,1,23,59,59);
     private static readonly DateTimeOffset RidingEnd = Beijing(2027,1,3,23,59,59);
+    private static readonly DateTimeOffset JanuaryEnd = Beijing(2027,1,31,23,59,59);
     private static readonly DateTimeOffset HolidayShelf = Beijing(2017,12,7,13,59,59);
     private static readonly DateTimeOffset ClassicShelf = Beijing(2014,12,29,16,43,11);
     private static readonly DateTimeOffset SpecialShelf = Beijing(2026,6,30,23,59,59);
@@ -30,6 +31,20 @@ public static class EventMall
 
     public static IReadOnlyList<EventMallEntry> All { get; } = Array.AsReadOnly<EventMallEntry>(
     [
+        new(807,"材料","幻响魔晶","通关噩梦魔音幽谷后可见",80,"点券",null,VisibleRoutineCatalog.NewYearPatch,DateTimeOffset.MaxValue,"仅展示。另可在游戏内用 1,000 竞技币兑换。"),
+        new(13504,"元旦超值礼包","多彩烟花礼包","七色烟花",12000,"灵魂",1,Beijing(2026,2,12,23,59,59),Beijing(2027,1,7,23,59,59),null),
+        new(13505,"元旦超值礼包","幻响魔晶礼包","幻响魔晶 ×10",700,"点券",3,Beijing(2024,10,3,23,59,59),Beijing(2027,1,7,23,59,59),null),
+        new(13506,"元旦超值礼包","2027元旦礼包","4 级暴击石、4 级幸运石各 ×1",2027,"点券",1,ClassicShelf,Beijing(2027,1,7,23,59,59),"付费商品，与活动页的免费礼包不同。"),
+        new(13507,"元旦超值礼包","幻梦果礼包","幻梦果 ×20",700,"点券",9,Beijing(2022,10,7,23,59,59),Beijing(2027,1,7,23,59,59),null),
+        new(13508,"元旦超值礼包","4级百变宝石袋","任选 1 颗 4 级宝石",2700,"点券",9,Beijing(2020,9,30,23,59,59),Beijing(2027,1,7,23,59,59),null),
+        new(13509,"元旦超值礼包","沙海遗风时装礼包","30 天时装",1890,"点券",9,Beijing(2024,4,25,23,59,59),Beijing(2027,1,7,23,59,59),null),
+        new(20947,"1 月限时商城","易·少阳盘礼包","防具镶嵌",32000,"点券",1,DecemberEnd,JanuaryEnd,null),
+        new(20948,"1 月限时商城","易·太阴盘礼包","武器镶嵌",32000,"点券",1,DecemberEnd,JanuaryEnd,null),
+        new(20949,"1 月限时商城","易·两仪盘礼包","饰品镶嵌",32000,"点券",1,DecemberEnd,JanuaryEnd,null),
+        new(20950,"1 月限时商城","3级百变宝石袋","任选 1 颗 3 级宝石",1500,"点券",27,DecemberEnd,JanuaryEnd,null),
+        new(20951,"1 月限时商城","彤鹤之羽","羽毛",16000,"点券",1,DecemberEnd,JanuaryEnd,null),
+        new(20952,"1 月限时商城","赤乌灵魄","材料",32000,"点券",3,DecemberEnd,JanuaryEnd,null),
+        new(20953,"1 月限时商城","莲珠礼包","一级百变莲珠袋 ×3",600,"点券",9,DecemberEnd,JanuaryEnd,null),
         new(13498,"超值礼包","馒头礼包","馒头 ×3",24000,"灵魂",1,ClassicShelf,DecemberEnd,null),
         new(13499,"超值礼包","熔炼石礼包","熔炼石 ×2",1440,"点券",1,Beijing(2023,1,21,23,59,59),DecemberEnd,null),
         new(13500,"超值礼包","3级强化石礼包","3级强化石 ×10",1800,"点券",9,Beijing(2024,2,14,23,59,59),DecemberEnd,null),
@@ -86,6 +101,8 @@ public static class EventMall
         if (now.At < Patch) return Array.Empty<EventMallEntry>();
         long second = now.At.ToUnixTimeSeconds();
         return All.Where(row => row.Start.ToUnixTimeSeconds() <= second && second <= row.End.ToUnixTimeSeconds() &&
+                      (row.Id is not (>=13504 and <=13509) || now.At>=VisibleRoutineCatalog.NewYearPatch) &&
+                      (row.Id is not (>=20947 and <=20953) || now.Day>=new DateOnly(2027,1,1)) &&
                       (row.Id!=30048 || now.At>=Beijing(2026,12,25,11)))
                   .ToList().AsReadOnly();
     }

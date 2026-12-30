@@ -385,6 +385,64 @@ class MaterialTests(unittest.TestCase):
             self.assertNotIn('completed',target_settle)
             self.assertEqual(calls[-1],(m.SPECIAL_REWARD,{'id':mid}))
             t.settle(r['runId'],lambda *_:self.fail('target settlement replay'))
+    def test_spiral_five_rounds_skip_mirrors_and_keep_one_bonus(self):
+        from collections import Counter
+        import time
+        ids = (110000001,110000006,110000011,110000016,110000021)
+        totals = Counter()
+        for n in range(5):
+            rows = [dict(id=i, count=1) for i in ids]
+            if n == 2:
+                rows.append(dict(id=105000010, count=2))
+            calls = []
+            def send(route, body):
+                calls.append(route)
+                if route == m.CREATE:
+                    return dict(code=200, drops=dict(id=body['mid'],copyId=1,newDrops=[]))
+                if route == m.SETTLE:
+                    return dict(code=200,add=dict(newEquips=[],newSouls=[],newPetCrystal=[],newFeatherInfo=[]))
+                if route == m.SPECIAL_REWARD:
+                    return dict(code=200,add=dict(items=rows,shows=list(reversed(rows)),
+                        newItem=[dict(id=i,count=600) for i in ids]))
+                return dict(code=200)
+            resources=dict(observedAt=int(time.time()*1000),values={},quotas=[
+                dict(id=2007,remaining=5-n,used=n,limit=5,period='daily',poolId='quota:2007')])
+            trial = m.MaterialTrial()
+            for mid in (2007,2008):
+                req = dict(request(), mapId=mid)
+                self.assertEqual(trial.begin(req,send,resources)['status'],'entered')
+                result = trial.settle(req['runId'],send)
+                self.assertEqual(result['status'],'confirmed')
+                self.assertFalse(result['partialDropDetails'])
+                self.assertEqual(len(result['drops']),0 if mid == 2007 else len(rows))
+                totals.update({r['itemId']:r['quantity'] for r in result['drops']})
+            self.assertEqual(calls.count(m.SPECIAL_REWARD),1)
+        self.assertEqual(totals, {**dict.fromkeys(ids,5),105000010:2})
+
+    def test_special_unmatched_hints_do_not_invent_grants_or_expose_fields(self):
+        item = dict(id=110000001,count=1)
+        for addition, reason in ((dict(shows=[dict(item,count=9)]),'display-mismatch'),
+                                 (dict(newItem=[dict(id=999,count=1)]),'stack-mismatch'),
+                                 (dict(privateField=[item]),'unknown-structure'),
+                                 (dict(equips=[None]),'invalid-row'),
+                                 (dict(horse=dict(id=9)),'other-category')):
+            events = []
+            trial = m.MaterialTrial(lambda event, **kw: events.append((event,kw)))
+            trial.drops = []
+            trial.add_grant(dict(items=[item],**addition),'special')
+            self.assertTrue(trial.unread_drops)
+            self.assertEqual([(r['itemId'],r['quantity']) for r in trial.drops],[(110000001,1)])
+            self.assertEqual(events,[('TrialGrantReview',dict(stage='special',reason=reason))])
+        self.assertEqual(m.decode_rewards(dict(shows=[item]), 'special'),(None,True))
+        self.assertEqual(m.decode_rewards(dict(items=None,feathers=None),'special'),(None,True))
+        self.assertFalse(m.decode_rewards(dict(items=[item],equips=None),'special')[1])
+        self.assertTrue(m.decode_rewards(dict(items=[dict(item,count=2)],newItem=[item]),'special')[1])
+        self.assertTrue(m.decode_rewards(dict(addItems=[item],addItem=dict(item,count=2)),'special')[1])
+        for projection in ('reward','special'):
+            rows, partial = m.decode_rewards(dict(addItems=[item],addItem=item,shows=[item]),projection)
+            self.assertFalse(partial)
+            self.assertEqual(rows[0]['quantity'],1)
+
     def test_spiral_bag_rejection_can_be_restarted_without_replaying_the_rejected_round(self):
         import time
         resources={'observedAt':int(time.time()*1000),'values':{},

@@ -30,6 +30,9 @@ def build(source):
     for table in (b'Prop.xml', b'Equipment.xml'):
         before = len(items)
         for key, row in tables[table].items():
+            if table == b'Equipment.xml' and items.get(str(key),'').startswith('声·幻响') and (
+                    row.findtext('name') or '').startswith('欲·幻响'):
+                items[str(key)] = row.findtext('name')
             if str(key) not in items:
                 name = row.findtext('name')
                 if not name:

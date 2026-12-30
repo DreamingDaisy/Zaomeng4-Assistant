@@ -13,6 +13,7 @@ import hmac
 import ipaddress
 import json
 import lzma
+import os
 import math
 import queue
 import re
@@ -71,37 +72,82 @@ class RequestTimeout(BackendError, TimeoutError):
 trace = lambda event, **details: None
 
 
-def trace_save_entry_rejection(reply):
-    if not isinstance(reply, dict):
-        trace("SaveEntryRejected", stage="save-entry", reason="InvalidReply")
-        return "InvalidReply"
+# Only interpret explicit denials. Never infer downtime from silence, status
+# numbers, an announcement in a successful response, or a future schedule.
+_MAINTENANCE = re.compile(
+    r'(?:^|[：:\s]|(?:游戏|服务器|系统|本服|全服|区服|服务端|官方)(?:目前|当前|现|暂时)?(?:正处于|处于|正在进行|正在|正)?)(?:正在进行|正在)?'
+    r'(?:(?:例行|临时)?(?:停机|停服|版本|系统)?(?:更新|升级)?维护(?:中|期间)?|(?:停服|停机)更新中?)'
+    r'(?=$|[！!。\s：:，,（(]|请|暂时|无法)'
+    r'|(?:服务器|本服|全服)(?:正在进行|正在)(?:版本更新|更新版本|更新)(?=$|[。！!\s])'
+    r'|\b(?:under(?:going)?\s+(?:scheduled\s+)?maintenance|maintenance\s+in\s+progress)\b')
+_NOT_ACTIVE = re.compile(
+    r'结束|维护完[成毕]|已完成|已恢复|已开服|维护后|维护前|取消|解除|已于|已在.*完成'
+    r'|计划|预告|公告|即将|将|明天|明日|预计|定于|可能|或|如果|假如|是否|疑似|检查|建议'
+    r'|无需|并非|并未|没有|非维护|未在|不在|不是|未处于|不处于|[?？]'
+    r'|\b(?:not|no|after|before|completed|ended|may|might|will|if|or|scheduled for)\b')
+_VERSION_ERROR = re.compile(
+    r'版本(?:号)?(?:过低|过旧|太低|太旧|错误|不符|不一致|不匹配|不兼容|已过期|验证失败|校验失败|有更新|已更新)'
+    r'|(?:请|需要|必须)(?:先|重新)?(?:更新|升级)(?:游戏|客户端)'
+    r'|\b(?:version mismatch|wrong version|version (?:is )?(?:too old|outdated|incompatible)|outdated client)\b')
+_NETWORK_ERROR = re.compile(r'网络(?:连接)?(?:异常|错误|失败|不可用|中断|超时)|连接超时|\bnetwork (?:error|unavailable)\b')
 
-    # Return fixed classifications. Error text may contain account identifiers.
-    fields = [value[:512].casefold() for key in ("error", "message", "msg", "reason")
-              if isinstance(value := reply.get(key), str) and value.strip()]
-    classifications = (
-        ("ClientVersion", ("版本过低", "版本过旧", "版本错误", "版本不符", "版本不一", "版本不匹配",
-                           "版本有更新", "版本已更新", "客户端版本", "游戏版本", "更新客户端", "请更新游戏",
-                           "client version", "version mismatch", "wrong version", "version too old")),
+
+def login_rejection_reason(reply):
+    if not isinstance(reply, dict):
+        return "InvalidReply"
+    code = reply.get("code")
+    if type(code) is not int or code == 200:
+        return "InvalidReply"
+    # Do not forward arbitrary error strings, even to local diagnostics.
+    fields = [value[:512].casefold().strip() for key in ("error", "message", "msg", "reason")
+              if isinstance(value := reply.get(key), str) and value.strip() and '<' not in value and '>' not in value]
+    clauses = [piece.strip() for field in fields for piece in re.split(r'[，,。!！;；\r\n]+', field) if piece.strip()]
+    if any(_MAINTENANCE.search(c) and not _NOT_ACTIVE.search(c) and c != '维护' for c in clauses):
+        return "Maintenance"
+    for label, markers in (
         ("ConcurrentSession", ("重复登录", "异地登录", "已在其他地方", "已经登录", "存档正在使用", "already logged in")),
         ("SessionExpired", ("登录已过期", "授权已过期", "会话已过期", "session expired", "login expired")),
         ("SaveUnavailable", ("存档不存在", "存档已封禁", "存档被封", "存档被冻结", "存档已锁定", "record not found")),
-        ("Maintenance", ("维护中", "停机维护", "under maintenance")),
-    )
-    reason = "UnclassifiedMessage" if fields else "NoMessage"
-    for label, markers in classifications:
+    ):
         if any(marker in field for field in fields for marker in markers):
-            reason = label
-            break
-    trace("SaveEntryRejected", stage="save-entry", code=reply.get("code"), reason=reason)
+            return label
+    if any(_VERSION_ERROR.search(c) and not re.search(r'无需|并非|并未|不是|不需要|可能|是否|如果|将于|即将|\bnot\b', c)
+           for c in clauses):
+        return "ClientVersion"
+    if any(_NETWORK_ERROR.search(c) and not re.search(r'检查|可能|是否|如果|或者|\bnot\b', c) for c in clauses):
+        return "Network"
+    return "UnclassifiedMessage" if fields else "NoMessage"
+
+
+def trace_save_entry_rejection(reply):
+    reason = login_rejection_reason(reply)
+    if isinstance(reply, dict):
+        trace("SaveEntryRejected", stage="save-entry", code=reply.get("code"), reason=reason)
+    else:
+        trace("SaveEntryRejected", stage="save-entry", reason=reason)
     return reason
+
+
+def reject_login(reply, stage, fallback):
+    reason = login_rejection_reason(reply)
+    code = reply.get("code") if isinstance(reply, dict) else None
+    trace("LoginRejected", stage=stage, code=code if type(code) is int else None, reason=reason)
+    if reason == "Maintenance":
+        raise BackendError("ServerMaintenance")
+    if reason == "Network":
+        raise BackendError("LoginNetworkError")
+    if reason == "ClientVersion" and stage != "handshake":
+        raise BackendError("EntryClientVersionRejected")
+    raise BackendError(fallback)
 
 
 def install_diagnostics():
     events = []
     lock = threading.Lock()
     started = time.monotonic()
-    path = Path(__file__).resolve().parent.parent / "UserData" / "Diagnostics" / "protocol-wire.json"
+    configured = Path(os.environ.get("DREAM_ASSISTANT_DATA_DIR", ""))
+    root = configured if configured.is_absolute() else Path(__file__).resolve().parent.parent / "UserData"
+    path = root / "Diagnostics" / "protocol-wire.json"
     def record(event, **details):
         item = {"event": event, "elapsedMs": int((time.monotonic()-started)*1000)}
         for name, value in details.items():
@@ -421,7 +467,7 @@ class PomeloConnection:
             if isinstance(result, BackendError):
                 raise result
             if not isinstance(result, dict) or result.get("code") != 200:
-                raise BackendError("HandshakeRejected")
+                reject_login(result, "handshake", "HandshakeRejected")
             system = result.get("sys")
             if not isinstance(system, dict):
                 raise BackendError("ProtocolInvalid")
@@ -604,7 +650,7 @@ def plain(value, maximum, required=True):
 
 def record_summaries(response):
     if not isinstance(response, dict) or response.get("code") != 200:
-        raise BackendError("GameAuthorizationRejected")
+        reject_login(response, "game-auth", "GameAuthorizationRejected")
     user = response.get("user")
     if not isinstance(user, dict) or not isinstance(user.get("records"), list) or len(user["records"]) > 100:
         raise BackendError("RecordsUnavailable")
@@ -696,6 +742,7 @@ class OfficialGameSession:
         self.delete_slots = ()
         self.login_protection = None
         self.scene_protection = None
+        self.entry_scene_protection = None
 
     def snapshot(self):
         connected = self.connection is not None and self.connection.connected and self.account is not None
@@ -724,6 +771,7 @@ class OfficialGameSession:
         self.delete_slots = ()
         self.login_protection = None
         self.scene_protection = None
+        self.entry_scene_protection = None
         if self.connection is not None:
             self.connection.close()
         self.connection, self.account = None, None
@@ -791,7 +839,7 @@ class OfficialGameSession:
             trace("Stage", stage=self.stage)
             endpoint = gate.request(ROUTE_GATE, {"uid": int(self.account["uid"])})
             if not isinstance(endpoint, dict) or endpoint.get("code") != 200:
-                raise BackendError("GatewayRejected")
+                reject_login(endpoint, "gate-query", "GatewayRejected")
             host, port = endpoint.get("host"), endpoint.get("port")
             # Connectors are trusted only as referrals from the pinned gate.
             # The connector performs the same pin check before sending token.
@@ -822,6 +870,7 @@ class OfficialGameSession:
                 flag = AUTH_OMITTED
         self.login_protection = flag
         self.scene_protection = None
+        self.entry_scene_protection = None
         rows = response["user"]["records"]
         self.delete_slots = tuple(s["slot"] for s in self.saves
                                   if self._deletable_record(s, rows[s["rid"]]))
@@ -945,7 +994,11 @@ class OfficialGameSession:
         if isinstance(result, dict) and result.get("code") == 200:
             return
         reason = trace_save_entry_rejection(result)
-        if reason != "ClientVersion" or type(result.get("code")) is not int:
+        if reason == "Maintenance":
+            raise BackendError("ServerMaintenance")
+        if reason == "Network":
+            raise BackendError("LoginNetworkError")
+        if reason != "ClientVersion":
             raise BackendError("EntryRejected")
         self.entry_version, self.entry_version_expires = None, 0
         if refresh_rejected:
@@ -976,7 +1029,7 @@ class OfficialGameSession:
             trace("Stage", stage=self.stage)
             scene = self.connection.request(ROUTE_SCENE, {})
             if not isinstance(scene, dict) or scene.get("code") != 200:
-                raise BackendError("SceneRejected")
+                reject_login(scene, "scene-entry", "SceneRejected")
             current = scene.get("curRecord")
             expected = self.identities.get(rid)
             if not expected or not isinstance(current, dict) or current.get("_id") != expected:
@@ -989,6 +1042,7 @@ class OfficialGameSession:
             # A new save cannot inherit a previous save's affirmative evidence.
             # Keep a restriction from this account if the new scene is sparse.
             flag = protection_flag(self.daily_scene['user'])
+            self.entry_scene_protection = flag
             if flag is not None or self._slot_protection() in ("clear", "default"):
                 self.scene_protection = flag
             self.resources = project_resources(scene, rid, int(time.time()*1000))
@@ -1050,11 +1104,12 @@ class OfficialGameSession:
                 raise BackendError('LeaveUnconfirmed')
             if reply['code'] != 200:
                 rejected = True
-                raise BackendError('EntryRejected')
+                reject_login(reply, 'daily-record-leave', 'EntryRejected')
             self.selected=None;self.daily_scene={};self.resources=None
             self._request_entry(connection, rid, version, refresh_rejected=True)
             scene=connection.request(ROUTE_SCENE,{})
-            if not isinstance(scene,dict) or scene.get('code')!=200:raise BackendError('SceneRejected')
+            if not isinstance(scene, dict) or scene.get('code') != 200:
+                reject_login(scene, "scene-reentry", "SceneRejected")
             current=scene.get('curRecord')
             if not isinstance(current,dict) or current.get('_id')!=expected:
                 self.disconnect()
@@ -1203,7 +1258,8 @@ class OfficialGameSession:
     def inventory_view(self):
         return self.inventory_actions.snapshot(self.selected, self.daily_scene["curRecord"],
                                                self.inventory_user(), self.verified_shop(),
-                                               account_status=self.inventory_status())
+                                               account_status=self.inventory_status(),
+                                               standard_operations=self._standard_inventory_operations())
 
     def _inventory_flags(self):
         record = self.daily_scene.get("curRecord")
@@ -1223,6 +1279,19 @@ class OfficialGameSession:
             trace("InventoryProjection", reason="UnavailableAccountField"
                   if flags[0] in (-1, None) else "InvalidSceneField")
         return status
+
+    def _standard_inventory_operations(self):
+        # V59.6: making, material synthesis and the regular shop have their
+        # own checks. A protected account is not a challenge on those actions.
+        # Never infer that scope from an anonymous bag or a new lock mid-run.
+        flags = self._inventory_flags()
+        if not flags or self.inventory_status() != "protected":
+            return False
+        login, scene = flags
+        entry = self.entry_scene_protection
+        if login in (2, "2"):
+            return entry in (None, 2, "2") and scene in (None, 2, "2")
+        return login is AUTH_OMITTED and entry in (2, "2") and scene in (2, "2")
 
     def inventory_user(self):
         # Keep point balances and other scene values separate from the account
@@ -1264,10 +1333,14 @@ class OfficialGameSession:
             self.capture_weekly()
         if isinstance(target, Exchange):
             self.capture_record(0.25, fields=("shopBuyNum",))
-            if self.verified_shop() is not None and target.goods not in self.verified_shop():
+            verified = self.verified_shop()
+            if (verified is None and target.goods == 2121) or (verified is not None and target.goods not in verified):
                 return result("stale", self.inventory_view())
+        status = self.inventory_status()
+        if isinstance(target, (Craft, Exchange)) and (status == "protected") != self.inventory_actions.protected:
+            return result("stale", self.inventory_view())
         if not still_available(target, self.daily_scene["curRecord"], self.inventory_user(),
-                               account_status=self.inventory_status()):
+                               account_status=status, standard_operations=self._standard_inventory_operations()):
             return result("stale", self.inventory_view())
 
         route, body = target.request()

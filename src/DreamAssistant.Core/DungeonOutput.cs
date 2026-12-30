@@ -2,7 +2,10 @@ namespace DreamAssistant.Core;
 
 public sealed class DungeonOutput
 {
-    public sealed record Line(string Text,bool Warning);
+    public sealed record Line(string Text,OutputTone Tone)
+    {
+        public bool Warning => Tone is OutputTone.Review or OutputTone.Error;
+    }
     private readonly List<MaterialRunRecord> stages=[];
     private int lastConfirmed;
     private Guid? batch;
@@ -22,11 +25,13 @@ public sealed class DungeonOutput
         string state=confirmed ? "结算成功" : record.Status=="rejected" ? "进入未获接受" : "结果未确认";
         var text=$"{record.MapName} · 第 {record.Round} 轮 · "+(record.DoNotClear?"不通关":"通关")+
             $" · {state} · {PointChargeText(record)}";
-        if(!confirmed) return new(text+(string.IsNullOrWhiteSpace(record.Reason)?"":"。"+record.Reason),true);
-        return new(text+"。"+Items([record]),NeedsReview(record));
+        if(!confirmed) return new(text+(string.IsNullOrWhiteSpace(record.Reason)?"":"。"+record.Reason),
+            !record.Attempted && record.Status=="rejected" && record.PointStatus=="free" ? OutputTone.Review : OutputTone.Error);
+        return new(text+"。"+Items([record]),SettlementTone(record));
     }
-    private static bool NeedsReview(MaterialRunRecord r)=>r.Drops==null || r.PartialDropDetails ||
-        r.PointStatus is "pending" or "unknown" or "mismatch";
+    private static OutputTone SettlementTone(MaterialRunRecord r) =>
+        r.PointStatus is "unknown" or "mismatch" ? OutputTone.Error :
+        r.Drops==null || r.PartialDropDetails || r.PointStatus=="pending" ? OutputTone.Review : OutputTone.Success;
 
     private static string Items(IEnumerable<MaterialRunRecord> records)
     {
@@ -34,7 +39,7 @@ public sealed class DungeonOutput
         var groups=records.SelectMany(r=>r.Drops??[]).GroupBy(d=>d.ItemId).ToArray();
         if(groups.Length==0)return missing?"掉落明细未读取。":"无物品掉落。";
         return "拾取 "+string.Join("、",groups.Select(g=>$"{g.First().DisplayName} × {g.Sum(i=>(long)i.Quantity)}"))+
-            (missing?"\n另有掉落明细未读取。":"");
+            (missing?"\n掉落明细待核，合计仅含已确认物品。":"");
     }
 
     // Journal writes include intermediate states. Emit each terminal phase before the next can fail.
@@ -56,7 +61,7 @@ public sealed class DungeonOutput
         if(stages.Count<2 || stages.Any(s=>s.BatchId!=run.BatchId || s.TaskId!=task.TaskId ||
             s.Round!=run.Round || !s.Confirmed))return null;
         return new($"{task.Name} · 第 {run.Round} 轮合计（含上面 {stages.Count} 个阶段） · "+Items(stages),
-            stages.Any(NeedsReview));
+            stages.Max(SettlementTone));
     }
 }
 

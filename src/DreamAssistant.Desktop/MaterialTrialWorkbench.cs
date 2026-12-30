@@ -83,13 +83,15 @@ public partial class MainWindow
         var current = VisibleRoutineCatalog.InSeason(plan, now);
         if (!current.Tasks.Any(t => t.Enabled) && plan.Tasks.FirstOrDefault(t => t.Enabled) is { } inactive &&
             VisibleRoutineCatalog.InactiveReason(inactive, now) is { } closed) return closed;
+        if (current.Tasks.FirstOrDefault(t => t.Enabled && HasInputErrors(t)) is { } invalid)
+            return $"请修正「{CostLabel(invalid)}」的标红参数。";
         if (DailyExecutionCatalog.PlanBlocker(current, now) is { } reason) return reason;
         if (AccountState.ResourceContext is null || AccountState.Account is null) return "请先登录并进入目标存档。";
         return EffectiveRecoveryState() switch
         {
             "entered" => "上次副本尚未完成结算，请先点击「断开并重登」核对结果。",
             "sync-required" => "上次运行结果待核实，请先点击「同步并解锁」或在账号页同步存档资源。",
-            _ => null
+            _ => EligibilityBlocker(current)
         };
     }
     private Action? refreshPageActions;
@@ -132,7 +134,7 @@ public partial class MainWindow
     private void RefreshFarmingStart(Button start)
     {
         var plan = FarmingPlan(Draft());
-        var blocker = CurrentPlanBlocker(plan);
+        var blocker = HasInputErrors(Draft()) ? "请修正当前关卡标红的参数。" : CurrentPlanBlocker(plan);
         start.IsEnabled = AccountState.SelectedSave is not null && blocker is null;
         start.ToolTip = blocker ?? "按当前地图、次数和间隔执行。";
     }
@@ -143,6 +145,7 @@ public partial class MainWindow
         var resolver = Badges;
         string? firstDeferred = null;
         bool runnable = false;
+        ExecutableDungeon? lastStage = null;
         HashSet<int>? projectedPassed = resolver.Data?.PassedMapIds is { } basePassed ? [.. basePassed] : null;
         foreach (var task in plan.Tasks.Where(t => t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)))
         {
@@ -162,6 +165,8 @@ public partial class MainWindow
                     firstDeferred ??= $"{map.Name} · {reason}";
                     continue;
                 }
+                if (map != null && lastStage != null && plan.Name.StartsWith("一键通关 · ", StringComparison.Ordinal))
+                    return $"第 {map.MapId} 关「{map.Name}」无法进入，{reason}。可将结束关卡改为第 {lastStage.MapId} 关「{lastStage.Name}」。";
                 return $"{map?.Name ?? TaskLabel(task)} · {reason}";
             }
             runnable = true;
@@ -170,11 +175,22 @@ public partial class MainWindow
             if (projectedPassed != null && task.Kind == "dungeon" && !task.Settings.DoNotClear &&
                 DungeonExecutionCatalog.Find(task) is { SpecialEntranceId: 0, ExecutionCategory: "standard", MapId: >= 1 and <= 66 } stage)
             {
+                lastStage = stage;
                 projectedPassed.Add(stage.MapId);
                 foreach (int next in stage.ContinuationMaps ?? []) projectedPassed.Add(next);
             }
         }
         return runnable ? null : firstDeferred;
+    }
+
+    private bool CheckPlanInputs(RoutinePlan plan)
+    {
+        if (validator.Validate(plan).FirstOrDefault() is not { } issue) return true;
+        string label = plan.Name;
+        for(int i=0;i<plan.Tasks.Count;i++)
+            if(issue.Path.StartsWith($"tasks[{i}]",StringComparison.Ordinal)) { label=CostLabel(plan.Tasks[i]);break; }
+        Notice($"「{label}」{issue.Message}");
+        return false;
     }
 
     private string CostLabel(TaskInstance task) => task.Kind == "dungeon"
@@ -185,9 +201,9 @@ public partial class MainWindow
         if (captureDirectory is not null || !EditsValid()) return null;
         var fullPlan = plan;
         plan = VisibleRoutineCatalog.InSeason(fullPlan, RoutineNow);
-        validator.RequireValid(plan);
+        plan.Tasks.RemoveAll(t => !t.Enabled);
         if (CurrentPlanBlocker(fullPlan) is { } blocker) { AppDialog.ShowMessage(this,"暂时无法启动",blocker);return null; }
-        if (EligibilityBlocker(plan) is { } reason) { Notice(reason); return null; }
+        if (!CheckPlanInputs(plan)) return null;
         var context=AccountState.ResourceContext!;var account=AccountState.Account!;
         var costs = PlanSafety.Preview(plan, CostLabel);
         if (costs != null && costs != confirmedCosts)
@@ -201,11 +217,13 @@ public partial class MainWindow
             review.ShowDialog();
             if (review.Choice != DialogChoice.Primary) return null;
             plan = VisibleRoutineCatalog.InSeason(fullPlan, RoutineNow);
+            plan.Tasks.RemoveAll(t => !t.Enabled);
+            if (!CheckPlanInputs(plan)) return null;
             if (context != AccountState.ResourceContext || !ReferenceEquals(profile, state.ActiveProfile) ||
                 !selected.SequenceEqual(plan.Tasks.Where(t => t.Enabled).Select(t => t.InstanceId)) ||
                 costs != PlanSafety.Preview(plan, CostLabel))
             { Notice("存档、活动档期或费用已变化，请重新确认。"); return null; }
-            if ((CurrentPlanBlocker(plan) ?? EligibilityBlocker(plan)) is { } changed)
+            if (CurrentPlanBlocker(plan) is { } changed)
             { Notice(changed); return null; }
         }
         materialLastContext=context;materialTrialActive=true;materialStopRequested=false;
@@ -221,7 +239,7 @@ public partial class MainWindow
                 record => {
                     MaterialJournal.Write(record);
                     materialRun=record;
-                    if(stages.Observe(record) is {} line)LogLocal(line.Text,line.Warning);
+                    if(stages.Observe(record) is {} line)LogLocal(line.Text,line.Tone);
                 },record=>ExecutionJournal.Write(record with { QuickSource=source,QuestScope=record.Tasks.Any(t=>t.DailySteps?.Any(s=>s.QuestReceipt!=null)==true) ? QuestReceipt.Scope(context.Save) : null }),dailyBackend:new LiveDailyBackend(accountAdapter,account,context.Save,()=>AccountState.ResourceContext==context,(flow,step,id,ct)=>ForumSignInWindow.RunAsync(this,BrowserFolder,flow,step,id,ct)),clock:()=>RoutineNow);
             planRunner.Changed += run =>
             {
@@ -229,12 +247,11 @@ public partial class MainWindow
                 var active=run.Tasks[run.TaskIndex];
                 if (active.DailySteps?.LastOrDefault() is {Status:not "pending"} latest && outputSteps.Add(latest.RunId))
                     AppendOutput($"{active.Name} · 第 {active.Attempts}/{active.Planned} 步 · "+ExecutionPresentation.StepLine(latest),
-                        latest.Status!="confirmed" && !DailyHistory.IsSkip(latest.Outcome) ||
-                        latest.PointStatus is "unknown" or "mismatch");
+                        ExecutionPresentation.StepTone(latest));
                 if(active.Kind=="dungeon" && stages.Summary(run) is {} recap)
-                    LogLocal(recap.Text,recap.Warning);
+                    LogLocal(recap.Text,recap.Tone);
                 if(rewards.Observe(run) is {} summary)
-                    LogLocal(summary.Text,active.Status is "uncertain" or "not-eligible" or "not-started" or "rejected" or "partial");
+                    LogLocal(summary.Text,summary.Tone);
                 RefreshMaterialIndicators();
             };
             LogLocal($"开始执行：{plan.Name}，共 {plan.Tasks.Count(t=>t.Enabled)} 项任务。");
@@ -243,7 +260,10 @@ public partial class MainWindow
             // task summary. Keep the batch recap for queues and quick ranges.
             if(result.Tasks.Count>1 || source?.Slot is 0 or -1 ||
                 (result.Reason!=null && result.Tasks[0].Status!="not-started"))
-                LogLocal($"{result.Name} · {ExecutionPresentation.Progress(result)} · 确认 {result.Confirmed} / 尝试 {result.Attempts} · {QuickCompletion.Duration(result)}。"+(result.Reason??""),result.Status is "uncertain" or "rejected" or "partial");
+            {
+                var counts=ExecutionPresentation.CheckedSteps(result) ?? $"确认 {result.Confirmed} / 尝试 {result.Attempts}";
+                LogLocal($"{result.Name} · {ExecutionPresentation.Progress(result)} · {counts} · {QuickCompletion.Duration(result)}。"+(result.Reason??""),ExecutionPresentation.RunTone(result));
+            }
             GameResourceReadback? final = null;
             bool backendDirty = accountAdapter.BackendRecoveryState != "idle";
             bool uncertainResult = result.Status == "uncertain" || result.Tasks.Any(task => task.Status == "uncertain");
@@ -254,7 +274,7 @@ public partial class MainWindow
                     // Clean preflight block before any gameplay submission; never lock out the session.
                     materialTrialNeedsReconnect = false;
                     if (result.Status is "rejected" or "stopped" && !string.IsNullOrWhiteSpace(result.Reason))
-                        ShowToast(result.Reason, "error");
+                        ShowToast(result.Reason, ExecutionPresentation.RunTone(result)==OutputTone.Error ? "error" : "info");
                 }
                 else if (result.EndedAt is {} end && !uncertainResult && !backendDirty)
                 {
@@ -402,8 +422,8 @@ public partial class MainWindow
         var (fill, ink) = status switch
         {
             "已完成" or "结算已确认" => ("SuccessTintBrush", "SuccessBrush"),
-            "未开始" or "未执行完成" or "结果未确认" => ("ErrorTintBrush", "ErrorBrush"),
-            "部分完成" => ("TintBrush", "WarningBrush"),
+            "未执行完成" or "结果未确认" => ("ErrorTintBrush", "ErrorBrush"),
+            "部分完成" or "待核实" or "未开始" => ("TintBrush", "WarningBrush"),
             "已停止" or "已跳过" => ("ElevatedBrush", "MutedBrush"),
             _ => ("TintBrush", "AccentBrush")
         };
@@ -457,9 +477,9 @@ public partial class MainWindow
         body.Children.Add(section);
     }
 
-    private TextBlock HistoryDetail(string value)
+    private TextBlock HistoryDetail(string value, OutputTone tone)
     {
-        var line = MonoText(value, 12, false, "TextBrush");
+        var line = MonoText(value, 12, false, OutputBrush(tone));
         line.LineHeight = 20;
         line.Margin = new(18, 4, 0, 5);
         return line;
@@ -488,10 +508,13 @@ public partial class MainWindow
             };
             bool skipped=run.Tasks.All(ExecutionPresentation.IsSkipped);
             if(skipped)status="已跳过";
+            else if(run.Status=="partial" && run.Confirmed==0 && run.Tasks.Count==1 &&
+                    ExecutionPresentation.MissingLivenessChecks(run)>0) status="待核实";
             var unit = run.Tasks.Any(t => t.Kind == "daily") ? "次操作" : "轮";
-            AddHistoryHeader(stack, run.Name, status, run.StartedAt, skipped
+            AddHistoryHeader(stack, run.Name, status, run.StartedAt,
+                ExecutionPresentation.CheckedSteps(run) ?? (skipped
                 ? $"已检查 {run.Tasks.Count} 项，未开始操作"
-                : $"共 {run.Tasks.Count} 项 · 尝试 {run.Attempts} {unit} · 确认成功 {run.Confirmed} {unit}",
+                : $"共 {run.Tasks.Count} 项 · 尝试 {run.Attempts} {unit} · 确认成功 {run.Confirmed} {unit}"),
                 run.EndedAt == null ? null : QuickCompletion.Duration(run));
             if(run.PointsSpent>0 || run.UnknownPointCharges>0)stack.Children.Add(MonoText($"已确认点券支出：{run.PointsSpent:N0}"+(run.UnknownPointCharges>0?$"；另有 {run.UnknownPointCharges} 次扣费未确认":""),12,false,run.UnknownPointCharges>0?"WarningBrush":"TextBrush"));
             foreach (var task in run.Tasks.Where(t=>run.Tasks.Count>1 || t.Name!=run.Name || t.Status!="completed" || t.Confirmed<t.Planned))
@@ -512,13 +535,16 @@ public partial class MainWindow
                 var steps=new StackPanel();
                 foreach(var step in ExecutionPresentation.VisibleDailySteps(task))
                 {
-                    steps.Children.Add(HistoryDetail(ExecutionPresentation.StepLine(step)));
+                    steps.Children.Add(HistoryDetail(ExecutionPresentation.StepLine(step), ExecutionPresentation.StepTone(step)));
                 }
                 stack.Children.Add(new Expander { Header=task.Name+" · 查看执行步骤",Content=steps,Margin=new Thickness(0,8,0,0) });
             }
             var detail = new StackPanel();
             foreach (var round in roundDetails)
-                detail.Children.Add(HistoryDetail(DungeonOutput.Describe(round).Text));
+            {
+                var line = DungeonOutput.Describe(round);
+                detail.Children.Add(HistoryDetail(line.Text, line.Tone));
+            }
             if (detail.Children.Count>0) stack.Children.Add(new Expander { Header="查看逐轮明细（最多保留最近 100 条阶段记录）",Content=detail,Margin=new Thickness(0,12,0,0) });
             var card=Card(stack);card.Margin=new Thickness(0,0,0,12);rows.Children.Add(card);
         }
@@ -536,7 +562,7 @@ public partial class MainWindow
                 AddRewards(stack, "本次拾取", r.Drops?.Select(drop => $"{drop.DisplayName} × {drop.Quantity}") ?? [],
                     r.Drops is null ? "此记录未保存掉落明细。" : "本次无物品掉落。");
                 if (r.PartialDropDetails && r.Drops is { Count: > 0 })
-                    stack.Children.Add(Text("另有掉落明细未读取。", 12, false, "WarningBrush"));
+                    stack.Children.Add(Text("掉落明细待核，合计仅含已确认物品。", 12, false, "WarningBrush"));
             }
             var card = Card(stack); card.Margin = new Thickness(0,0,0,12); rows.Children.Add(card);
         }

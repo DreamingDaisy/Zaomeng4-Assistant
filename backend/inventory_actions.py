@@ -18,6 +18,75 @@ from inventory_projection import CATALOG, bag_rows, project_bag, project_invento
 USE_ITEM = "scene.playerHandler.useItem1"
 SELL_EQUIPMENT = "scene.playerHandler.sellItem"
 DIRECT_USE = frozenset(CATALOG["directUse"])
+
+# Prop.xml -> Reward.xml, cross-checked against the recipe's actual role.
+# Only direct, one-scroll boxes with an unambiguous choice for all seven roles.
+# Other isUse=2 items may open a module or require an additional choice.
+_BOOK_ROLES = {
+    "孙悟空": 0, "悟空": 0, "唐三藏": 1, "唐僧": 1, "三藏": 1,
+    "猪八戒": 2, "八戒": 2, "沙悟净": 3, "沙僧": 3, "小白龙": 4, "白龙": 4,
+    "玉兔儿": 5, "玉兔": 5, "哪吒": 6,
+}
+ROLE_BOOKS = {
+    199000003: (119310001, 119320001, 119330001, 119340001, 119350001, 119360001, 119370001),
+    199000004: (119310002, 119320002, 119330002, 119340002, 119350002, 119360002, 119370002),
+    199000007: (119310004, 119320004, 119330004, 119340004, 119350004, 119360004, 119370004),
+    199000008: (119310005, 119320005, 119330005, 119340005, 119350005, 119360005, 119370005),
+    199000023: (119310007, 119320007, 119330007, 119340007, 119350007, 119360007, 119370007),
+    199000027: (119310008, 119320008, 119330008, 119340008, 119350008, 119360008, 119370008),
+    199000039: (119410001, 119420001, 119430001, 119440001, 119450001, 119460001, 119470001),
+    199000079: (119410004, 119420004, 119430004, 119440004, 119450004, 119460004, 119470004),
+    199000080: (119410005, 119420005, 119430005, 119440005, 119450005, 119460005, 119470005),
+    199000088: (119410005, 119420005, 119431005, 119441005, 119450005, 119460005, 119470005),
+    199000102: (119410007, 119420007, 119430007, 119440007, 119450007, 119460007, 119470007),
+    199000108: (119410005, 119421005, 119431005, 119441005, 119451005, 119461005, 119471005),
+    199000115: (119410008, 119420008, 119430008, 119440008, 119450008, 119460008, 119470008),
+    199000116: (119410008, 119421008, 119431008, 119441008, 119451008, 119461008, 119471008),
+    199000137: (119410010, 119420010, 119430010, 119440010, 119450010, 119460010, 119470010),
+    199000149: (119411005, 119421005, 119431005, 119441005, 119451005, 119461005, 119471005),
+    199000150: (119411008, 119421008, 119431008, 119441008, 119451008, 119461008, 119471008),
+    199000152: (119410011, 119420011, 119430011, 119440011, 119450011, 119460011, 119470011),
+    199000153: (119411011, 119421011, 119431011, 119441011, 119451011, 119461011, 119471011),
+    199000193: (119410012, 119420012, 119430012, 119440012, 119450012, 119460012, 119470012),
+    199000221: (119410015, 119420015, 119430015, 119440015, 119450015, 119460015, 119470015),
+    199000564: (119410018, 119420018, 119430018, 119440018, 119450018, 119460018, 119470018),
+    199000567: (119410019, 119420019, 119430019, 119440019, 119450019, 119460019, 119470019),
+    199000568: (119411019, 119421019, 119431019, 119441019, 119451019, 119461019, 119471019),
+    199000583: (119410021, 119420021, 119430021, 119440021, 119450021, 119460021, 119470021),
+    199000586: (119410022, 119420022, 119430022, 119440022, 119450022, 119460022, 119470022),
+    199000587: (119411022, 119421022, 119431022, 119441022, 119451022, 119461022, 119471022),
+    199000597: (119410024, 119420024, 119430024, 119440024, 119450024, 119460024, 119470024),
+    199000598: (119410025, 119420025, 119430025, 119440025, 119450025, 119460025, 119470025),
+    199000599: (119411025, 119421025, 119431025, 119441025, 119451025, 119461025, 119471025),
+    199000603: (119410027, 119420027, 119430027, 119440027, 119450027, 119460027, 119470027),
+    199000604: (119410028, 119420028, 119430028, 119440028, 119450028, 119460028, 119470028),
+    199000605: (119411028, 119421028, 119431028, 119441028, 119451028, 119461028, 119471028),
+    199000617: (119410030, 119420030, 119430030, 119440030, 119450030, 119460030, 119470030),
+    199000618: (119410031, 119420031, 119430031, 119440031, 119450031, 119460031, 119470031),
+    199000619: (119411031, 119421031, 119431031, 119441031, 119451031, 119461031, 119471031),
+    199000637: (119480037, 119490037, 119500037, 119510037, 119520037, 119530037, 119540037),
+    199000633: (119480033, 119490033, 119500033, 119510033, 119520033, 119530033, 119540033),
+    199000634: (119480034, 119500034, 119520034, 119540034, 119490035, 119510035, 119530035),
+    199000635: (119490034, 119510034, 119530034, 119480035, 119500035, 119520035, 119540035),
+}
+
+
+def book_choices(record, roles, item_id):
+    books = ROLE_BOOKS[item_id]
+    chosen = []
+    for key, label in zip(("p1", "p2"), roles):
+        role = record.get(key)
+        if key == "p2" and (role is None or role == {}):
+            return chosen
+        if not label or not isinstance(role, dict):
+            return []
+        index = _BOOK_ROLES.get(role["kindName"].strip())
+        if index is None:
+            return []
+        chosen.append(books[index])
+    return chosen
+
+
 FEATHER_GROUP = (1, 2, 3)
 # V59.6 Common.featherResolveQuality and SellItemMoreCmd.getQualitys.
 FEATHER_ALLOWED = (1, 2, 3, 4)
@@ -56,6 +125,8 @@ class InventoryTarget:
     original: dict | None = None
     player: int = 1
     roles: tuple = (None, None)
+    book_id: int | None = None
+    books_before: int = 0
     # Every new view rotates the action key. A different piece being sold
     # must not rotate the stable comparison token of this unchanged piece.
     members: frozenset | None = field(default=None, compare=False, repr=False)
@@ -323,8 +394,10 @@ class InventoryActions:
         self.targets = {}
         self.scope = None
         self.instances = {}
+        self.protected = False
 
-    def snapshot(self, rid, record, user, verified_shop=None, *, account_status=None):
+    def snapshot(self, rid, record, user, verified_shop=None, *, account_status=None,
+                 standard_operations=False):
         self.targets.clear()
         scope = (rid, record.get("_id"))
         previous = self.instances if self.scope == scope else {}
@@ -335,9 +408,14 @@ class InventoryActions:
         view["saleProtection"] = inventory_access(user, account_status)
         allowed = view["saleProtection"] in ("clear", "default")
         view["saleProtected"] = not allowed
+        self.protected = view["saleProtection"] == "protected"
+        # Only the authenticated session can attest these non-disposal actions.
+        standard = allowed or (self.protected and account_status == "protected" and standard_operations is True)
+        if standard and self.protected:
+            view["craftAndExchangeAvailable"] = True
         issue_companions(record, view, self.targets, disposal_allowed=allowed)
         view["westReward"] = west_reward.issue(record, user if isinstance(user,dict) else {}, view["saleProtected"], self.targets)
-        if allowed:
+        if standard:
             issue_exchanges(record, view, self.targets, verified_shop)
         if view["feathers"] and allowed:
             original = deepcopy(record["featherBag"])
@@ -359,7 +437,20 @@ class InventoryActions:
             for row in view["items"]["rows"]:
                 quantities[row["itemId"]] += row["quantity"]
             for row in view["items"]["rows"]:
-                if row["itemId"] in DIRECT_USE and use_unlocked(record,row["itemId"]):
+                item_id = row["itemId"]
+                if item_id in ROLE_BOOKS:
+                    books = book_choices(record, roles, item_id)
+                    if not books or not use_unlocked(record, item_id):
+                        continue
+                    for player, book_id in enumerate(books, 1):
+                        key = uuid4().hex
+                        if player == 1:
+                            row.update(actionKey=key, primaryRole=roles[0], primaryBookId=book_id)
+                        else:
+                            row.update(secondActionKey=key, secondRole=roles[1], secondBookId=book_id)
+                        self.targets[key] = InventoryTarget(False, item_id, quantities[item_id],
+                            player=player, roles=roles, book_id=book_id, books_before=quantities[book_id])
+                elif item_id in DIRECT_USE and use_unlocked(record,item_id):
                     key = uuid4().hex
                     row["actionKey"] = key
                     self.targets[key] = InventoryTarget(False, row["itemId"], quantities[row["itemId"]], roles=roles)
@@ -370,22 +461,23 @@ class InventoryActions:
                         row.update(secondRole=roles[1], secondActionKey=second)
                         self.targets[second] = InventoryTarget(False, row["itemId"], quantities[row["itemId"]],
                                                                player=2, roles=roles)
-        members = gear_members(record) if view["equipment"] is not None and allowed else None
+        members = gear_members(record) if view["equipment"] is not None and standard else None
         if members is not None:
             rows = bag_rows(record["equipsBag"])
             for row, raw in zip(view["equipment"]["rows"], rows, strict=True):
                 entity = entity_key(raw)
                 if entity and row["quantity"] == 1 and saleable_equipment(raw):
-                    key = uuid4().hex
-                    row["actionKey"] = key
                     target = InventoryTarget(True, row["itemId"], 1, entity, deepcopy(raw), members=members)
-                    self.targets[key] = target
+                    if allowed:
+                        key = uuid4().hex
+                        row["actionKey"] = key
+                        self.targets[key] = target
                     # Only the one-use action key can authorize a sale. Match unchanged
                     # instances between consecutive views without exporting entity IDs.
                     old, token = previous.get(entity, (None, None))
                     row["instanceToken"] = token if old == target else uuid4().hex
                     self.instances[entity] = (target, row["instanceToken"])
-        if allowed:
+        if standard:
             issue_crafts(record, view, self.targets)
         return view
 
@@ -406,7 +498,7 @@ def inventory_access(user, status):
     return status if status in ("clear", "default", "protected") else "unknown"
 
 
-def still_available(target, record, user, *, account_status=None):
+def still_available(target, record, user, *, account_status=None, standard_operations=False):
     # This decision is recomputed after rereading the same save, even if
     # the action key was issued while the account had no restriction.
     allowed = inventory_access(user, account_status) in ("clear", "default")
@@ -414,13 +506,22 @@ def still_available(target, record, user, *, account_status=None):
         return target.available(record, disposal_allowed=allowed)
     if isinstance(target, west_reward.Purchase):
         return target.available(record, user, not allowed)
-    if isinstance(target, (Exchange, Craft, Dismantle)):
+    if isinstance(target, (Exchange, Craft)):
+        standard = allowed or (account_status == "protected" and standard_operations is True)
+        return standard and target.available(record)
+    if isinstance(target, Dismantle):
         return allowed and target.available(record)
     if isinstance(target, FeatherGroup):
         return (allowed
                 and record.get("featherBag") == target.original
                 and bool(feather_candidates(project_feather_bag(record.get("featherBag")), target.qualities)))
     if not target.equipment:
+        if target.item_id in ROLE_BOOKS:
+            choices = book_choices(record, item_roles(record), target.item_id)
+            if (target.player not in (1, 2) or len(choices) < target.player or
+                    choices[target.player-1] != target.book_id or
+                    matching_quantity(record, target.book_id) != target.books_before):
+                return False
         return (use_unlocked(record,target.item_id) and item_roles(record) == target.roles and
                 matching_quantity(record, target.item_id) == target.quantity)
     rows = bag_rows(record.get("equipsBag"))
@@ -476,5 +577,7 @@ def change_observed(target, record):
         return (original is not None and original["capacity"] == bag["capacity"] and
                 [r for r in original["rows"] if r["qualityCode"] not in target.qualities] == bag["rows"])
     if not target.equipment:
+        if target.book_id is not None and matching_quantity(record, target.book_id) != target.books_before + 1:
+            return False
         return matching_quantity(record, target.item_id) == target.quantity - 1
     return removed_one(record, target.members, target.entity, target.item_id)

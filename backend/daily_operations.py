@@ -322,17 +322,20 @@ def secret(j):
     # ShopChildMediator.backBuySecret (34395) replaces the stall board.
     # It is state, not an unidentified second grant alongside addItem.
     receipt = {k:v for k,v in reply.items() if k not in ('stallData','blackMarket')}
+    issues = set()
     if has_rewards(receipt):
-        granted,partial=decode_rewards(receipt)
+        granted,partial=decode_rewards(receipt,'client',issues=issues)
     elif 'itemId' in reply and 'itemNum' in reply:
-        granted,partial=decode_rewards(receipt,'dice')
+        granted,partial=decode_rewards(receipt,'dice',issues=issues)
     else:
         granted,partial=None,False
     label=f"{quote['name']} × {count}"
     if granted and len(granted)==1 and granted[0]['itemId']==item and granted[0]['quantity']==count:
         j.secret_pending=False
         j.reward_parts.append(granted)
-        if partial:j.unknown_rewards+=1
+        if partial:
+            j.unknown_rewards+=1
+            j.review_rewards(issues, 'shop')
         j.details.append(f'商品回执已确认 {label}，未另计背包变化。')
         return
     # Reuse a same-save wallet readback if act already performed one.
@@ -644,6 +647,44 @@ def time_reset(j):
         j.details.append('重置回执与请求不符，请在游戏内核对，未重试。')
         raise Uncertain() from exc
 
+def new_year_claim(j, op, now):
+    from daily_status import new_year_id, new_year_status, new_year_effects
+    from resource_projection import free_item_slots, wire_uint
+    ctx = j.ctx
+    state = new_year_status(ctx, op, now, ctx.session.activity_windows)
+    if state['state'] == 'completed':
+        raise Condition('AlreadyCompleted', detail=state['detail'])
+    if state['state'] != 'available':
+        raise Condition('StateUnverified', detail=state['detail'])
+    gift = op == 'newyear-gift'
+    active = new_year_id(op, now)
+    if gift:
+        free = free_item_slots(ctx.record)
+        if free is None or free < 1:
+            raise Condition('ConditionNotMet',detail='元旦礼包需要至少 1 个已核实的道具空格，未领取。')
+    # V59.7 ActivityChildView and MoreBuffView use the free activity
+    # path. Neither the store SKU nor a client-supplied ID is accepted.
+    rid = ctx.record['_id']
+    reply = j.act('scene.playerHandler.rewardGiftByFree',dict(activeId=active,pNum=1))
+    valid = (ctx.record.get('_id') == rid and
+             ('activeId' not in reply or wire_uint(reply['activeId']) == active) and
+             not any(reply.get(k) for k in ('consume','removeItems','costGem','pointTicket','error')))
+    if gift:
+        valid = valid and wire_uint(reply.get('propId')) == 199000337 and not reply.get('buffs')
+    else:
+        valid = valid and not reply.get('propId') and new_year_effects(reply,now) == 3
+    if not valid:
+        j.details.append('元旦福利回执未能核实，请在游戏内核对，未重复提交。')
+        raise Uncertain()
+    if not hasattr(ctx.session, 'confirmed_holiday_gifts'):
+        ctx.session.confirmed_holiday_gifts = set()
+    ctx.session.confirmed_holiday_gifts.add((rid,active))
+    if gift:
+        j.read_rewards({'items':[dict(id=199000337,count=1)]})
+    else:
+        j.details.append('已核实元旦三项加成，普通周末加成单独记录。')
+
+
 def free_event(j, op):
     from activity_calendar import blocked, YX_START, YX_DAYS
     from daily_status import claim_mark, sign_observation, gift_observation
@@ -651,6 +692,8 @@ def free_event(j, op):
     condition = blocked(j.ctx.session.activity_windows, op, now)
     if condition:
         raise Condition(condition[0], detail=condition[1])
+    if op in ('newyear-gift','newyear-double'):
+        return new_year_claim(j,op,now)
     record = j.ctx.record
     if op == 'yunxiao-sign':
         # ItemNode.updateView: signed 0 today, 1 makeup, 2 disabled.
@@ -764,7 +807,7 @@ def roll_dice(j, op, first):
 
 def build(j,op):
     count=j.options['count']
-    if op in ('yunxiao-sign', 'christmas-gift'):
+    if op in ('yunxiao-sign', 'christmas-gift', 'newyear-gift', 'newyear-double'):
         j.add(j.definition['name'], lambda: free_event(j, op))
         return
     if op=='survival':

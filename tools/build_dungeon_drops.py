@@ -175,7 +175,14 @@ def build(source):
     maps[1014] = preview(['圣诞活动道具', '礼盒材料'])
     maps[0] = preview(['净化魔气进度奖励'], note='挑战期已结束。')
 
+    # Keep room and sweep pools distinct, including repetitions and empty
+    # waves. Do not turn the pool count into a guaranteed amount of loot.
+    def mount_pools(table, ids):
+        return {mid: tables[table][mid].findtext('dropId') for mid in ids if mid in tables[table]}
+
     data = dict(sourceSha256=hashlib.sha256(source).hexdigest(),
+                mountRooms=mount_pools('Dungeon', [2044,2045,2047,2048,2134,*range(2095,2110,2),*range(2128,2132)]),
+                mountSweeps=mount_pools('Sweep', [2044,*range(2094,2109,2)]),
                 maps=dict(sorted(maps.items())), controls=dict(sorted(controls.items())))
     path = ROOT / 'src/DreamAssistant.Core/Data/dungeon-drops.json'
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')

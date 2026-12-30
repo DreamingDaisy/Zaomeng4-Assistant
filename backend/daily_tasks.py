@@ -1,14 +1,13 @@
 """Fixed, source-audited free claims. No caller-supplied route or payload.
 
-The original batch and shortcut liveness flows differ (15 vs 17 tasks).
-Keep the two bindings separate. Replies and grants never reach disk.
+Both liveness bindings check the same 17 tasks and seven chests. Replies and grants never reach disk.
 """
 from collections import OrderedDict
 import copy
 import json
 import uuid
 from pathlib import Path
-from reward_decoding import decode_rewards
+from reward_decoding import decode_rewards, review_grant
 
 FLOWS={r['key']:r for r in json.loads(Path(__file__).with_name('daily-workflows.json').read_text(encoding='utf-8'))}
 
@@ -159,10 +158,22 @@ class DailyTasks:
                     if hasattr(session, 'capture_record'):
                         session.capture_record(fields=('liveness',))
                 self.uncertain=True
-                from daily_conditions import liveness_condition
-                condition=liveness_condition(spec,session.daily_scene.get('curRecord',{}).get('liveness'))
+                from daily_conditions import liveness_condition, has_liveness_data
+                state=session.daily_scene.get('curRecord',{}).get('liveness')
+                condition=liveness_condition(spec,state)
                 if condition:
-                    result.update(status='rejected',code=0,outcome=condition[0],detail=condition[1])
+                    outcome,detail=condition
+                    # Only skip a preflight with no request. Transport failures,
+                    # uncertain receipts and a wholly unreadable ledger still stop.
+                    if outcome=='ConditionNotMet':
+                        detail=spec['name']+'：'+detail+'已跳过此项。'
+                        outcome='LivenessSkipped'
+                    elif outcome=='StateUnverified' and has_liveness_data(state):
+                        # Keep the missing condition visible in the journal. Only
+                        # independent remaining rows can proceed without a claim.
+                        result['continueLiveness']=True
+                        detail=spec['name']+'：'+detail
+                    result.update(status='rejected',code=0,outcome=outcome,detail=detail)
                     self.next_step+=1;self.uncertain=False
                     return copy.deepcopy(result)
             reply=send(spec['route'],copy.deepcopy(spec['body']))
@@ -211,8 +222,15 @@ class DailyTasks:
                 value=reply.get(field)
                 if value is not None:self.trace('DailyRewardShape',stage=field,format=type(value).__name__,count=len(value) if isinstance(value,(list,dict)) else 0)
         if result['status']=='confirmed':
-            result['rewards'], partial = decode_rewards(reply, spec['projection'])
-            if partial and result['rewards']:
-                result.update(unknownRewardParts=1, partialDropDetails=True)
+            projection = spec['projection']
+            issues = set()
+            result['rewards'], partial = decode_rewards(
+                reply, 'client' if projection == 'reward' else projection, issues=issues)
+            if partial:
+                detail = review_grant(issues, self.trace, key)
+                # A missing subtotal already travels as null. Keep its minimal
+                # wire shape and let the runner count it once, as before.
+                if result['rewards']:
+                    result.update(unknownRewardParts=1, partialDropDetails=True, detail=detail)
         self.next_step+=1;self.uncertain=False
         return copy.deepcopy(result)

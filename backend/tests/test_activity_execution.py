@@ -27,7 +27,7 @@ class ActivityTests(unittest.TestCase):
     def test_all_25_source_bindings_all_alternatives_and_both_modes(self):
         entries=[e for e in m.SPECIAL_ENTRANCES.values() if e['kind']=='activity']
         self.assertEqual(len(entries),25)
-        self.assertEqual(len(m.SUPPORTED_MAPS-{0}),319)
+        self.assertEqual(len(m.SUPPORTED_MAPS-{0}),320)
         expected={369433508:[2090],370598923:[2089],371119356:[2033,2057],369540338:[2083,2084],371179537:[2035],371299709:[1014],369433509:[2121]}
         for c,ids in expected.items():self.assertEqual(m.SPECIAL_ENTRANCES[c]['phases'],ids)
         for e in entries:
@@ -50,6 +50,32 @@ class ActivityTests(unittest.TestCase):
                     drops={d['itemId']:d['quantity'] for d in result['drops']}
                     self.assertEqual(drops,{143100005:1,102000015:2,181000001:1,**({103000015:3} if claim else {})})
                     self.assertEqual(trial.settle(req['runId'],lambda *_:self.fail('replayed')),result)
+
+    def test_activity_grants_match_stacks_but_do_not_guess_unknown_items(self):
+        covered=set()
+        for e in m.SPECIAL_ENTRANCES.values():
+            if e['kind']!='activity' or e['dynamic']:
+                continue
+            for mid in e['phases']:
+                activity=m.MAP_RULES.get(mid,{}).get('activityReward')
+                if not activity or activity in covered:
+                    continue
+                covered.add(activity)
+                for valid in (True, False):
+                    calls=[];send=peer(calls);trial=m.MaterialTrial()
+                    def reply(route, body):
+                        data=send(route,body)
+                        if 'items' in data:
+                            data.update(equips=None, shows=data['items'],
+                                        add=dict(newItem=[dict(id=103000015 if valid else 77,count=900)]))
+                        return data
+                    req=request(e['controlId'],mid,False)
+                    self.assertEqual(trial.begin(req,reply,resources())['status'],'entered')
+                    result=trial.settle(req['runId'],reply)
+                    self.assertEqual(result['status'],'confirmed')
+                    self.assertEqual(result['partialDropDetails'],not valid)
+                    self.assertEqual({r['itemId']:r['quantity'] for r in result['drops']}[103000015],3)
+        self.assertEqual(covered,{'dump','treasure','gu-cang','xian-jin'})
 
     def test_all_activity_pairs_are_bound_not_independent_phase_chains(self):
         for control,ids in [(371119356,[2057,2033]),(369540338,[2084,2083]),(371392572,[2165,2164]),(372052359,[2157,2156])]:

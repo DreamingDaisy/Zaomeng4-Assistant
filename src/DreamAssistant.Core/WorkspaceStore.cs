@@ -17,16 +17,22 @@ public sealed class WorkspaceStore(string directory, Catalog catalog)
     }
     public WorkspaceState Load()
     {
+        RecoveryNotice = null;
         if (!File.Exists(FilePath) && !File.Exists(BackupPath)) return WorkspaceState.Create(catalog);
         try { return ReadState(FilePath); }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException)
         {
             if (!File.Exists(BackupPath)) throw new InvalidDataException("本地配置无法读取，已保留原文件。可关闭程序后检查 UserData 文件夹。", ex);
-            var backup = ReadState(BackupPath);
+            WorkspaceState backup;
+            try { backup = ReadState(BackupPath); }
+            catch (Exception error) when (error is JsonException or InvalidDataException or IOException)
+            {
+                throw new InvalidDataException("配置和上次备份都无法读取，两个文件均已保留。请检查当前数据目录。", error);
+            }
             var damaged = FilePath + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff");
             if (File.Exists(FilePath)) File.Copy(FilePath, damaged, false);
             AtomicWrite(FilePath, backup, preserveBackup: false);
-            RecoveryNotice = "已从上次备份恢复配置；原文件已另存，未丢弃。";
+            RecoveryNotice = "已从上次备份恢复配置。原文件如有损坏已另存。";
             return backup;
         }
     }
@@ -66,7 +72,10 @@ public sealed class WorkspaceStore(string directory, Catalog catalog)
         validator.RequireValid(plan);
         if (string.Equals(Path.GetFullPath(path), FilePath, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFullPath(path), BackupPath, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("导出文件不能覆盖工作区配置或备份，请选择其他文件名。");
-        File.WriteAllText(path, JsonSerializer.Serialize(plan, JsonFormat.Options));
+        var content = JsonSerializer.SerializeToUtf8Bytes(plan, JsonFormat.Options);
+        if (content.Length > 1_000_000)
+            throw new InvalidDataException("方案超过 1 MB，请拆分后再导出。原文件未修改。");
+        File.WriteAllBytes(path, content);
     }
     public RoutinePlan ImportPlan(string path) => ImportPlan(path, out _);
 

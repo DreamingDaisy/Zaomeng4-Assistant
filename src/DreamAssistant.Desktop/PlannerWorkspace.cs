@@ -246,7 +246,19 @@ public partial class MainWindow
             bool localSurvival = DailyExecutionCatalog.IsLocalSurvival(task);
             var on = new CheckBox { IsChecked = !localSurvival && task.Enabled, IsEnabled = !localSurvival,
                 VerticalAlignment = VerticalAlignment.Center, ToolTip = localSurvival ? "请在生存大冒险页使用今日免费答题" : "勾选此任务" };
-            on.Click += (_, _) => { if (!EditsValid()) { on.IsChecked = task.Enabled; return; } task.Enabled = on.IsChecked == true; MarkDirty(); RefreshTasks(); };
+            on.Click += (_, _) =>
+            {
+                if (on.IsChecked == false && inputErrors.Count > 0 &&
+                    inputErrors.All(k => k.StartsWith(task.InstanceId + ".", StringComparison.Ordinal)))
+                {
+                    inputErrors.Clear();
+                    ShowToast("该任务已取消勾选，未保存的无效输入已恢复为上次有效值。", "success");
+                }
+                if (!EditsValid()) { on.IsChecked = task.Enabled; return; }
+                task.Enabled = on.IsChecked == true;
+                MarkDirty();
+                RefreshTasks();
+            };
             Add(header, on, 1);
             var labels = new StackPanel { Margin = new Thickness(0, 2, 10, 2), VerticalAlignment = VerticalAlignment.Center };
             var heading = new WrapPanel();
@@ -449,7 +461,7 @@ public partial class MainWindow
                 };
                 input = choice;
             }
-            else input = NumberEditor(task.Values[field.Key], task.InstanceId + "." + field.Key, value => { task.Values[field.Key] = value; Edited(); }, trackDirty: false);
+            else input = NumberEditor(task.Values[field.Key], task.InstanceId + "." + field.Key, value => { task.Values[field.Key] = value; Edited(); }, trackDirty: false, maximum: field.Key=="count" ? 10000 : int.MaxValue, owner: task);
             if(field.Key=="count" && input is FrameworkElement editor)
             {
                 repeat=editor;editor.IsEnabled=!DailyExecutionCatalog.FixedRounds(task);
@@ -498,8 +510,8 @@ public partial class MainWindow
         }
         var modeIds = new[] { "fixed", "available", "manual" };
         var mode = new ComboBox { ItemsSource = new[] { "固定次数", "按可用次数 / 资源", "持续刷取，手动停止" }, SelectedIndex = Array.IndexOf(modeIds, settings.RepeatMode) };
-        mode.SelectionChanged += (_, _) => { if (mode.SelectedIndex < 0) return; if (!EditsValid()) { mode.SelectedIndex = Array.IndexOf(modeIds, settings.RepeatMode); return; } settings.RepeatMode = modeIds[mode.SelectedIndex]; Edited(); RefreshTasks(); };
-        var repeat = NumberEditor(settings.RepeatCount, task.InstanceId + ".repeat", value => { settings.RepeatCount = value; Edited(); }, trackDirty: false);
+        mode.SelectionChanged += (_, _) => { if (mode.SelectedIndex < 0) return; if (!CanChangeRepeat(task, mode.SelectedIndex)) { mode.SelectedIndex = Array.IndexOf(modeIds, settings.RepeatMode); return; } settings.RepeatMode = modeIds[mode.SelectedIndex]; Edited(); RefreshTasks(); };
+        var repeat = NumberEditor(settings.RepeatCount, task.InstanceId + ".repeat", value => { settings.RepeatCount = value; Edited(); }, trackDirty: false, maximum: 10000, owner: task);
         repeat.IsEnabled = settings.RepeatMode == "fixed";
         panel.Children.Add(FormGrid([Field("重复方式", mode), Field("计划次数（固定次数时生效）", repeat)]));
         var switches = new WrapPanel { Margin = new Thickness(0, 2, 0, 15) };
@@ -521,7 +533,7 @@ public partial class MainWindow
         panel.Children.Add(price);
         panel.Children.Add(FormGrid([
             Field("结算间隔 ms", SettlementEditor(task, DungeonExecutionCatalog.Find(task), Edited, trackDirty: false)),
-            Field("轮间等待 ms", NumberEditor(settings.BetweenRoundsMs, task.InstanceId + ".between", value => { settings.BetweenRoundsMs = value; Edited(); }, 0, false))
+            Field("轮间等待 ms", NumberEditor(settings.BetweenRoundsMs, task.InstanceId + ".between", value => { settings.BetweenRoundsMs = value; Edited(); }, 0, false, 60000, task))
         ]));
         var resources = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         var budget = Field("本任务点券支出上限", NumberEditor(settings.PointBudget, task.InstanceId + ".points", value => { settings.PointBudget = value; Edited(); }, 0, false));

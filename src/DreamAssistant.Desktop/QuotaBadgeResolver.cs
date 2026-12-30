@@ -123,8 +123,9 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
         if (live?.State == "closed") return Event(live);
         var recorded = FeatureQuota(feature) ?? MapQuota(map.MapId, map);
         // A newer missing/conflicting ledger must not revive an older 5/5 badge.
-        quota = map.MapId == 2173 && Data is { IsOfficialSession: true } &&
-                (recorded == null && Data.ObservedAt >= EventsAt || live?.State == "unknown" && EventsAt > Data.ObservedAt)
+        quota = map.MapId == 2173 && Data != null &&
+                (Data.IsOfficialSession && recorded == null && Data.ObservedAt >= EventsAt ||
+                 live?.State == "unknown" && EventsAt >= Data.ObservedAt)
             ? new("周次数待核实", "muted", live?.State == "unknown" ? live.Detail : "请同步当前存档的本周奖励记录。")
             : EventQuota(live, recorded);
         if (Data == null) return quota;
@@ -136,7 +137,8 @@ internal readonly record struct QuotaBadgeResolver(GameResourceReadback? Data,
 
     private BadgeInfo? FeatureLock(string key) => Lock(MapEligibilityCatalog.CheckFeature(key, Data));
 
-    private BadgeInfo? Lock(MapEligibilityResult result) => result.Allowed ? null : result.Code switch
+    private BadgeInfo? Lock(MapEligibilityResult result) => result.Allowed ? null : !result.Verified
+        ? new("条件待核实", "locked", result.Detail + "请先同步存档资源。") : result.Code switch
     {
         "LevelNotMet" => new(result.Detail ?? "等级不足", "locked", $"等级不足（当前 Lv.{Data?.PlayerLevel}，{result.Detail}）"),
         "StageLocked" or "PrerequisiteNotMet" => new("未解锁", "locked", result.Detail),

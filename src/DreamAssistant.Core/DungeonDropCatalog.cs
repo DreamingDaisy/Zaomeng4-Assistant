@@ -10,16 +10,43 @@ public sealed record DungeonDropPreview(
 public static class DungeonDropCatalog
 {
     private sealed record Catalog(
+        [property: JsonPropertyName("mountRooms")] Dictionary<int,string> MountRooms,
+        [property: JsonPropertyName("mountSweeps")] Dictionary<int,string> MountSweeps,
         [property: JsonPropertyName("maps")] Dictionary<int, DungeonDropPreview> Maps,
         [property: JsonPropertyName("controls")] Dictionary<uint, DungeonDropPreview> Controls);
 
     private static readonly Catalog Drops = LocalGameTables.Read<Catalog>("dungeon-drops");
 
+    // V59.7 adjusts stage rolls and sweep rolls separately. Only confirmed
+    // inventory changes count as income. Some rolls belong to later rooms.
+    public static string? EventNote(ExecutableDungeon? route, RoutineMoment now)
+    {
+        if (route is not { ExecutionCategory: "mount" } || now.Beijing < VisibleRoutineCatalog.NewYearPatch)
+            return BeastInvasion.ForRoute(route,now);
+        if (!DungeonExecutionCatalog.Maps.Any(m => m.ControlId == route.ControlId && m.MapId == route.MapId &&
+                m.ExecutionCategory == "mount" && m.SpecialEntranceId == route.SpecialEntranceId)) return null;
+        static bool Contains(Dictionary<int,string> table,int id,string group) =>
+            table.TryGetValue(id,out var rolls) && rolls.Split(',', ';').Contains(group);
+        bool Both(int room,string group) => Contains(Drops.MountRooms,room,group) &&
+            Contains(Drops.MountSweeps,route.MapId,group);
+        return route.MapId switch
+        {
+            2044 when Both(2044,"2092") && now.Day <= new DateOnly(2027,2,17) &&
+                (now.Calendar?.Open("glacier-boost",now) ?? true) =>
+                "悲鸣冰川 · 至 2 月 17 日，炎晶、木晶、沙晶、瑰晶掉落增加，扫荡表同步调整。数量以实际拾取为准。",
+            2094 or 2096 or 2098 or 2100 or 2102 or 2104 or 2106 or 2108
+                when Both(route.MapId+1, route.MapId<=2100 ? "2095" : "2096") =>
+                "本层首领掉落和扫荡表已调整。仅统计实得骑装材料，不保证额外数量。",
+            >=2128 and <=2131 when Contains(Drops.MountRooms,route.MapId,"2154") => "本层骑装材料掉落表已调整。数量以实际拾取为准。",
+            _ => null
+        };
+    }
+
     public static DungeonDropPreview? Find(ExecutableDungeon? route) => route is null ? null :
         Drops.Controls.GetValueOrDefault(route.ControlId) ?? Drops.Maps.GetValueOrDefault(route.MapId);
 }
 
-// V59.6 DungeonActivity.xml specifies encounter rates, not guaranteed drops.
+// V59.7 DungeonActivity.xml specifies encounter rates, not guaranteed drops.
 // Activity 560 reuses a historical start date. This rotation began on the
 // December 24 update and uses the January 20 cutoff in the client calendar.
 public static class BeastInvasion
@@ -36,7 +63,7 @@ public static class BeastInvasion
         (10, [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]),
         (10, [65, 66, 400, 410, 420, 430, 440, 450, 500, 501, 502, 503]),
         (10, [504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515]),
-        (10, [600, 601, 602]),
+        (10, [600, 601, 602, 603]),
     }.SelectMany(group => group.Maps.Select(id => (Id: id, Percent: group.Percent)))
         .ToDictionary(row => row.Id, row => row.Percent);
 

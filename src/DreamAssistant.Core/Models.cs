@@ -28,7 +28,7 @@ public sealed class Catalog
     // button inventory unchanged and resolve saved plans via the operation table.
     public ButtonDefinition? FindButton(string id)
     {
-        if (id is "EVENT-1465" or "EVENT-1468")
+        if (id is "EVENT-1465" or "EVENT-1468" or "EVENT-1471" or "EVENT-1472")
         {
             var spec = DailyExecutionCatalog.Definitions.Single(d => d.Kind == "action" && d.DefinitionId == id);
             return new() { Id = id, Name = spec.Name, OriginalPath = ["活动日常"], ExecutionAvailable = true };
