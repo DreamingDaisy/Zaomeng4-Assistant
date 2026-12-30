@@ -16,7 +16,7 @@
 
 ---
 
-[查看版本公告](docs/RELEASE_NOTES.md) · [公告窗口预览](docs/images/release-notice.png)
+[查看版本公告](docs/RELEASE_NOTES.md)
 
 ## 界面预览
 
