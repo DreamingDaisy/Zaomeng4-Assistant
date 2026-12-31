@@ -389,7 +389,7 @@ public partial class MainWindow
 
     private void ShowUpdateAvailableDialog(ReleaseUpdate release,bool downloaded)
     {
-        var dialog=new AppDialog(this,"发现新版本",Math.Min(600,SystemParameters.WorkArea.Width));
+        var dialog=new AppDialog(this,"发现新版本",600);
         var header=new WrapPanel();
         header.Children.Add(Text($"v{ReleaseUpdate.Current}  →  v{release.Version}",18,true));
         var badge=Pill(Text("发现新版本",12,true,"AccentBrush"));
@@ -467,7 +467,7 @@ public partial class MainWindow
         }
         var page=ReleaseUpdate.ReleasePageUri(repository,release?.Version);
         var direct=release==null?null:ReleaseUpdate.DirectDownloadUri(release);
-        var dialog=new AppDialog(this,title,Math.Min(580,SystemParameters.WorkArea.Width));
+        var dialog=new AppDialog(this,title,580);
         dialog.Body.Children.Add(Pill(Text("自动更新未完成",12,true,"ErrorBrush"),"ErrorTintBrush"));
         var detail=Text(reason,13,false,"TextBrush");
         detail.LineHeight=21;

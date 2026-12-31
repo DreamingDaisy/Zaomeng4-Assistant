@@ -128,6 +128,7 @@ public partial class MainWindow : Window
         firstRunOnboardingPending = !readOnlyUseBuild && captureDirectory is null && !existingWorkspace && !HasCompletedOnboarding();
         state = store.Load();
         InitializeComponent();
+        InitializeWindowSize();
         // A nonzero glass inset lets DWM own the window region and shadow on Windows 11.
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
             System.Windows.Shell.WindowChrome.GetWindowChrome(this).GlassFrameThickness = new Thickness(1);
@@ -281,7 +282,9 @@ public partial class MainWindow : Window
         PageHost.Children.Clear();
         switchEventSection=null;
         if(page!="events")showEventGuide=false;
-        planRows = null; routineItems = null; refreshCaptureActions=null; refreshPageActions=null;
+        if (routineJump is { } jump && (page!="routine" || routineGroup!=jump.Group)) routineJump=null;
+        if(page!="history"){historyContext=null;historySaves=null;}
+        planRows = null; routineItems = null; refreshPageActions=null; pageHeading=null;
         inventoryRefreshButton = null;
         foreach (var nav in JumpPages)
             UiProps.SetIsActive(nav, (string)nav.Tag == page);
@@ -317,7 +320,8 @@ public partial class MainWindow : Window
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         var header = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
-        header.Margin = new Thickness(0, 0, 0, 22);
+        pageHeading=header;
+        header.Margin=HeadingMargin;
         var titles = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
         var main = Text(title, 24, true); main.Margin = new Thickness(0, 0, 0, 5); titles.Children.Add(main);
         titles.Children.Add(HelpText(description));
@@ -330,6 +334,12 @@ public partial class MainWindow : Window
     private string Summary(TaskInstance task)
     {
         if (DailyExecutionCatalog.IsLocalSurvival(task)) return "本地推衍 · 请在日常任务中打开";
+        if (DailyExecutionCatalog.IsAdventure(task)) return DailyExecutionCatalog.AdventureSummary(task);
+        if (DailyExecutionCatalog.Definition(task)?.Operation=="pet-arena")
+        {
+            string team=task.Daily.PetTeam.All(string.IsNullOrEmpty)?"跟随游戏内斗宠阵容":"手动指定阵容";
+            return team+" · "+(task.Daily.ChallengeCountMode=="available"?"按当前剩余免费次数":$"计划 {task.Daily.Count} 次");
+        }
         if (task.Kind == "dungeon") return DungeonSummary(task);
         if (task.Kind=="quest")return task.Daily.TaskAction switch {
             "accept"=>"仅接取","claim"=>"仅交付已完成任务",_=>"接取、完成并交付任务"
@@ -338,7 +348,6 @@ public partial class MainWindow : Window
         {
             var operation=DailyExecutionCatalog.Definition(task)?.Operation;
             if(operation=="secret-shop")return task.Daily.ShopSummary();
-            if(operation=="dice-4399")return $"4399 冒险 · 投掷 {task.Daily.Count} 次"+(task.Daily.AllowItems?$" · 最多消耗 {task.Daily.ItemLimit} 枚":" · 未授权道具");
             string count=operation=="spiral-five"?"前五个目标各一次":(operation is "arena" or "pet-arena") && task.Daily.ChallengeCountMode=="available"?"按当前剩余免费次数":$"计划 {task.Daily.Count} 次";
             return FeatureOrganization.Locate(catalog.Button(task.DefinitionId)).Group+" · "+count;
         }
@@ -399,7 +408,7 @@ public partial class MainWindow : Window
     }
     private void CreatePlan(bool copy)
     {
-        if (!EditsValid() || state.ActiveProfile.Plans.Count >= 100) return;
+        if (!EditsValid() || !CanCreatePlan()) return;
         string? name = AskName(copy ? "复制执行方案" : "新建执行方案", "方案名称", copy ? (Plan.Name.Length < 72 ? Plan.Name + " · 副本" : "日常副本") : "新的方案");
         if (name is null || !TrySave()) return;
         var plan = copy ? Plan.Copy(name) : new RoutinePlan(); plan.Name = name;
@@ -431,7 +440,7 @@ public partial class MainWindow : Window
     }
     private void ImportPlan()
     {
-        if (!EditsValid() || state.ActiveProfile.Plans.Count >= 100) return;
+        if (!EditsValid() || !CanCreatePlan()) return;
         var dialog = new OpenFileDialog { Title = "导入执行方案", Filter = "执行方案 (*.json)|*.json", CheckFileExists = true };
         if (dialog.ShowDialog(this) != true) return;
         try
@@ -460,6 +469,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Notice("导出失败。" + ex.Message); }
     }
     private IEnumerable<ButtonDefinition> VisibleFeatures() => catalog.Buttons.Where(b =>
+        FeatureOrganization.Locate(b).Area != "retired" && !DailyExecutionCatalog.IsLegacyDice(b.Id) &&
         (b.OriginalControlId==372553779 ? AlchemyOpen : !b.OriginalPath.Contains("活动日常")) &&
         (!b.OriginalPath.Contains("活动副本") || ActiveEventDungeon(b.OriginalControlId)));
 
@@ -553,8 +563,10 @@ public partial class MainWindow : Window
     }
     private void RenderHistory()
     {
-        var root = PageLayout("运行记录", "回看历史任务进度、掉落收益与背包前后增减对账");
-        RenderMaterialHistory(root);
+        var picker=new ComboBox {Width=238,MaxDropDownHeight=330,IsEnabled=false};
+        System.Windows.Automation.AutomationProperties.SetName(picker,"按游戏存档筛选运行记录");
+        var root = PageLayout("运行记录", "按存档筛选任务与掉落。背包对账单独按本地档案保存。",picker);
+        RenderMaterialHistory(root,picker);
     }
     private OnlineIcons? onlineIcons;
     private ItemPictures PicturesFor(string folder)=>new(folder,onlineIcons);
@@ -730,11 +742,74 @@ public partial class MainWindow : Window
     }
     private void CheckPlan(object sender, RoutedEventArgs e)
     {
-        if (!EditsValid()) return;
-        var errors = validator.Validate(Plan);
-        if (errors.Count > 0) { Notice(string.Join("\n", errors.Select(i => i.Message))); return; }
-        var blocker = CurrentPlanBlocker(Plan);
-        Notice(blocker is null ? $"方案检查通过：已勾选 {SelectedPlanCount} 项。点击「开始方案」后按顺序执行。" : "暂时无法执行：\n"+blocker);
+        var plan=Plan;
+        var now=RoutineNow;
+        var current=VisibleRoutineCatalog.InSeason(plan,now);
+        var enabled=current.Tasks.Where(t=>t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)).ToList();
+        var errors=new List<(TaskInstance? Task,string Message)>();
+        void AddIssue(TaskInstance? task,string reason)
+        {
+            if (!errors.Contains((task,reason))) errors.Add((task,reason));
+        }
+        foreach (var issue in validator.Validate(plan))
+        {
+            var end=issue.Path.IndexOf(']');
+            TaskInstance? row=issue.Path.StartsWith("tasks[",StringComparison.Ordinal) && end>6 &&
+                int.TryParse(issue.Path.AsSpan(6,end-6),out int index) ? plan.Tasks.ElementAtOrDefault(index) : null;
+            AddIssue(row,issue.Message);
+        }
+        foreach (var t in plan.Tasks.Where(HasInputErrors)) AddIssue(t,"请修正标红的参数。");
+        if(inputErrors.Count!=0) AddIssue(null,"请先修正当前输入，避免切换任务时丢失尚未保存的内容。");
+        if(enabled.Count==0) AddIssue(null,"请先勾选当期可执行的任务。");
+        var eligible=new RoutinePlan {Name=plan.Name,Tasks=[]};
+        foreach(var task in enabled)
+        {
+            if(errors.Any(x=>x.Task==task))continue;
+            if(DailyExecutionCatalog.Blocker(task) is { } reason) AddIssue(task,reason);
+            else eligible.Tasks.Add(task);
+        }
+        ExecutionCapacity.Check(eligible.Tasks,AddIssue);
+        if((PlanBusyReason() ?? PlanSessionReason()) is { } session) AddIssue(null,session);
+        else EligibilityBlocker(eligible,AddIssue);
+        var inactive=plan.Tasks.Where(t=>t.Enabled && !current.Tasks.Contains(t)).ToList();
+        if(errors.Count==0 && inactive.Count==0)
+        {
+            Notice($"方案检查通过：已勾选 {enabled.Count} 项。点击「开始方案」后按顺序执行。");
+            return;
+        }
+        var dialog=new AppDialog(this,"检查方案 · "+plan.Name,700);
+        dialog.Body.Children.Add(AppDialog.Label($"当期勾选 {enabled.Count} 项 · 待处理 {errors.Count} 项 · 非当期已勾选 {inactive.Count} 项（不执行）"));
+        TaskInstance? target=null;
+        void Describe(TaskInstance? task,string reason)
+        {
+            var line=new DockPanel {Margin=new(0,12,0,0)};
+            string prefix="";
+            if(task!=null)
+            {
+                int i=current.Tasks.IndexOf(task);
+                prefix=(i<0 ? $"非当期 · 原顺序 {plan.Tasks.IndexOf(task)+1}" : $"{i+1:00}")+" · "+CostLabel(task)+"\n";
+                var locate=Button("定位",()=>{target=task;dialog.Finish(DialogChoice.Primary);});
+                locate.IsEnabled=inputErrors.Count==0 && !HasActiveWriteOperation;
+                locate.Margin=new(12,0,0,0);
+                DockPanel.SetDock(locate,Dock.Right);line.Children.Add(locate);
+            }
+            line.Children.Add(AppDialog.Label(prefix+reason));
+            dialog.Body.Children.Add(line);
+        }
+        foreach(var error in errors.OrderBy(x=>x.Task==null?-1:plan.Tasks.IndexOf(x.Task)))Describe(error.Task,error.Message);
+        foreach(var t in inactive)Describe(t,VisibleRoutineCatalog.InactiveReason(t,now)??"本次不执行。");
+        dialog.AddAction("关闭",DialogChoice.Cancel,isDefault:true);
+        dialog.ShowDialog();
+        if(target==null || !ReferenceEquals(plan,Plan) || !plan.Tasks.Contains(target) || !EditsValid())return;
+        selectedTask=target;planFacet="全部";dailyQuery="";onlyEnabled=false;
+        Go("daily");
+        if(VisibleRoutineCatalog.IsInSeason(target,RoutineNow)) RefreshTasks(true);
+        else if(archivedTasks!=null)
+        {
+            archivedTasks.IsExpanded=true;
+            UpdateLayout();
+            if(rowSummaries.TryGetValue(target.InstanceId,out var row))row.BringIntoView();
+        }
     }
     private void SaveClicked(object sender, RoutedEventArgs e) => TrySave();
     private bool HasActiveWriteOperation =>
@@ -1073,14 +1148,9 @@ public partial class MainWindow : Window
         await Save("treasure-recipe-offline");
 
         page = "companions";
-        companionGroup = "捕捉宠物";
-        RenderPage();
-        await Save("companions");
-        companionGroup = "捕捉坐骑";
-        RenderPage();
-        await Save("mount-capture");
         companionGroup = "宠物背包";
         RenderPage();
+        await Save("companions");
         var pets = new GameCompanionBag(12, 3,
         [
             new(2020001, "小雪", "雪鸟", 22, 200, 100, 80, 8, 10, 12),

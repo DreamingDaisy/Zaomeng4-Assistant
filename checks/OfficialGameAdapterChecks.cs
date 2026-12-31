@@ -515,7 +515,7 @@ public static class OfficialGameAdapterChecks
             var resources=await f.Adapter.ReadResourcesAsync(account,save.Key,false,CancellationToken.None);
             Require(resources.Values["zhu-xie-current"].Available==3,"challenge progress lost");
             Require(resources.PlayerLevel == 80 && resources.PassedMapIds!.SetEquals([1,46]) &&
-                resources.ReceiveAlchemyMaterials == false && resources.FreeItemSlots == 3 && resources.FeatureQuotas is { Count: 6 } quotas &&
+                resources.ReceiveAlchemyMaterials == false && resources.FreeItemSlots == 3 && resources.DiceStock == 7 && resources.FeatureQuotas is { Count: 6 } quotas &&
                 quotas["arena"].Remaining == 7 && quotas["pet-arena"].Used == 6 &&
                 quotas["daily-quest"].Limit == 5 && quotas["union-buff"].Remaining == 1 &&
                 quotas["west-reward"].Period == "weekly" && quotas["zhu-xie"].Period == "progress",
@@ -823,7 +823,7 @@ for line in sys.stdin:
                 {'id':12,'name':'Synthetic internal','family':'dungeon','remaining':999,'used':0,'limit':999,'period':'daily','poolId':'quota:12','usageRecorded':True}]}
     if command=='resources' and MODE=='activity':
         result['resources']['values']['zhu-xie-current']=3
-        result['resources'].update(playerLevel=80,passedMapIds=[1,46],freeItemSlots=3,receiveAlchemyMaterials=False,featureQuotas={
+        result['resources'].update(playerLevel=80,passedMapIds=[1,46],freeItemSlots=3,diceStock=7,receiveAlchemyMaterials=False,featureQuotas={
             'arena':dict(used=3,limit=10,remaining=7,period='daily'),
             'pet-arena':dict(used=6,limit=10,remaining=4,period='daily'),
             'union-buff':dict(used=0,limit=1,remaining=1,period='daily'),

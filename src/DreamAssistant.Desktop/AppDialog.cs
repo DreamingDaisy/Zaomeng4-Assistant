@@ -16,7 +16,10 @@ public sealed class AppDialog : Window
     {
         Icon = owner?.Icon ?? new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/app.ico"));
         if (owner is { IsLoaded: true, IsVisible: true }) Owner = owner;
-        Title = title; Width = width; SizeToContent = SizeToContent.Height;
+        var area=WindowSizing.Area(Owner);
+        var available=WindowSizing.Limits(area);
+        Title = title; Width = Math.Min(width,available.Width); MaxHeight=available.Height;
+        SizeToContent = SizeToContent.Height;
         WindowStartupLocation = Owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true;
         Background = System.Windows.Media.Brushes.Transparent;
@@ -25,6 +28,11 @@ public sealed class AppDialog : Window
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
         var frame = new Grid { Margin = new Thickness(16) };
+        if(width>available.Width)
+        {
+            double scale=available.Width/width;
+            frame.LayoutTransform=new System.Windows.Media.ScaleTransform(scale,scale);
+        }
         var shadow = new Border
         {
             CornerRadius = new(12),
@@ -72,7 +80,7 @@ public sealed class AppDialog : Window
         var footer = new Border { Padding = new Thickness(20, 12, 20, 14), BorderThickness = new Thickness(0, 1, 0, 0), Child = footerContent };
         footer.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
         DockPanel.SetDock(footer, Dock.Bottom); layout.Children.Add(footer);
-        var scroll = new ScrollViewer { Content = Body, MaxHeight = Math.Max(160, SystemParameters.WorkArea.Height - 230), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(20, 2, 20, 20) };
+        var scroll = new ScrollViewer { Content = Body, MaxHeight = Math.Max(100, area.Height - 230), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(20, 2, 20, 20) };
         layout.Children.Add(scroll); shell.Child = layout; Content = frame;
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Finish(DialogChoice.Cancel); } };
     }

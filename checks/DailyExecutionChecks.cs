@@ -257,6 +257,81 @@ static class DailyExecutionChecks
                 Require(result.Confirmed==pair.Item2 && result.Tasks[0].Planned==pair.Item2);
             }
         });
+        Test("adventure_claim_then_stock_uses_two_ordered_invocations",async()=>
+        {
+            foreach(var board in new[]{4399,9981,2026})
+            foreach(var code in new[]{200,0,500})
+            {
+                var backend=new Backend { RepeatFixture=true,RefuseFirst=code!=200,Refusal=code==0?"AlreadyCompleted":"ConditionNotMet",OverrideCode=code };
+                var row=Daily(catalog,"RCP-008");
+                DailyExecutionCatalog.NewAdventure(row);
+                row.Enabled=true;row.Daily.AllowItems=true;row.Daily.ItemLimit=9999;
+                row.Daily.AdventureBoard=board;
+                var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new(){Tasks=[row]});
+                var task=result.Tasks.Single();
+                Require(backend.AdventureStages.Select(x=>x.Mode).SequenceEqual(code==500 ? new[]{"claim-stock"} : new[]{"claim-stock","stock"}));
+                Require(backend.AdventureStages.All(x=>x.Board==board) && backend.AdventureStages.Select(x=>x.Id).Distinct().Count()==backend.AdventureStages.Count);
+                Require(backend.DailyCalls.Count==(code==500?1:4) && task.Confirmed==(code==500 ? 0:code==0 ? 3:4) &&
+                        task.Planned==task.Attempts && DailyHistory.Valid(task));
+            }
+        });
+        Test("dice_shortage_policy_applies_only_to_rolls_on_all_boards",async()=>
+        {
+            foreach(var id in new[]{"RCP-008","BTN-370062314"})
+            foreach(var board in new[]{4399,9981,2026})
+            foreach(var mode in new[]{"roll","stock","claim-roll","claim-stock"})
+            foreach(var policy in new[]{"stop","skip"})
+            foreach(int alreadyRolled in new[]{0,1})
+            {
+                var row=Daily(catalog,id);
+                row.Daily.AdventureMode=mode;row.Daily.AdventureBoard=board;
+                row.Daily.AllowItems=true;row.Daily.Count=row.Daily.ItemLimit=3;
+                row.Settings.OnInsufficient=policy;
+                int confirmed=(mode.StartsWith("claim-")?1:0)+alreadyRolled;
+                var backend=new Backend { RepeatFixture=true,RejectCall=confirmed+1,Refusal="NoAvailableAttempts" };
+                var next=Daily(catalog,"RCP-004");
+                var run=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new(){Tasks=[row,next]});
+                var task=run.Tasks[0];
+                Require(DailyHistory.Valid(task) && task.Confirmed==confirmed && task.Attempts==confirmed+1);
+                if(policy=="stop")
+                    Require(run.Status=="partial" && run.Reason?.Contains("骰子不足")==true &&
+                        task.Status=="insufficient" && run.Tasks[1].Attempts==0 && backend.DailyCalls.Count==confirmed+1);
+                else Require(run.Status=="completed" && task.Status=="completed" && run.Tasks[1].Confirmed==1);
+            }
+        });
+        Test("free_claim_and_arena_skip_do_not_trigger_dice_shortage_policy",async()=>
+        {
+            foreach(var id in new[]{"RCP-008","BTN-370062314","RCP-002","RCP-003"})
+            {
+                var task=Daily(catalog,id);task.Settings.OnInsufficient="stop";
+                var backend=new Backend { RepeatFixture=true,RefuseFirst=true,Refusal="NoAvailableAttempts" };
+                var run=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(
+                    new(){Tasks=[task,Daily(catalog,"RCP-004")]});
+                Require(run.Status=="completed" && run.Tasks[1].Confirmed==1 && ExecutionPresentation.IsSkipped(run.Tasks[0]));
+            }
+            foreach(var mode in new[]{"claim-roll","claim-stock"})
+            {
+                var task=Daily(catalog,"RCP-008");
+                task.Daily.AdventureMode=mode;task.Daily.AllowItems=true;
+                task.Daily.Count=task.Daily.ItemLimit=3;task.Settings.OnInsufficient="stop";
+                var backend=new Backend {RepeatFixture=true,RefuseFirst=true,Refusal="AlreadyCompleted"};
+                var run=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(
+                    new(){Tasks=[task,Daily(catalog,"RCP-004")]});
+                Require(run.Status=="completed" && run.Tasks[0].Confirmed==3 && run.Tasks[1].Confirmed==1);
+            }
+        });
+        Test("adventure_rolls_after_local_skip_but_never_after_refusal",async()=>
+        {
+            foreach (var code in new[]{0,500})
+            {
+                var backend=new Backend {RepeatFixture=true,RefuseFirst=true,Refusal=code==0?"AlreadyCompleted":"ConditionNotMet",OverrideCode=code};
+                var row=Daily(catalog,"RCP-008");
+                row.Daily.AdventureMode="claim-roll";row.Daily.AllowItems=true;
+                row.Daily.Count=row.Daily.ItemLimit=2;
+                var result=await new DungeonPlanRunner(backend,_=>{},_=>{},Delay,backend).RunAsync(new(){Tasks=[row]});
+                Require(backend.DailyCalls.Count==(code==0?3:1) && result.Tasks.Single().Confirmed==(code==0?2:0));
+            }
+        });
         Test("liveness_local_skip_preserves_following_steps_and_journal",async()=>
         {
             foreach (string id in new[]{"RCP-006","BTN-370062326"})
@@ -506,6 +581,7 @@ static class DailyExecutionChecks
         public string? MazeScenario, ShopSkip;
         public int WantedSteps,QuestId,RejectCall;
         public int? OverrideCode;
+        public readonly List<(string Mode,int Board,Guid Id)> AdventureStages=[];
         public bool RepeatFixture,RemoteStop;
         public bool RefuseFirst;
         public string Refusal="ConditionNotMet";
@@ -515,9 +591,14 @@ static class DailyExecutionChecks
             if(RepeatFixture)
             {
                 var op=DailyExecutionCatalog.Definition(task)?.Operation;
+                if(task.Daily.AdventureMode is { } mode)
+                    AdventureStages.Add((mode,DailyExecutionCatalog.Board(task),executionId));
                 var count=op switch
                 {
                     "spend-souls" or "arena" or "pet-arena" or "likes" => DailyExecutionCatalog.Definition(task)!.DefaultCount,
+                    "dice-4399" or "dice-9981" or "dice-2026" when task.Daily.AdventureMode=="stock"=>3,
+                    "dice-4399" or "dice-9981" or "dice-2026" when task.Daily.AdventureMode is "claim-roll" or "roll" =>
+                        Math.Min(task.Daily.Count,task.Daily.ItemLimit)+(task.Daily.AdventureMode=="claim-roll"?1:0),
                     _ when task.DefinitionId=="RCP-001"=>3,
                     _ when DailyExecutionCatalog.IsAllGuardian(task)=>4,
                     _=>0

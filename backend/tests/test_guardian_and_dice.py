@@ -14,6 +14,187 @@ from official_game_backend import RecordObservation
 from west_reward import WeeklyObservation, weekly_used
 
 
+class AdventureTests(unittest.TestCase):
+    def make(self, mode, stock=3, limit=2, count=3, legacy=False):
+        from test_daily_operations import Context,request
+        req=request('BTN-371303363','action',options=options(
+            adventureMode=mode,count=count,allowItems=True,itemLimit=limit))
+        if not legacy:
+            req.update(kind='daily',definitionId='RCP-008')
+        else:
+            req.update(kind='action',definitionId='BTN-370062314')
+        spec,values,opts,settings,eid=runtime.validate_request(req)
+        j=runtime.Job(spec,values,opts,settings,Context(),eid)
+        j.ctx.record['itemsBag']=dict(itemCount=5,items=[dict(id=143200006,count=stock)] if stock else [])
+        def reply(route,body):
+            if route.endswith('getGridActiveInfoNew'):
+                return dict(code=200,gridInfo=dict(time=180,gridIds={'11':1}))
+            if route.endswith('getGridActiveItemNew'):
+                return dict(code=200,itemId=143200006,itemNum=1)
+            return dict(code=200,gridKey=4399,costItem=143200006)
+        j.ctx.reply=reply
+        return j
+
+    def test_claim_then_inventory_on_each_board_includes_the_actual_grant_once(self):
+        from types import SimpleNamespace
+        from test_daily_operations import request
+        from daily_tasks import DailyTasks
+        from test_daily_tasks import request as step_request
+        for board in (4399,9981,2026):
+            for kind,binding in (('daily','RCP-008'),('action','BTN-370062314')):
+                j=self.make('claim-stock',stock=2,limit=9999)
+                worker=DailyTasks()
+                log=[]
+                def reply(route,body):
+                    log.append((route.split('.')[-1],body))
+                    if route.endswith('getGridActiveInfoNew'):
+                        return dict(code=200,gridInfo=dict(time=900,gridIds={}))
+                    if route.endswith('getGridActiveItemNew'):
+                        return dict(code=200,itemId=143200006,itemNum=3)
+                    return dict(code=200,costItem=143200006,gridKey=board)
+                def refresh(force):
+                    self.assertEqual(log[-1],('getGridActiveItemNew',{'isAll':0}))
+                    j.ctx.record['itemsBag']['items'][0]['count']=5
+                session=SimpleNamespace(daily_scene=j.ctx.scene,selected='4',resources=j.ctx.resources,
+                    read_resources=refresh,daily_tasks=worker,connection=SimpleNamespace(request=reply))
+                for mode,expected in [('claim-stock',1),('stock',5)]:
+                    req=request('BTN-371303363','action',options=dict(j.options,adventureBoard=board,adventureMode=mode))
+                    req.update(kind=kind,definitionId=binding)
+                    flow=worker.prepare(req,session)
+                    self.assertEqual(flow['name'],f'{board} 冒险')
+                    self.assertEqual(len(flow['steps']),expected)
+                    for i in range(expected):
+                        step=step_request(flow['key'],i,req['executionId'])
+                        r=worker.execute(step,None,session)
+                        self.assertEqual(r['status'],'confirmed',r)
+                        self.assertEqual(worker.execute(step,None,session),r)
+                self.assertEqual(log,[('getGridActiveInfoNew',dict(gridKey=board)),('getGridActiveItemNew',dict(isAll=0))]
+                                 +[('goGrid',dict(gridKey=board))]*5)
+
+    def test_adventure_board_must_be_known_and_match_receipt(self):
+        from test_daily_operations import request
+        req=request('BTN-371303363','action',options=options(adventureMode='roll',allowItems=True,itemLimit=1))
+        req.update(kind='daily',definitionId='RCP-008')
+        for board in (True,4399.0,'9981',0,9999,2025,None):
+            with self.assertRaises(ValueError):
+                runtime.validate_request(req | {'options':dict(req['options'],adventureBoard=board)})
+        req['options']['adventureBoard']=9981
+        spec,values,opts,settings,eid=runtime.validate_request(req)
+        ctx=self.make('roll').ctx
+        j=runtime.Job(spec,values,opts,settings,ctx,eid)
+        j.prepare()
+        self.assertEqual(run_step(j,0)['status'],'uncertain')
+        self.assertTrue(j.repeat_blocked)
+        self.assertEqual(ctx.calls,[('scene.holidayHandler.goGrid',{'gridKey':9981})])
+
+    def test_daily_adapter_rechecks_bag_and_never_replays(self):
+        from types import SimpleNamespace
+        from test_daily_operations import request
+        from daily_tasks import DailyTasks
+        from test_daily_tasks import request as step_request
+        from official_game_backend import ALLOWED_ROUTES
+        j=self.make('claim-roll')
+        tasks=DailyTasks()
+        session=SimpleNamespace(daily_scene=j.ctx.scene,selected='4',resources=j.ctx.resources,
+            read_resources=lambda _:None,daily_tasks=tasks,connection=SimpleNamespace(request=j.ctx.send))
+        req=request('BTN-371303363','action',options=j.options)
+        req.update(kind='daily',definitionId='RCP-008')
+        flow=tasks.prepare(req,session)
+        self.assertEqual(flow['name'],'4399 冒险')
+        self.assertEqual(len(flow['steps']),3)
+        for i in range(3):
+            step=step_request(flow['key'],i,req['executionId'])
+            r=tasks.execute(step,None,session)
+            self.assertEqual(r['status'],'confirmed',r)
+            self.assertEqual(tasks.execute(step,None,session),r)
+        self.assertEqual(len(j.ctx.calls),4)
+        self.assertTrue(all(route in ALLOWED_ROUTES for route,body in j.ctx.calls))
+
+    def test_claim_preflight_timeout_does_not_grant_or_lock(self):
+        for failure in (TimeoutError(),runtime.Uncertain()):
+            j=self.make('claim-roll')
+            j.prepare()
+            def fail(route,body):
+                raise failure
+            j.ctx.reply=fail
+            result=run_step(j,0)
+            self.assertEqual((result['status'],result['outcome']),('rejected','StateUnverified'))
+            self.assertEqual(j.ctx.calls,[('scene.holidayHandler.getGridActiveInfoNew',{'gridKey':4399})])
+
+    def test_no_budget_or_board_override(self):
+        from test_daily_operations import request, settings
+        j=self.make('roll')
+        req=request('BTN-371303363','action',options=j.options)
+        with self.assertRaises(ValueError):runtime.validate_request(req)
+        req.update(kind='daily',definitionId='RCP-008')
+        for extras in (dict(settings=settings(allowPointCurrency=True,pointBudget=1)),
+                       dict(options=dict(j.options,receiveAlchemyMaterials=True)),
+                       dict(values={'gridKey':9981})):
+            with self.assertRaises(ValueError):runtime.validate_request(req|extras)
+        j.options['allowItems']=False
+        with self.assertRaises(runtime.Condition):j.prepare()
+        self.assertFalse(j.ctx.calls)
+
+    def test_last_free_slot_rechecked_after_drop(self):
+        j=self.make('stock')
+        bag=j.ctx.record['itemsBag']
+        bag['itemCount']=2
+        def reply(route,body):
+            bag['items'].append(dict(id=102000015,count=1))
+            return dict(code=200,costItem=143200006,itemId=102000015,itemNum=1)
+        j.ctx.reply=reply
+        j.prepare()
+        self.assertEqual(run_step(j,0)['status'],'confirmed')
+        self.assertEqual(run_step(j,1)['outcome'],'InsufficientResources')
+        self.assertEqual(len(j.ctx.calls),1)
+
+    def test_new_modes_never_buy_and_cap_rolls(self):
+        for mode in ('claim-roll','roll','stock'):
+            for legacy in (False,True):
+                j=self.make(mode,legacy=legacy)
+                j.prepare()
+                expected=[('getGridActiveInfoNew',dict(gridKey=4399)),('getGridActiveItemNew',dict(isAll=0))] if mode=='claim-roll' else []
+                expected += [('goGrid',dict(gridKey=4399))]*2
+                replies=[run_step(j,n) for n in range(len(j.steps))]
+                self.assertEqual([(r.split('.')[-1],b) for r,b in j.ctx.calls],expected,replies)
+                self.assertTrue(all(r['status']=='confirmed' for r in replies),replies)
+                self.assertEqual((j.points,j.items),(0,2))
+
+    def test_free_tiers_and_empty_or_full_bag(self):
+        from daily_conditions import dice_claim_condition
+        for i,minute in enumerate((0,3,6,9,12,15)):
+            def condition(t):
+                return dice_claim_condition(lambda r,b:dict(code=200,gridInfo=dict(
+                    time=t,gridIds={str(11+n):1 for n in range(i)})))
+            if i:self.assertEqual(condition(minute*60-1)[0],'ConditionNotMet')
+            self.assertIsNone(condition(minute*60))
+        for stock in (0,1):
+            j=self.make('roll',stock=stock)
+            if stock:j.ctx.record['itemsBag']['itemCount']=1
+            j.prepare()
+            r=run_step(j,0)
+            self.assertEqual(r['outcome'],'InsufficientResources' if stock else 'NoAvailableAttempts')
+            self.assertFalse(j.ctx.calls)
+
+    def test_no_repeat_after_refusal_or_bad_receipt(self):
+        for reply in (dict(code=500),dict(code=200,costItem=42)):
+            j=self.make('roll')
+            j.ctx.reply=lambda r,b:reply
+            j.prepare()
+            r=run_step(j,0)
+            self.assertEqual(r['status'],'rejected' if reply['code']==500 else 'uncertain')
+            self.assertTrue(j.repeat_blocked)
+            self.assertEqual(len(j.ctx.calls),1)
+
+    def test_late_free_tier_not_required_to_roll_existing_stock(self):
+        j=self.make('claim-roll')
+        j.prepare()
+        send=j.ctx.reply
+        j.ctx.reply=lambda r,b: dict(code=200,gridInfo=dict(time=10,gridIds={'11':1})) if r.endswith('getGridActiveInfoNew') else send(r,b)
+        self.assertEqual(run_step(j,0)['outcome'],'AlreadyCompleted')
+        self.assertEqual(run_step(j,1)['status'],'confirmed')
+        self.assertEqual([r.split('.')[-1] for r,b in j.ctx.calls],['getGridActiveInfoNew','goGrid'])
+
 def run_step(j, index):
     return j.execute(index, str(uuid.uuid4()))
 
@@ -377,6 +558,22 @@ class DiceTests(unittest.TestCase):
                                                         receiveAlchemyMaterials=receive))
         j.prepare()
         return j
+
+    def test_pet_arena_partial_store_push_preserves_sys_set_and_save_identity(self):
+        observer=RecordObservation('a',2)
+        settings='{"luoXuanNodrop":1}'
+        lineup=['p2','p3','p1']
+        observer.accept({'rid':'a','clientStore':{'petArena':lineup,'unrelated':'private'}})
+        observer.accept({'rid':'b','clientStore':{'petArena':['wrong']}})
+        observer.accept({'rid':'a','clientStore':{'SYS_SET':settings}})
+        rec=observer.merge({'_id':'a'},0,('clientStore',))
+        self.assertEqual(rec['clientStore'],{'SYS_SET':settings,'petArena':lineup})
+        observer.accept({'rid':'a','clientStore':{'petArena':[]}})
+        rec=observer.merge(rec,0,('clientStore',))
+        self.assertEqual(rec['clientStore'],{'SYS_SET':settings,'petArena':[]})
+        observer.accept({'rid':'a','clientStore':{'petArena':lineup}})
+        self.assertNotIn('clientStore',observer.merge({'_id':'b'},0,('clientStore',)))
+        self.assertEqual(observer.merge(rec,0)['clientStore'],{'SYS_SET':settings,'petArena':lineup})
 
     def test_save_bound_push_and_strict_readback(self):
         obs = RecordObservation('a')

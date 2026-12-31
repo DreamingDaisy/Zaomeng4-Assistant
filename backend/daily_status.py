@@ -385,6 +385,33 @@ def new_year_effects(data, now):
     return len(seen)
 
 
+def new_year_gift_mark(ctx, rid):
+    # V59.7 ActivityModelManager.activityIsCloseById uses Unify.rid
+    # (the current record _id), not the visible slot number. giftList
+    # is also used by MoreBuffView, and is not an exhaustive gift ledger.
+    observer=getattr(getattr(ctx.session,'connection',None),'gift_observation',None)
+    sources=[]
+    if observer is not None:
+        if (observer.identity!=rid or
+                observer.scene_generation!=getattr(ctx.session,'scene_generation',observer.scene_generation)):
+            return None
+        flags=observer.read(rid)
+        if flags is not None:sources.append(flags)
+    if 'activeList' in ctx.record:sources.append(ctx.record['activeList'])
+    unknown=False
+    for data in sources:
+        if not isinstance(data,dict):
+            unknown=True
+            continue
+        for k in ('1471',f'{rid}_1471'):
+            if k not in data:continue
+            flag=claim_mark([data[k]])
+            if flag==1:return 1
+            if flag is None:unknown=True
+    if unknown:return None
+    return 0 if sources else -1
+
+
 def new_year_status(ctx, op, now, windows):
     gift = op == 'newyear-gift'
     key = 'EVENT-1471' if gift else 'EVENT-1472'
@@ -396,15 +423,24 @@ def new_year_status(ctx, op, now, windows):
     active = new_year_id(op, now)
     record = ctx.record
     rid = record.get('_id')
-    ledger = record.get('giftList')
-    if not isinstance(rid,str) or not rid or not isinstance(ledger,list) or len(ledger)>10000:
-        return unknown(key, '未读到本存档的活动领取记录，请同步后核对。', 1)
-    marks = [wire_uint(value) for value in ledger]
-    if not all(marks):
-        return unknown(key, '领取记录异常，请刷新存档。', 1)
+    if not isinstance(rid,str) or not rid:
+        return unknown(key,'未能确认当前存档，请同步后核对。',1)
     confirmed = getattr(ctx.session,'confirmed_holiday_gifts',set())
-    if active in marks or (rid,active) in confirmed:
-        return status(key,'completed','已领取','本存档已领取当期奖励。',0,1)
+    ledger = record.get('giftList')
+    valid=isinstance(ledger,list) and len(ledger)<=10000
+    marks=[wire_uint(value) for value in ledger] if valid else []
+    if (rid,active) in confirmed or active in marks:
+        return status(key,'completed','已领取','已确认领取当期奖励。',0,1)
+    marker=new_year_gift_mark(ctx,rid) if gift else -1
+    if marker==1:
+        return status(key,'completed','已领取','活动记录显示已领取本期元旦免费礼包。',0,1)
+    if marker is None or (ledger is not None and (not valid or not all(marks))):
+        return unknown(key,'活动领取记录异常，请同步后核对。',1)
+    if not valid and marker!=0:
+        return unknown(key,'未读到本存档的活动领取记录，请同步后核对。',1)
+    if gift:
+        return status(key,'available','未领取' if marker==0 else '可核对领取',
+                      '仅领取当期免费礼包。领取后请在道具背包查看，开箱不影响领取记录。',1,1)
     if not gift:
         seen = new_year_effects(record,now)
         if seen == 3:

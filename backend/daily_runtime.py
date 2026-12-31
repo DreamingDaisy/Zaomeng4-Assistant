@@ -77,7 +77,7 @@ ROUTES=frozenset(('scene.holidayHandler.yunXiaoSign','scene.playerHandler.reward
  'scene.roleRankHandler.getAllTop1','scene.roleRankHandler.criticiseTop1Like','scene.playerSecondHandler.addCollectPower','scene.equipSecondHandler.oneKeyDisassembledFeather',
  'scene.taskHandler.lookupWantedTask','scene.taskHandler.lookupShenYuWantedTask','scene.taskHandler.startTask','scene.taskHandler.handoverTask','scene.taskHandler.commitActivityTask',
  'scene.playerFourthHandler.getFishProgressReward','scene.playerFourthHandler.fishing','scene.playerFourthHandler.beginComposeSeed','scene.playerFourthHandler.endComposeSeed',
- 'scene.holidayHandler.goGrid','scene.holidayHandler.answerYuanxiao','scene.holidayHandler.cloudLadder','scene.holidayHandler.DragonBoatGame','scene.playerThirdHandler.integralGet','scene.holidayHandler.midAutumnActivity','scene.holidayHandler.getHolidayRedPacketReward',
+ 'scene.holidayHandler.getGridActiveInfoNew','scene.holidayHandler.goGrid','scene.holidayHandler.answerYuanxiao','scene.holidayHandler.cloudLadder','scene.holidayHandler.DragonBoatGame','scene.playerThirdHandler.integralGet','scene.holidayHandler.midAutumnActivity','scene.holidayHandler.getHolidayRedPacketReward',
  'scene.holidayHandler.getEliminateActInfo','scene.holidayHandler.startEliminate','scene.holidayHandler.useBallEliminate',
  'scene.playerThirdHandler.getTimeGiftInfo','scene.playerSecondHandler.getCurDateTime','scene.playerThirdHandler.returnTime',
  'scene.playerHandler.saveClientStore'))
@@ -561,7 +561,7 @@ class Job:
         if status!='confirmed' and self.confirmed_parts:outcome='Partial'
         # These workflows repeat one operation. Each unrelated target in a
         # multi-map workflow (e.g. 福禄寿 and 守卫须弥山) keeps its own check.
-        if (self.definition.get('operation') in ('spend-souls','arena','pet-arena','likes')
+        if (self.definition.get('operation') in ('spend-souls','arena','pet-arena','likes',*DICE_KEYS)
                 and (status=='uncertain' or status=='rejected' and code)):
             self.repeat_blocked=True
             if status=='rejected':
@@ -591,6 +591,10 @@ def validate_request(request):
     execution=request.get('executionId')
     if not isinstance(execution,str) or str(uuid.UUID(execution))!=execution:raise ValueError('daily preparation identity')
     definition=DEFINITIONS.get((request.get('kind'),request.get('definitionId')))
+    if definition is None and (request.get('kind'),request.get('definitionId')) in (
+            ('daily','RCP-008'), ('action','BTN-370062314')):
+        definition=dict(kind=request['kind'], definitionId=request['definitionId'],
+                        name='4399 冒险', operation='dice-4399', fields=[])
     if definition is None:raise ValueError('daily definition')
     values=request.get('values');options=request.get('options');settings=request.get('settings')
     if not isinstance(values,dict) or not isinstance(options,dict) or not isinstance(settings,dict):raise ValueError('daily options')
@@ -603,6 +607,20 @@ def validate_request(request):
         if f['type']=='choice' and not any(o['index']==value and not o['isSeparator'] for o in f['options']):raise ValueError('daily selection')
     # The native boundary is a strict allowlist, independent of the WPF validator.
     allowed={'count','challengeCountMode','day','answerMode','answers','allowItems','itemLimit','allowSouls','soulBudget','allowContribution','contributionBudget','allowCooldownPurchase','disassembleFeathers','upgradeDifficulty','petTeam','taskAction'}
+    if definition['operation']=='dice-4399':
+        mode=options.get('adventureMode')
+        if 'adventureMode' in options:
+            if (mode not in ('claim-roll','roll','stock','claim-stock') or definition['definitionId']=='BTN-371303363'
+                    or ('receiveAlchemyMaterials' in options and 'adventureBoard' not in options)):
+                raise ValueError('adventure mode')
+            board=options.get('adventureBoard',4399)
+            if type(board) is not int or board not in DICE_KEYS.values():
+                raise ValueError('adventure board')
+            if 'adventureBoard' in options:allowed.add('adventureBoard')
+            definition=dict(definition,operation=f'dice-{board}',name=f'{board} 冒险')
+            allowed.add('adventureMode')
+        elif definition['definitionId']!='BTN-371303363':
+            raise ValueError('explicit dice mode required')
     if definition['operation'] in DICE_KEYS and 'receiveAlchemyMaterials' in options:
         allowed.add('receiveAlchemyMaterials')
     if definition['operation']=='secret-shop':
@@ -619,7 +637,7 @@ def validate_request(request):
     if not isinstance(options['petTeam'],list) or len(options['petTeam'])!=3 or any(not isinstance(p,str) or len(p)>96 or any(ord(c)<32 for c in p) for p in options['petTeam']):raise ValueError('daily pet team')
     if options['taskAction'] not in ('complete','accept','claim'):raise ValueError('daily task action')
     if options['challengeCountMode'] not in ('fixed','available'):raise ValueError('daily challenge count mode')
-    for key in allowed-{'secretPriceLimit','count','challengeCountMode','day','answerMode','answers','itemLimit','soulBudget','contributionBudget','petTeam','taskAction'}:
+    for key in allowed-{'adventureBoard','adventureMode','secretPriceLimit','count','challengeCountMode','day','answerMode','answers','itemLimit','soulBudget','contributionBudget','petTeam','taskAction'}:
         if type(options[key]) is not bool:raise ValueError('daily permission')
     for key in ('itemLimit','soulBudget','contributionBudget'):
         if type(options[key]) is not int or not 0<=options[key]<=9007199254740991:raise ValueError('daily budget')
@@ -628,6 +646,11 @@ def validate_request(request):
     for key,low,high in [('settlementDelayMs',1,60000),('betweenRoundsMs',0,60000),('reserveStamina',0,2147483647)]:
         if type(settings.get(key)) is not int or not low<=settings[key]<=high:raise ValueError('daily timing or reserve')
     if settings.get('onInsufficient','skip') not in ('skip','stop'):raise ValueError('daily shortage policy')
+    if 'adventureMode' in options and (settings['allowPointCurrency'] or settings['pointBudget'] or
+            options['itemLimit']>10000 or
+            (options['adventureMode']=='claim-stock' and options['itemLimit']>9999) or
+            (options['adventureMode']=='claim-roll' and options['count']>9999)):
+        raise ValueError('adventure budget')
     if definition['operation'] in ('yunxiao-sign', 'christmas-gift', 'newyear-gift', 'newyear-double') and (
         options['count'] != 1 or options['day'] or options['allowItems'] or options['itemLimit']
         or settings.get('allowActivityItems') or settings['allowPointCurrency'] or settings['pointBudget']

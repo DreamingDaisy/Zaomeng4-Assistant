@@ -69,6 +69,29 @@ public static class CraftingRecipeChecks
             Require(robe.Check(new Dictionary<string,decimal>{{"soulToughness",.05m},{"critical",.05m}})==null &&
                 robe.Check(new Dictionary<string,decimal>{{"soulToughness",.05m},{"soulCritical",.05m}})!=null,"fixed vs unavailable");
         });
+        check("tanwang_jade_has_distinct_slot_and_retains_the_existing_formula", () =>
+        {
+            var equipment = CraftingRecipeCatalog.Recipes.Where(r=>r.Kind=="equipment").ToArray();
+            var jade = equipment.Single(r=>r.Slot=="lingyu");
+            var ring = equipment.Single(r=>r.ResultItemId==212013041);
+            Require(equipment.All(r=>!string.IsNullOrWhiteSpace(r.Suite)) &&
+                equipment.Count(r=>r.Suite=="贪妄")==23 &&
+                jade is { Id:119400037, ResultItemId:213024001, Name:"贪妄灵钰", Role:"通用", Suite:"贪妄" } &&
+                ring is { Id:119400036, Name:"贪妄纳宝环", Role:"通用", Slot:"ornament", Suite:"贪妄" },
+                "Jade and ordinary ornaments must remain separate.");
+            var formula=jade.Variants.Single();
+            Require(formula.SoulCost==2000 && formula.Requirements.SequenceEqual(new CraftingRequirement[]
+            {
+                new(119400037,"贪妄灵钰熔模",1,"items",true),
+                new(179600027,"贪妄灵液",15,"items",false),
+                new(179600029,"贪妄能核",20,"items",false)
+            }),"Jade formula changed.");
+            var bag=Inventory(Bag(Item(119400037,2), Item(179600027,30), Item(179600029,40)),Bag());
+            Require(CraftingRecipeCatalog.Estimate(formula,bag,4000,2).MaterialLimit==2 &&
+                CraftingRecipeCatalog.Estimate(formula,bag,3999,2).MaterialLimit==1 &&
+                new CraftRun(jade,0,1,new Dictionary<string,decimal>(),[],null,false).Id=="119400037-0",
+                "Jade must retain its crafting ticket, quantity and soul budget.");
+        });
         check("huanxiang_armor_costs_stats_and_open_roles_match_the_current_catalog", () =>
         {
             string[] roles = ["孙悟空", "唐三藏", "猪八戒", "沙悟净", "小白龙", "玉兔儿", "哪吒"];
@@ -318,7 +341,8 @@ public static class CraftingRecipeChecks
             Require(recipes.Count(r => r.Kind == "equipment") == 317 &&
                 recipes.Count(r => r.Kind == "treasure") == 20 &&
                 recipes.Where(r => r.Kind == "treasure").Sum(r => r.Variants.Count) == 224 &&
-                recipes.Count(r => r.Role == "通用" && r.Slot == "ornament") == 16 &&
+                recipes.Count(r => r.Role == "通用" && r.Slot == "ornament") == 15 &&
+                recipes.Count(r => r.Role == "通用" && r.Slot == "lingyu") == 1 &&
                 make.MatchesQuery(" 金蚕丝 ") && make.MatchesQuery("104000001") &&
                 make.MatchesQuery("风廉麟甲制作书") && !make.MatchesQuery("棕椰木制作书"),
                 "Reference catalog coverage or ingredient search changed.");

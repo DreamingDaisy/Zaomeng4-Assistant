@@ -23,16 +23,45 @@ def pets(ctx, *, selected=False):
     if len(out)>500 or len({r['entityId'] for r in out})!=len(out):raise Condition('StateUnverified')
     return out
 
+def automatic_team(record, available):
+    """V59.7 RecordNewManager.petArena sets PetPkModelManager.entityIds in slot order.
+    The rank display, training roster and normal travelling pet are independent.
+    Only a genuinely absent or empty layout can use the legacy naming convention.
+    """
+    store=record.get('clientStore', {})
+    if not isinstance(store,dict):
+        return 'invalid', []
+    lineup=store.get('petArena', [])
+    if lineup != []:
+        owned={pet['entityId'] for pet in available}
+        if (not isinstance(lineup,list) or len(lineup)!=3 or
+                any(not isinstance(i,str) or not i.strip() or i not in owned for i in lineup)
+                or len(set(lineup))!=3):
+            return 'invalid', []
+        if any(p['entityId'] in lineup and not p.get('level') for p in available):
+            return 'invalid', []
+        return 'game', list(lineup)
+    team=[]
+    for n in range(1,4):
+        matches=[p['entityId'] for p in available if p['name']=='斗宠'+str(n)]
+        if len(matches)!=1:
+            return 'none', []
+        team.append(matches[0])
+    return 'named', team
+
+
 def select_team(ctx,requested):
-    require_feature(ctx, 'pet-arena')
-    available=pets(ctx, selected=True);owned={p['entityId'] for p in available}
+    require_feature(ctx,'pet-arena')
+    available=pets(ctx,selected=True)
+    owned={p['entityId'] for p in available}
     if all(not p for p in requested):
-        team=[]
-        for n in range(1,4):
-            matches=[p['entityId'] for p in available if p['name']=='斗宠'+str(n)]
-            if len(matches)!=1:raise Condition('PetTeamRequired')
-            team.append(matches[0])
-    else:team=list(requested)
+        source,team=automatic_team(ctx.record,available)
+        if source=='invalid':
+            raise Condition('PetTeamInvalid',detail='游戏内斗宠阵容不完整，或宠物不在当前存档。请重新布阵或手动选择三只宠物。')
+        if not team:
+            raise Condition('PetTeamRequired',detail='未读到游戏内斗宠阵容或命名队伍，请在游戏内布阵或手动选择三只宠物。')
+    else:
+        team=list(requested)
     if len(team)!=3 or any(not p or p not in owned for p in team) or len(set(team))!=3:raise Condition('PetTeamInvalid')
     if any(p['entityId'] in team and p['level'] is not None and p['level'] < 30 for p in available):
         raise Condition('ConditionNotMet', detail='斗宠大会需三只出战宠物均达到 30 级。')
@@ -48,6 +77,8 @@ def fight(j,pet=False):
     if not pet:
         require_arena(j.ctx)
     team=select_team(j.ctx,j.options['petTeam']) if pet else None
+    if pet and team!=j.competition_team:
+        raise Condition('PetTeamInvalid',detail='本次挑战期间斗宠阵容已变化，请核对后重新开始。')
     counter='petArenaChallengeNum' if pet else 'arenaChallengeNum'
     remaining=j.competition_remaining
     quote=0 if remaining>0 else common('petjjcChallengeNumPointTicket' if pet else 'jjcChallengeNumPointTicket')
@@ -135,12 +166,19 @@ def fight(j,pet=False):
 
 def build(j,op):
     pet=op=='pet-arena'
-    if pet:select_team(j.ctx,j.options['petTeam'])
-    else:require_arena(j.ctx)
+    if not pet:
+        require_arena(j.ctx)
+    elif any(j.options['petTeam']):
+        # Explicit choices must not be replaced by a different formation.
+        select_team(j.ctx,j.options['petTeam'])
     j.ctx.refresh()
+    if pet:
+        session=getattr(j.ctx,'session',None)
+        if not any(j.options['petTeam']) and hasattr(session,'capture_record'):
+            session.capture_record(0.6, fields=('clientStore',))
+        j.competition_team=select_team(j.ctx,j.options['petTeam'])
     remaining=integer(field(j.ctx.scene,'petArenaChallengeNum' if pet else 'arenaChallengeNum'),10000)
     j.competition_remaining=remaining;j.competition_initialized=False;j.competition_target=None
     if j.options.get('challengeCountMode','fixed')=='available':count=remaining
     else:count=j.options['count'] if j.settings['allowPointCurrency'] else min(j.options['count'],remaining)
-    if pet and count>0:select_team(j.ctx,j.options['petTeam'])
     for n in range(count):j.add(('斗宠大会' if pet else '竞技场')+f' · 第{n+1}次',lambda:fight(j,pet))

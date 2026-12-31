@@ -171,6 +171,7 @@ internal sealed class ForumSignInWindow : Window
     {
         if(owner.IsVisible)Owner=owner;
         Title="群组签到 · 造梦行囊";Width=1050;Height=760;MinWidth=800;MinHeight=550;
+        WindowSizing.Attach(this);
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.CanResizeWithGrip;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         FontFamily=owner.FontFamily;SetResourceReference(BackgroundProperty,"CardBrush");SetResourceReference(ForegroundProperty,"TextBrush");

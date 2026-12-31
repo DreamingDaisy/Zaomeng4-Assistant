@@ -338,6 +338,7 @@ public sealed partial class OfficialGameAccountAdapter : IGameAccountAdapter, ID
                 IsOfficialSession = true,
                 PlayerLevel = OptionalCount(resources, "playerLevel", 10000),
                 FreeItemSlots = OptionalCount(resources, "freeItemSlots", 2048),
+                DiceStock = OptionalCount(resources, "diceStock", int.MaxValue),
                 ReceiveAlchemyMaterials = resources.TryGetProperty("receiveAlchemyMaterials", out var receive) &&
                     receive.ValueKind is JsonValueKind.True or JsonValueKind.False ? receive.GetBoolean() : null,
                 PassedMapIds = ParsePassedMaps(resources),

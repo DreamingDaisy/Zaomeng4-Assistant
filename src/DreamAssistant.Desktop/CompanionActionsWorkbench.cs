@@ -19,7 +19,7 @@ public partial class MainWindow
     {
         menu.Items.Clear();
         var options=bag.Actions?.GetValueOrDefault(row.Companion.ComparisonTag??"");
-        menu.Items.Add(new MenuItem {Header=$"序号 {row.Slot} · {row.Companion.Name}",IsEnabled=false});
+        menu.Items.Add(new MenuItem {Header=$"序号 {row.Slot} · {row.NameLabel}",IsEnabled=false});
         foreach(int role in new[]{1,2,0})
         {
             var key=options?.Key(role);
@@ -40,7 +40,7 @@ public partial class MainWindow
         string kind=pet?"宠物":"坐骑";
         string verb=role==0?"放生":$"为 {role}P 出战";
         var dialog=new AppDialog(this,verb+" · "+kind);
-        dialog.Body.Children.Add(AppDialog.Label($"{SaveCaption(saveId)} · 序号 {row.Slot} · {unit.Name}（{unit.SpeciesName}）"));
+        dialog.Body.Children.Add(AppDialog.Label($"{SaveCaption(saveId)} · 序号 {row.Slot} · {row.NameLabel}（{row.SpeciesLabel}）"));
         static string N(uint? n)=>n?.ToString()??"未读取";
         dialog.Body.Children.Add(AppDialog.Label($"等级 {N(unit.Level)} · 生命资质 {N(unit.HealthAptitude)} · 攻击资质 {N(unit.AttackAptitude)} · 防御资质 {N(unit.DefenseAptitude)}"));
         if(pet)dialog.Body.Children.Add(AppDialog.Label($"潜力 {N(unit.Potential)} · 根骨 {N(unit.Bone)} · 灵力 {N(unit.Spirit)} · {row.Quality}"));
@@ -86,7 +86,7 @@ public partial class MainWindow
                     ? after.Used==bag.Used-1 && after.Rows.All(r=>r.ComparisonTag!=tag)
                     : after.Actions?.GetValueOrDefault(tag)?.Player==role);
             inventoryRefreshNeeded=!confirmed;
-            if(confirmed)inventoryMessage=role==0?$"{row.Companion.Name} 已放生，背包已更新。":$"{row.Companion.Name} 已为 {role}P 出战。";
+            if(confirmed)inventoryMessage=role==0?$"{row.NameLabel} 已放生，背包已更新。":$"{row.NameLabel} 已为 {role}P 出战。";
             else inventoryError=result.Status switch {
                 "stale"=>result.Inventory?.ReleaseHint ?? "存档或个体信息已变化，未提交。请刷新背包。",
                 "not-sent"=>"未提交，请重新读取背包。",

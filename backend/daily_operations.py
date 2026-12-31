@@ -665,7 +665,19 @@ def new_year_claim(j, op, now):
     # V59.7 ActivityChildView and MoreBuffView use the free activity
     # path. Neither the store SKU nor a client-supplied ID is accepted.
     rid = ctx.record['_id']
-    reply = j.act('scene.playerHandler.rewardGiftByFree',dict(activeId=active,pNum=1))
+    def remember():
+        if not hasattr(ctx.session,'confirmed_holiday_gifts'):
+            ctx.session.confirmed_holiday_gifts=set()
+        ctx.session.confirmed_holiday_gifts.add((rid,active))
+    try:
+        reply = j.act('scene.playerHandler.rewardGiftByFree',dict(activeId=active,pNum=1))
+    except Condition as error:
+        # A verified already-claimed response also closes the card. Never
+        # count this as a new reward, or infer a claim from the code alone.
+        if (gift and error.outcome=='AlreadyCompleted' and error.code and
+                ctx.record.get('_id')==rid):
+            remember()
+        raise
     valid = (ctx.record.get('_id') == rid and
              ('activeId' not in reply or wire_uint(reply['activeId']) == active) and
              not any(reply.get(k) for k in ('consume','removeItems','costGem','pointTicket','error')))
@@ -676,9 +688,7 @@ def new_year_claim(j, op, now):
     if not valid:
         j.details.append('元旦福利回执未能核实，请在游戏内核对，未重复提交。')
         raise Uncertain()
-    if not hasattr(ctx.session, 'confirmed_holiday_gifts'):
-        ctx.session.confirmed_holiday_gifts = set()
-    ctx.session.confirmed_holiday_gifts.add((rid,active))
+    remember()
     if gift:
         j.read_rewards({'items':[dict(id=199000337,count=1)]})
     else:
@@ -776,9 +786,71 @@ def upgrade_difficulty(j, mid):
     j.act('scene.copyHandler.upCopyLevel', {'copyId':mid})
 
 
+def _dice_stock(j):
+    from daily_conditions import DIE_ID
+    from resource_projection import free_item_slots
+    from crafting_actions import items
+    j.ctx.refresh()
+    record=j.ctx.record
+    stock=items(record)
+    free=free_item_slots(record)
+    if stock is None or free is None:
+        raise Condition('StateUnverified',detail='未读到可靠的道具背包和骰子库存，未投掷。')
+    if stock[DIE_ID]==0:
+        raise Condition('NoAvailableAttempts',detail='背包中没有骰子，未投掷。')
+    if free<1:
+        raise Condition('InsufficientResources',detail='请至少留出 1 格道具背包。')
+    j.adventure_slots=free
+    return stock[DIE_ID]
+
+
+def _claim_before_roll(j):
+    from daily_conditions import dice_claim_condition, dice_grant
+    reason=dice_claim_condition(j.ctx.send,DICE_KEYS[j.definition['operation']])
+    if reason:
+        if reason[0] in ('AlreadyCompleted','ConditionNotMet'):
+            raise Condition('AlreadyCompleted',detail=reason[1]+' 接下来只使用已有骰子。')
+        raise Condition(reason[0],detail=reason[1])
+    def verify(reply):
+        if not dice_grant(reply):
+            j.details.append('免费骰子回执未核实，未继续投掷。')
+            raise Uncertain()
+    result=j.act('scene.holidayHandler.getGridActiveItemNew',{'isAll':0},'dice',check_receipt=verify)
+    j.details.append(f"已领取免费骰子 {result['itemNum']} 枚。")
+
+
+def _build_adventure(j):
+    mode=j.options['adventureMode']
+    j.permission('items',1)
+    limit=j.options['itemLimit']
+    op=j.definition['operation']
+    board=DICE_KEYS[op]
+    if mode in ('claim-roll','claim-stock'):
+        j.add(f'领取 {board} 冒险免费骰子',lambda:_claim_before_roll(j))
+    if mode=='claim-stock':
+        # The desktop journals this claim first. A separate stock preparation
+        # reads the same save after the receipt, before scheduling any rolls.
+        return
+    j.adventure_remaining=_dice_stock(j) if mode=='stock' else None
+    count=min(j.adventure_remaining if mode=='stock' else j.options['count'],limit)
+    for n in range(count):
+        j.add(f'投掷 {board} 骰子 · 第{n+1}次',lambda first=n==0:roll_dice(j,op,first))
+
+
 def roll_dice(j, op, first):
     # WalkNumberModule and EveryDayCopyView share this persistent switch.
     # WalkNumberMediator.startGo sends only gridKey on a normal roll.
+    adventure = op in DICE_KEYS and 'adventureMode' in j.options
+    if adventure:
+        j.permission('items',1)
+        if j.adventure_remaining is None:
+            j.adventure_remaining=_dice_stock(j)
+        elif j.adventure_remaining and j.adventure_slots<=0:
+            # A new reward may have filled the last slot. Recheck the bag but
+            # never increase the original stock allowance on a later refresh.
+            j.adventure_remaining=min(j.adventure_remaining,_dice_stock(j))
+        if j.adventure_remaining < 1:
+            raise Condition('NoAvailableAttempts',detail='已用完本批可用骰子，未购买或追加。')
     receive = j.options.get('receiveAlchemyMaterials')
     if first and receive is not None:
         j.permission('items', 1)
@@ -803,10 +875,24 @@ def roll_dice(j, op, first):
         j.dice_settings_verified = True
     if receive is not None and not j.dice_settings_verified:
         raise Condition('StateUnverified', detail='未确认丹药材料设置，未投掷。')
-    j.act('scene.holidayHandler.goGrid', {'gridKey':DICE_KEYS[op]}, 'dice', costs={'items':1})
+    def check_roll(reply):
+        from daily_conditions import DIE_ID, number
+        if (number(reply.get('costItem'))!=DIE_ID or
+                ('gridKey' in reply and number(reply['gridKey'])!=DICE_KEYS[op]) or
+                any(reply.get(k) for k in ('costGem','consumeYB','pointTicket'))):
+            j.details.append('骰子消耗或棋盘回执不符，已停止。')
+            raise Uncertain()
+    receipt=j.act('scene.holidayHandler.goGrid', {'gridKey':DICE_KEYS[op]}, 'dice', costs={'items':1},
+          check_receipt=check_roll if adventure else None)
+    if adventure:
+        j.adventure_remaining-=1
+        if receipt.get('itemId'):
+            j.adventure_slots-=1
 
 def build(j,op):
     count=j.options['count']
+    if op in DICE_KEYS and 'adventureMode' in j.options:
+        return _build_adventure(j)
     if op in ('yunxiao-sign', 'christmas-gift', 'newyear-gift', 'newyear-double'):
         j.add(j.definition['name'], lambda: free_event(j, op))
         return

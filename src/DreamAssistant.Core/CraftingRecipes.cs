@@ -184,7 +184,7 @@ public static class CraftingRecipeCatalog
         if (recipe.Id == 0 || recipe.ResultItemId == 0 || string.IsNullOrWhiteSpace(recipe.Name) ||
             recipe.Kind is not ("equipment" or "treasure") || recipe.Variants is not { Count: > 0 } ||
             recipe.Kind == "equipment" && (string.IsNullOrWhiteSpace(recipe.Role) ||
-                recipe.Slot is not ("armor" or "weapon" or "weaponTwo" or "ornament")) ||
+                recipe.Slot is not ("armor" or "weapon" or "weaponTwo" or "ornament" or "lingyu")) ||
             recipe.Kind == "treasure" && (recipe.TreasureRange is not { MinimumGrowth: > 0 } range ||
                 range.MaximumGrowth < range.MinimumGrowth))
             throw new InvalidDataException("配方条目无效。");

@@ -14,6 +14,7 @@ public static class PlanSafety
         d.DisassembleFeathers = d.UpgradeDifficulty = false;
         d.ReceiveAlchemyMaterials = null;
         d.PetTeam = ["", "", ""];
+        if (DailyExecutionCatalog.AdventureBlocker(task) != null) task.Enabled = false;
     }
 
     internal static IReadOnlyList<TaskInstance> PrepareImport(RoutinePlan copy)
@@ -22,7 +23,7 @@ public static class PlanSafety
         foreach (var task in copy.Tasks)
         {
             var d = task.Daily;
-            if (QuickDailyPlan.ExtraCosts(task) != null || d.AllowSouls || d.AllowCooldownPurchase ||
+            if (DailyExecutionCatalog.AdventureBlocker(task) != null || QuickDailyPlan.ExtraCosts(task) != null || d.AllowSouls || d.AllowCooldownPurchase ||
                 d.SoulBudget != 0 || d.ItemLimit != 0 || d.ContributionBudget != 0 || task.Settings.PointBudget != 0 ||
                 d.PetTeam.Any(p => p.Length > 0) || DailyExecutionCatalog.Definition(task)?.Operation == "spend-souls")
             {
@@ -38,10 +39,11 @@ public static class PlanSafety
     public const long ShopPrice = 5_000_000;
     public const long MazeCooldown = 10_000;
 
-    public static string? Preview(RoutinePlan executable, Func<TaskInstance, string> label)
+    public static string? Preview(RoutinePlan executable, Func<TaskInstance, string> label, long? diceStock=null)
     {
         long souls = 0, points = 0, contribution = 0, items = 0;
-        bool dynamicPrice = false, hasMaze = false;
+        bool dynamicPrice = false, hasMaze = false, claimDice=false;
+        long diceLimit=0;
         var lines = new List<string>();
         foreach (var task in executable.Tasks.Where(t => t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)))
         {
@@ -74,7 +76,16 @@ public static class PlanSafety
                     notes.Add(task.Daily.ShopSummary()+"，按实时商品报价花费灵魂，不花点券，不买次数");
                     break;
                 case "dice-4399":
-                    notes.Add(task.Daily.AllowItems ? $"每次投掷消耗 1 枚骰子，最多 {Math.Min(count,task.Daily.ItemLimit)} 枚" : "未允许使用骰子");
+                case "dice-9981":
+                case "dice-2026":
+                    notes.Add(DailyExecutionCatalog.AdventureSummary(task));
+                    if (task.Daily.AllowItems)
+                    {
+                        notes.Add("每次投掷消耗 1 枚骰子，不买骰子");
+                        diceLimit+=task.Daily.AdventureMode is "stock" or "claim-stock"
+                            ? task.Daily.ItemLimit : Math.Min(count,task.Daily.ItemLimit);
+                        claimDice |= task.Daily.AdventureMode is "claim-roll" or "claim-stock";
+                    }
                     break;
             }
             if (DailyExecutionCatalog.Definition(task)?.Operation=="secret-shop")
@@ -84,7 +95,8 @@ public static class PlanSafety
             }
             if (task.Settings.AllowPointCurrency) points += task.Settings.PointBudget;
             if (task.Daily.AllowContribution) contribution += task.Daily.ContributionBudget;
-            if (task.Daily.AllowItems) items += task.Daily.ItemLimit;
+            // The three legacy actions still expose a generic item budget in their editor.
+            if (task.Daily.AllowItems && task.Daily.AdventureMode==null) items += task.Daily.ItemLimit;
             if (QuickDailyPlan.ExtraCosts(task) is { } extra) notes.Add(extra);
             if (notes.Count > 0) lines.Add(label(task) + " · " + string.Join("，", notes));
         }
@@ -94,6 +106,13 @@ public static class PlanSafety
         if (dynamicPrice) totals.Add("动态灵魂费用待定，未计入合计");
         if (points > 0) totals.Add($"点券上限合计 {points:N0}");
         if (items > 0) totals.Add($"道具上限合计 {items:N0}");
+        if (diceLimit>0)
+        {
+            string estimate=diceStock is >=0 ? $"当前库存 {diceStock:N0} 枚，预计最多使用其中 {Math.Min(diceStock.Value,diceLimit):N0} 枚"
+                : "库存尚未核实，无法估算本次用量";
+            totals.Add("各棋盘共用骰子 · "+estimate+"。"+
+                (claimDice ? "新领的免费骰子也可用于本次投掷。" : "")+"以投掷前核对为准，不购买。");
+        }
         if (contribution > 0) totals.Add($"贡献上限合计 {contribution:N0}");
         if (hasMaze) totals.Add("迷宫按每项最多 20,000 灵魂估算，实际费用取决于开格结果和冷却状态。");
         if (dynamicPrice) totals.Add("动态费用按实际余额检查，预估金额不设扣费上限。");

@@ -398,7 +398,7 @@ public partial class MainWindow
         GameInventoryBag bag, GameInventoryReadback? snapshot)
     {
         var rows = bag.Rows;
-        var dialog = new AppDialog(this, "一键分解低品质羽毛", Math.Min(610,SystemParameters.WorkArea.Width));
+        var dialog = new AppDialog(this, "一键分解低品质羽毛", 610);
         if(snapshot!=null)
         {
             var save=Text(SaveCaption(snapshot.Save.SaveId),14,true);
@@ -579,7 +579,7 @@ public partial class MainWindow
         public GameInventoryItem Item { get; } = item;
         public string Quality { get; } = feathers ? FeatherQualityName(item.QualityCode) : EquipmentOrganization.QualityName(item.QualityCode);
         public string QualityBadge { get; } = feathers ? FeatherShortQualityName(item.QualityCode) : EquipmentOrganization.QualityName(item.QualityCode);
-        public string Part { get; } = EquipmentOrganization.PartName(item.EquipmentPart);
+        public string Part { get; } = EquipmentOrganization.DisplayPart(item);
         public Brush RarityDotBrush => owner.ItemColors(Quality).Dot;
         public Brush RarityFgBrush => owner.ItemColors(Quality).Foreground;
         public Brush RarityBgBrush => owner.ItemColors(Quality).Background;

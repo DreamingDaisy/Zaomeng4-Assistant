@@ -381,6 +381,8 @@ public partial class MainWindow
             var pathLabel=string.IsNullOrWhiteSpace(survivalPreviewChoices) ? "最高分路线" : "离线自选路线";
             hero.Children.Add(RouteLine($"{pathLabel} · {answers} · ",
                 $"预计 {route.Score:N0} 分 · 剩余生命 {route.FinalAttributes.Health:N0}", "", "AccentBrush", true));
+            if (string.IsNullOrWhiteSpace(survivalPreviewChoices))
+                hero.Children.Add(HelpText("总分相同时，优先多答题、保留生命，再比较成功次数和属性余量。"));
             if (route.FinalAttributes.Health == 0)
                 hero.Children.Add(Text($"这条路线在第 {route.Steps.Count} 题后生命归零，共输入 {survivalPreviewQuestionCount} 题。", 12, false, "MutedBrush"));
             var accent = new Border { BorderThickness = new(3, 0, 0, 0), Padding = new(0, 4, 0, 4), Child = hero };

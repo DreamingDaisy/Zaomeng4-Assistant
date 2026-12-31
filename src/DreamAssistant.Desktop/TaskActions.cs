@@ -10,6 +10,18 @@ public partial class MainWindow
     private TaskRemoval? lastRemoval;
     private readonly IExecutionBackend executionBackend = new UnconnectedBackend();
 
+    private ContextMenu? activeBatchMenu;
+    private void ShowBatchMenu(FrameworkElement anchor,bool atPointer)
+    {
+        if(activeBatchMenu!=null)activeBatchMenu.IsOpen=false;
+        var menu=BuildBatchMenu();
+        menu.PlacementTarget=anchor;
+        if(atPointer)menu.Placement=System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        activeBatchMenu=menu;
+        menu.Closed+=(_,_)=>{ if(activeBatchMenu==menu)activeBatchMenu=null; };
+        menu.IsOpen=true;
+    }
+
     private ContextMenu BuildBatchMenu()
     {
         var menu = NewMenu(); var visible = VisibleTasks().ToList();

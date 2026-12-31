@@ -33,8 +33,8 @@
       </Style>
     </ResourceDictionary>
   </Window.Resources>
-  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" ClipToBounds="True">
-    <Grid>
+  <Border x:Name="ShellFrame" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" ClipToBounds="True">
+    <Grid x:Name="ShellLayout">
       <Grid.RowDefinitions>
         <RowDefinition Height="44"/>
         <RowDefinition Height="*"/>
@@ -106,7 +106,7 @@
       </Border>
       <Grid Grid.Row="1">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="196"/>
+          <ColumnDefinition x:Name="NavigationWidth" Width="196"/>
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
@@ -117,7 +117,7 @@
               <Button x:Name="SettingsNav" Content="设置" Tag="settings" Style="{StaticResource NavButton}" Click="Navigate"
                       local:UiProps.IconData="M8 1 H12 L13 3.5 15 4.5 18 4 20 8 18 10 18 11 20 13 18 17 15 16.5 13 17.5 12 20 8 20 7 17.5 5 16.5 2 17 0 13 2 11 2 10 0 8 2 4 5 4.5 7 3.5 Z M13.5 10.5 A3.5 3.5 0 1 1 6.5 10.5 A3.5 3.5 0 1 1 13.5 10.5"/>
             </StackPanel>
-            <StackPanel>
+            <StackPanel x:Name="NavigationItems">
               <TextBlock Text="行囊与物资" Style="{StaticResource NavGroup}"/>
               <Button x:Name="InventoryNav" Content="物资管理" Tag="inventory" Style="{StaticResource NavButton}" Click="Navigate"
                       local:UiProps.IconData="M3 6 H17 L19 18 Q19 20 17 20 H3 Q1 20 1 18 Z M6 8 V5 A4 4 0 0 1 14 5 V8 M7 13 H13"/>
@@ -211,7 +211,7 @@
                 <Button x:Name="DismissJump" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="Esc" FontSize="11"
                         FontFamily="{StaticResource MonoFont}" Margin="8,0,0,0" Padding="8,4" VerticalAlignment="Center"
                         Click="DismissCommandPalette" AutomationProperties.Name="关闭快速跳转"/>
-                <TextBox x:Name="CommandSearch" Tag="搜索页面、当期活动或快捷操作…" FontSize="15" Height="42"
+                <TextBox x:Name="CommandSearch" Tag="搜索页面、任务、活动或快捷操作…" FontSize="15" Height="42"
                          local:UiProps.IconData="{x:Static local:UiProps.Search}" AutomationProperties.Name="搜索页面、当期活动或快捷操作"
                          TextChanged="FilterCommands"/>
               </DockPanel>

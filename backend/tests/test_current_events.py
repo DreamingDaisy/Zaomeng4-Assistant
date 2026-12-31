@@ -195,6 +195,59 @@ class FreeEventTests(unittest.TestCase):
         self.c.record.update(giftList=[],itemsBag=dict(itemCount=2,items=[]),time=int(now.timestamp()*1000))
         return now
 
+    def test_new_year_claim_uses_account_and_save_markers_including_late_push(self):
+        from daily_status import new_year_status
+        now=self.holiday()
+        rid=self.c.record['_id']
+        def state():
+            return new_year_status(self.c,'newyear-gift',now,self.c.session.activity_windows)['state']
+        self.gift.accept(dict(rid=rid,activeList={}))
+        self.assertEqual(state(),'available')
+        self.c.record['activeList']={rid+'_1471':'1','1471':0}
+        self.assertEqual(state(),'completed')
+        self.c.record['activeList']={'other_1471':1,'1468':1}
+        self.assertEqual(state(),'available')
+        self.gift.accept(dict(rid='other',activeList={'1471':1}))
+        self.assertEqual(state(),'available')
+        self.gift.accept(dict(rid=rid,activeList={'1471':True}))
+        self.assertEqual(state(),'unknown')
+        self.gift.accept(dict(rid=rid,activeList={'1471':1}))
+        self.gift.accept(dict(rid=rid,activeList={'1468':0}))
+        self.c.record.pop('giftList')
+        self.assertEqual(state(),'completed')
+        self.assertEqual(self.play('EVENT-1471',now)['outcome'],'AlreadyCompleted')
+        self.assertEqual(self.c.calls,[])
+        self.c.session.scene_generation=2
+        self.assertEqual(state(),'unknown')
+
+    def test_confirmed_new_year_claim_survives_missing_secondary_ledger(self):
+        from daily_status import new_year_status
+        now=self.holiday()
+        rid=self.c.record['_id']
+        self.gift.accept(dict(rid=rid,activeList={}))
+        self.c.reply=lambda *_:dict(code=200,activeId=1471,propId=199000337)
+        self.assertEqual(self.play('EVENT-1471',now)['status'],'confirmed')
+        self.c.record.pop('giftList')
+        self.assertEqual(new_year_status(self.c,'newyear-gift',now,self.c.session.activity_windows)['state'],'completed')
+        self.assertEqual(len(self.c.calls),1)
+
+    def test_new_year_duplicate_response_closes_this_card_without_another_claim(self):
+        from daily_status import new_year_status
+        now=self.holiday()
+        rid=self.c.record['_id']
+        self.gift.accept(dict(rid=rid,activeList={}))
+        self.c.reply=lambda *_:dict(code=500)
+        self.assertEqual(self.play('EVENT-1471',now)['status'],'rejected')
+        self.assertEqual(new_year_status(self.c,'newyear-gift',now,self.c.session.activity_windows)['state'],'available')
+        self.c.reply=lambda *_:dict(code=500,message='您已经领取过该礼包')
+        reply=self.play('EVENT-1471',now)
+        self.assertEqual(reply['outcome'],'AlreadyCompleted')
+        self.assertFalse(reply['rewards'])
+        self.assertEqual(new_year_status(self.c,'newyear-gift',now,self.c.session.activity_windows)['state'],'completed')
+        self.assertEqual(self.play('EVENT-1471',now)['outcome'],'AlreadyCompleted')
+        self.assertEqual(len(self.c.calls),2)
+        self.assertNotIn(('another',1471),self.c.session.confirmed_holiday_gifts)
+
     def test_v597_free_gift_never_uses_the_paid_store_offer(self):
         now=self.holiday()
         self.c.reply=lambda *_:dict(code=200,activeId=1471,propId=199000337)

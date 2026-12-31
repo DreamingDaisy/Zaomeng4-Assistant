@@ -83,6 +83,17 @@ internal static class ExecutionPresentationChecks
             var result=runner.RunAsync(new(){Tasks=[t]}).GetAwaiter().GetResult();
             Require(result.Status=="completed" && backend.Sends==1 && summary!.Skipped && summary.Text.Contains("已跳过") && summary.Text.Contains("次数已用完") && !summary.Text.Contains("收益"));
             Require(ExecutionPresentation.Progress(result)=="免费挑战次数已用完");
+            foreach(var (detail,expected) in new[]{("当前没有达成在线时长的免费骰子。","在线时长"),
+                ("今日免费骰子已领完。","已领完"),("背包中没有骰子，未投掷。","没有骰子"),("已用完本批可用骰子，未购买或追加。","已投完")})
+            {
+                var step=result.Tasks[0].DailySteps!.First() with { Name="冒险骰子",Detail=detail,
+                    Outcome=expected=="已领完"?"AlreadyCompleted":"NoAvailableAttempts" };
+                var dice=result.Tasks[0] with { DailySteps=[step],Name="4399 冒险" };
+                Require(DailyHistory.Status(step).Contains(expected) &&
+                    ExecutionPresentation.TaskState(dice).Contains(expected) &&
+                    ExecutionPresentation.Progress(result with {Tasks=[dice]}).Contains(expected) &&
+                    !ExecutionPresentation.TaskState(dice).Contains("次数已用完"));
+            }
         });
         check("invalid_initial_daily_condition_does_not_run_dependent_following_steps",()=>
         {

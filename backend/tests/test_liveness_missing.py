@@ -16,6 +16,71 @@ from test_daily_tasks import request
 
 
 class LivenessTests(unittest.TestCase):
+    def test_task_crosses_daily_and_weekly_thresholds_in_one_run(self):
+        for key in ('liveness-recipe','liveness-shortcut'):
+            for partial in ({},dict(liveness={'dayActivePoint':30})):
+                worker=DailyTasks()
+                eid=str(uuid4())
+                old=dict(tasks={'1':dict(isCompleted=1)},dayActivePoint=20,activePoint=440,
+                         dayRewardHistory={},weekRewardHistory={})
+                fresh=dict(old,dayActivePoint=30,activePoint=450,tasks={'1':dict(isCompleted=2)})
+                record=dict(_id='a',liveness=old)
+                reads=[]; sent=[]
+                def refresh(force):
+                    reads.append(force)
+                    if len(reads)>1:
+                        record['liveness']=fresh
+                session=SimpleNamespace(daily_scene={'curRecord':record},read_resources=refresh)
+                def send(route,body):
+                    sent.append(body)
+                    return dict(code=200, **partial) if len(sent)==1 else dict(code=200,items=[])
+                steps=[worker.execute(request(key,i,eid),send,session) for i in range(24)]
+                self.assertEqual(sent,[dict(id=1),dict(id=30,type=0),dict(id=450,type=1)])
+                self.assertEqual(reads,[True,True])
+                self.assertIn('活跃度 +10，今日 30 点，本周 450 点',steps[0]['detail'])
+
+    def test_a_partial_task_table_never_hides_the_next_eligible_task(self):
+        key='liveness-shortcut'; eid=str(uuid4()); worker=DailyTasks()
+        old=dict(tasks={'1':dict(isCompleted=1),'2':dict(isCompleted=1)},dayActivePoint=20,
+                 activePoint=440,dayRewardHistory={},weekRewardHistory={})
+        record=dict(_id='a',liveness=old)
+        sent=[]
+        def refresh(force):
+            if sent:
+                record['liveness']=dict(old,tasks={'1':dict(isCompleted=2),'2':dict(isCompleted=1)},
+                                        dayActivePoint=30,activePoint=450)
+        def send(route,body):
+            sent.append(body['id'])
+            if len(sent)==1:
+                return dict(code=200,liveness=dict(old,tasks={'1':dict(isCompleted=2)},
+                                                   dayActivePoint=30,activePoint=450))
+            return dict(code=200,liveness=dict(old,tasks={'1':dict(isCompleted=2),'2':dict(isCompleted=2)},
+                                               dayActivePoint=40,activePoint=460))
+        session=SimpleNamespace(daily_scene={'curRecord':record},read_resources=refresh)
+        for n in (0,1):
+            self.assertEqual(worker.execute(request(key,n,eid),send,session)['status'],'confirmed')
+        self.assertEqual(sent,[1,2])
+
+    def test_stale_readback_full_bag_and_changed_save_never_trigger_retry(self):
+        for mode in ('full','stale','changed'):
+            key='liveness-recipe'; eid=str(uuid4()); worker=DailyTasks()
+            record=dict(_id='a',liveness=dict(tasks={'1':dict(isCompleted=1)},dayActivePoint=20))
+            if mode=='full':
+                record['itemsBag']=dict(itemCount=1,items=[dict(id=100,count=12)])
+            sent=[]
+            def refresh(force):
+                if mode=='changed' and sent:
+                    record['_id']='b'
+                    record['liveness']=dict(tasks={'1':dict(isCompleted=2)},dayActivePoint=30)
+            session=SimpleNamespace(daily_scene={'curRecord':record},read_resources=refresh)
+            def send(route,body):
+                sent.append(body)
+                return dict(code=200)
+            step=worker.execute(request(key,0,eid),send,session)
+            self.assertEqual(sent,[] if mode=='full' else [dict(id=1)])
+            self.assertEqual(step['outcome'],'InsufficientResources' if mode=='full' else 'StateUnverified')
+            self.assertEqual(worker.uncertain,mode!='full')
+
     def run_steps(self, key, state):
         worker = DailyTasks()
         eid = str(uuid4())

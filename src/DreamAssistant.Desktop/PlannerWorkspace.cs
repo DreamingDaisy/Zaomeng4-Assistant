@@ -10,6 +10,7 @@ public partial class MainWindow
     private Expander? archivedTasks;
     private Button? planCapacity;
     private Button? selectVisible;
+    private TextBlock? planFilterHint;
     private ScrollViewer? planScroll;
     private string planFacet = "全部";
 
@@ -60,7 +61,7 @@ public partial class MainWindow
         shortcuts.Children.Add(Button("＋ 日常任务", () => { routineGroup = "方案任务库"; Go("routine"); }, true));
         shortcuts.Children.Add(Button("＋ 副本刷取", () => Go("farming")));
         var dailyImport = Button("导入日常方案", () => ImportTemplate(false));
-        dailyImport.ToolTip = "新建日常方案，含神秘商店、联盟贡献、守卫须弥山、领取和投掷 4399 骰子。保留原方案，导入后按需勾选。";
+        dailyImport.ToolTip = "新建日常方案，含神秘商店、联盟贡献、守卫须弥山和冒险骰子。冒险投掷需先在设置中授权，也可改为仅领取。保留原方案。";
         shortcuts.Children.Add(dailyImport);
         var fullImport = Button("导入全部活动", () => ImportTemplate(true));
         fullImport.ToolTip = "按当前档期新建方案，包含日常、对战及副本任务。保留当前方案。";
@@ -106,8 +107,12 @@ public partial class MainWindow
             if (!EditsValid()) return;
             var targets = VisibleTasks().Where(t => !DailyExecutionCatalog.IsLocalSurvival(t)).ToList();
             if (targets.Count == 0) return;
-            bool check = targets.Any(t => !t.Enabled);
-            foreach (var task in targets) task.Enabled = check;
+            var eligible = targets.Where(t=>t.Enabled || DailyExecutionCatalog.AdventureBlocker(t)==null).ToList();
+            bool check = eligible.Any(t=>!t.Enabled);
+            if (eligible.Count==0 || check && eligible.Count!=targets.Count)
+                ShowToast($"已跳过 {targets.Count-eligible.Count} 项冒险，请先在设置中允许消耗骰子或改为仅领取。");
+            if (eligible.Count==0) return;
+            foreach (var task in eligible) task.Enabled = check;
             MarkDirty();
             RefreshTasks();
         });
@@ -117,12 +122,11 @@ public partial class MainWindow
         selection.Children.Add(enabled);
         Add(searchRow, selection, 2);
         var batch = PlannerCommand("批量 ▾", "M1 2 L5 6 9 2", () => { }); batch.Margin = new Thickness(0);
-        batch.Click += (_, _) =>
-        {
-            var menu = BuildBatchMenu();
-            menu.PlacementTarget = batch; menu.IsOpen = true;
-        };
+        batch.Click += (_, _) => ShowBatchMenu(batch,false);
         Add(searchRow, batch, 4); filters.Children.Add(searchRow);
+        planFilterHint=Text("",12,false,"WarningBrush");
+        planFilterHint.Margin=new(0,7,0,0);
+        filters.Children.Add(planFilterHint);
         filters.Margin = new Thickness(0, 0, 0, 12); Add(content, filters, 0, 2);
         planRows = new StackPanel();
         archivedTasks = new Expander { Visibility = Visibility.Collapsed };
@@ -150,11 +154,54 @@ public partial class MainWindow
         MenuAction(menu, "重命名", RenamePlan);
         menu.Items.Add(new Separator());
         MenuAction(menu, "导入方案…", ImportPlan); MenuAction(menu, "导出当前方案…", ExportPlan);
+        menu.Items.Add(new Separator());
+        MenuAction(menu, "删除当前方案…", DeleteCurrentPlan, !HasActiveWriteOperation);
         menu.PlacementTarget = anchor; menu.IsOpen = true;
     }
+
+    private void DeleteCurrentPlan()
+    {
+        if (HasActiveWriteOperation || !EditsValid()) return;
+        var profile = state.ActiveProfile;
+        var plan = Plan;
+        var dialog = new AppDialog(this, "删除当前方案", 480);
+        dialog.Body.Children.Add(AppDialog.Label($"「{profile.Name}」中的「{plan.Name}」", 16));
+        dialog.Body.Children.Add(AppDialog.Label($"将删除整套方案及全部 {plan.Tasks.Count} 项任务，包含未勾选、被筛选隐藏和非当期的任务。此操作无法撤销。"));
+        dialog.Body.Children.Add(HelpText(profile.Plans.Count == 1
+            ? "这是最后一套方案。删除后会新建一套空白方案，保留游戏存档和一键日常设置。"
+            : "其他方案、游戏存档和一键日常设置不受影响。"));
+        dialog.AddAction("取消", DialogChoice.Cancel, isDefault:true);
+        dialog.AddAction("确认删除方案", DialogChoice.Primary, primary:true);
+        dialog.ShowDialog();
+        if (dialog.Choice != DialogChoice.Primary || HasActiveWriteOperation ||
+            !ReferenceEquals(state.ActiveProfile, profile) || !ReferenceEquals(Plan, plan)) return;
+        if (!PlanTaskEdits.DeleteCurrent(profile, plan.PlanId, TrySave)) return;
+        if (lastRemoval?.PlanId == plan.PlanId) lastRemoval = null;
+        selectedTask = null; dailyQuery = ""; onlyEnabled = false; planFacet = "全部";
+        RenderPage();
+        LogLocal($"已删除方案「{plan.Name}」，当前为「{Plan.Name}」。");
+    }
+
     private IEnumerable<TaskInstance> VisibleTasks() => VisibleRoutineCatalog.InSeason(Plan, RoutineNow).Tasks.Where(t =>
         (planFacet == "全部" || FeatureOrganization.TaskGroup(t) == planFacet) && (!onlyEnabled || t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t)) &&
         (TaskLabel(t) + Summary(t)).Contains(dailyQuery, StringComparison.OrdinalIgnoreCase));
+    private void UpdateSelectVisible(IReadOnlyList<TaskInstance> visible)
+    {
+        if(planFilterHint!=null)
+        {
+            int shown=visible.Count(t=>t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t));
+            int hidden=SelectedPlanCount-shown;
+            planFilterHint.Text=hidden>0 ? $"共勾选 {shown+hidden} 项，当前显示 {shown} 项。隐藏的 {hidden} 项也会执行。" : "";
+            planFilterHint.Visibility=hidden>0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if(selectVisible==null)return;
+        var targets=visible.Where(t=>!DailyExecutionCatalog.IsLocalSurvival(t)).ToList();
+        selectVisible.IsEnabled=targets.Count>0;
+        var eligible=targets.Where(t=>t.Enabled || DailyExecutionCatalog.AdventureBlocker(t)==null).ToList();
+        selectVisible.Content=eligible.Count>0 && eligible.All(t=>t.Enabled) ? "取消全选" : "全选";
+        selectVisible.ToolTip=$"仅影响当前筛选结果中的 {eligible.Count} 项可勾选任务"+
+            (eligible.Count<targets.Count ? "，跳过待设置的冒险" : "");
+    }
     private void RefreshTasks(bool revealSelected = false)
     {
         if (planRows is null || page != "daily") return;
@@ -213,13 +260,7 @@ public partial class MainWindow
             archivedTasks.Content = history;
         }
         var visible = VisibleTasks().ToList();
-        if (selectVisible != null)
-        {
-            var targets = visible.Where(t => !DailyExecutionCatalog.IsLocalSurvival(t)).ToList();
-            selectVisible.IsEnabled = targets.Count > 0;
-            selectVisible.Content = targets.Count > 0 && targets.All(t => t.Enabled) ? "取消全选" : "全选";
-            selectVisible.ToolTip = $"仅影响当前筛选结果中的 {targets.Count} 项可勾选任务";
-        }
+        UpdateSelectVisible(visible);
         Border? selectedCard = null;
         if (visible.Count == 0)
         {
@@ -245,7 +286,7 @@ public partial class MainWindow
             Add(header, index, 0);
             bool localSurvival = DailyExecutionCatalog.IsLocalSurvival(task);
             var on = new CheckBox { IsChecked = !localSurvival && task.Enabled, IsEnabled = !localSurvival,
-                VerticalAlignment = VerticalAlignment.Center, ToolTip = localSurvival ? "请在生存大冒险页使用今日免费答题" : "勾选此任务" };
+                VerticalAlignment = VerticalAlignment.Center, ToolTip = localSurvival ? "请在生存大冒险页使用今日免费答题" : "勾选此任务，右键已勾选的卡片可打开批量菜单" };
             on.Click += (_, _) =>
             {
                 if (on.IsChecked == false && inputErrors.Count > 0 &&
@@ -255,6 +296,14 @@ public partial class MainWindow
                     ShowToast("该任务已取消勾选，未保存的无效输入已恢复为上次有效值。", "success");
                 }
                 if (!EditsValid()) { on.IsChecked = task.Enabled; return; }
+                if (on.IsChecked==true && DailyExecutionCatalog.AdventureBlocker(task) is { } reason)
+                {
+                    on.IsChecked=false;
+                    selectedTask=task;
+                    RefreshTasks(true);
+                    ShowToast(reason);
+                    return;
+                }
                 task.Enabled = on.IsChecked == true;
                 MarkDirty();
                 RefreshTasks();
@@ -272,6 +321,8 @@ public partial class MainWindow
             var summary = MonoText(Summary(task));
             summary.Margin = new(0, 5, 0, 0);
             labels.Children.Add(summary);
+            if (DailyExecutionCatalog.OrderSuggestion(active,task) is { } suggestion)
+                labels.Children.Add(Text(suggestion,12,false,"AccentBrush"));
             rowSummaries[task.InstanceId] = summary;
             Add(header, labels, 2);
             var expand = PlannerCommand(expanded ? "收起 ↑" : "设置 ↓", expanded ? "M1 6 L5 2 9 6" : "M1 2 L5 6 9 2", () => { if (!EditsValid()) return; selectedTask = expanded ? null : task; RefreshTasks(!expanded); });
@@ -283,17 +334,27 @@ public partial class MainWindow
                 body.Children.Add(Divider(13, 14));
                 if (localSurvival) body.Children.Add(Button("打开生存大冒险", () => { routineGroup = "生存大冒险"; Go("routine"); }, true));
                 else if (task.Kind == "dungeon") BuildPlanDungeonEditor(body, task);
-                else if (task.Kind == "daily") BuildRecipeFields(body, task, () => { MarkDirty(); UpdateSummary(task); });
-                else
+                else if (task.Kind == "daily") BuildRecipeFields(body, task, OptionsChanged);
+                else BuildDailyOptions(body,task,OptionsChanged);
+                void OptionsChanged()
                 {
-                    BuildDailyOptions(body,task,()=>{MarkDirty();UpdateSummary(task);});
+                    if (task.Enabled && DailyExecutionCatalog.AdventureBlocker(task)!=null &&
+                        (!task.Daily.AllowItems || task.Daily.ItemLimit==0))
+                    {
+                        task.Enabled=false;
+                        on.IsChecked=false;
+                        ShowToast("已取消勾选此项冒险，设置完成后可重新勾选。");
+                    }
+                    MarkDirty();
+                    UpdateSummary(task);
+                    if(DailyExecutionCatalog.IsAdventure(task)) UpdateSelectVisible(VisibleTasks().ToList());
                 }
                 body.Children.Add(Divider());
                 var bar = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
                 var tools = new WrapPanel();
                 var up = PlannerCommand("↑ 上移", "M5 11 V1 M1 5 L5 1 9 5", () => MoveTask(-1)); up.IsEnabled = active.IndexOf(task) > 0; tools.Children.Add(up);
                 var down = PlannerCommand("↓ 下移", "M5 1 V11 M1 7 L5 11 9 7", () => MoveTask(1)); down.IsEnabled = active.IndexOf(task) < active.Count - 1; tools.Children.Add(down);
-                tools.Children.Add(Button("复制", () => { if (!EditsValid() || Plan.Tasks.Count >= 500) return; var copy = task.Copy(); Plan.Tasks.Insert(Plan.Tasks.IndexOf(task) + 1, copy); selectedTask = copy; MarkDirty(); RenderPage(); }));
+                tools.Children.Add(Button("复制", () => { if (!EditsValid() || !CanAppendTasks()) return; var copy = task.Copy(); Plan.Tasks.Insert(Plan.Tasks.IndexOf(task) + 1, copy); selectedTask = copy; MarkDirty(); RenderPage(); }));
                 Add(bar, tools, 0);
                 var remove = Button("移出方案", () => RemovePlanTasks([task.InstanceId]));
                 remove.Style = Resource<Style>("DangerTintButton");
@@ -303,6 +364,17 @@ public partial class MainWindow
             }
             var card = Card(body, new(16, 12, 16, 12), interactive: true); card.Margin = new(0, 0, 4, 10);
             if (expanded) { card.SetResourceReference(Border.BorderBrushProperty, "TintBorderBrush"); selectedCard = card; }
+            // Reuse the toolbar menu and its filtered selection. Keep editor context menus intact.
+            card.MouseUp+=(_,e)=>
+            {
+                if (e.ChangedButton!=System.Windows.Input.MouseButton.Right || !task.Enabled ||
+                    localSurvival || on.IsChecked!=true || card.Parent!=planRows) return;
+                var source=e.OriginalSource as DependencyObject;
+                if (IsInteractiveTarget(source) && source!=on &&
+                    (source is not System.Windows.Media.Visual child || !on.IsAncestorOf(child))) return;
+                e.Handled=true;
+                ShowBatchMenu(card,true);
+            };
             planRows.Children.Add(card);
         }
         if (revealSelected && selectedCard is not null && planScroll is not null)
@@ -312,11 +384,25 @@ public partial class MainWindow
         else planScroll?.ScrollToVerticalOffset(offset);
         RefreshFooter();
     }
+    private bool CanCreatePlan()
+    {
+        if (state.ActiveProfile.Plans.Count<100) return true;
+        Notice("当前档案已有 100 个方案，已达上限。请先删除不需要的方案，再新建、复制或导入。");
+        return false;
+    }
+    private string? TaskCapacityReason(int added) => Plan.Tasks.Count+added<=500 ? null :
+        $"每个方案最多 500 项（含非当期任务）。还可加入 {Math.Max(0,500-Plan.Tasks.Count)} 项，本次需要 {added} 项。请先整理任务或换一个方案。";
+    private bool CanAppendTasks(int added=1)
+    {
+        if (TaskCapacityReason(added) is not { } reason) return true;
+        Notice(reason);
+        return false;
+    }
     private void ImportTemplate(bool allActivities)
     {
         if (!EditsValid()) return;
         var profile = state.ActiveProfile;
-        if (profile.Plans.Count >= 100) { Notice("已有 100 个方案，请先整理后再导入。"); return; }
+        if (!CanCreatePlan()) return;
         if (!TrySave()) return;
         var plan = VisibleRoutineCatalog.Template(catalog, allActivities, RoutineNow);
         string title = allActivities ? "全部活动" : "日常方案";
@@ -338,8 +424,9 @@ public partial class MainWindow
     }
     private void AddToCurrentPlan(TaskInstance task)
     {
-        if (!EditsValid() || Plan.Tasks.Count >= 500) return;
+        if (!EditsValid() || !CanAppendTasks()) return;
         if (VisibleRoutineCatalog.InactiveReason(task, RoutineNow) is { } reason) { Notice(reason); return; }
+        if (DailyExecutionCatalog.AdventureBlocker(task) is { } problem) { Notice(problem); return; }
         validator.RequireValid(new RoutinePlan { Tasks = [task] });
         task.Enabled = true; Plan.Tasks.Add(task); selectedTask = task;
         planFacet = "全部"; dailyQuery = ""; onlyEnabled = false;

@@ -116,7 +116,7 @@ public partial class MainWindow
                 Populate();
             };
 
-            var slots = new[] { "", "armor", "weapon", "weaponTwo", "ornament" }
+            var slots = new[] { "", "armor", "weapon", "weaponTwo", "ornament", "lingyu" }
                 .Select(key => (Key: key, Label: CraftingSlotLabel(key))).ToArray();
             var slot = new ComboBox
             {
@@ -295,6 +295,7 @@ public partial class MainWindow
         "weapon" => "第一心法武器",
         "weaponTwo" => "第二心法武器",
         "ornament" => "饰品",
+        "lingyu" => "灵钰",
         _ => "全部部位"
     };
 
@@ -508,7 +509,7 @@ public partial class MainWindow
             var block=new StackPanel { Margin=new(0,0,12,0) };
             string limit=estimate.MaterialLimit is long value ? $"材料与灵魂可供 {value:N0} 次" : "库存待核对";
             block.Children.Add(Text($"{variant.Label}  ·  {limit}"+(index==selection.VariantIndex ? "  ·  当前" : ""),14,true));
-            var needs=estimate.Rows.Select(r=>$"{r.Requirement.Name} #{r.Requirement.ItemId} × {r.Required:N0}"+
+            var needs=estimate.Rows.Select(r=>$"{r.Requirement.Name} × {r.Required:N0}"+
                 (r.Missing is >0 ? $"（缺 {r.Missing:N0}）" : r.Missing==null ? "（待核）" : ""));
             block.Children.Add(AppDialog.Label(string.Join("、",needs)));
             block.Children.Add(Text($"灵魂 {CraftingAmount(estimate.SoulsRequired)}"+

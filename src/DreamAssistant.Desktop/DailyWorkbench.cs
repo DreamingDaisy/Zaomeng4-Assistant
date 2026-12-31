@@ -8,23 +8,51 @@ namespace DreamAssistant.Desktop;
 
 public partial class MainWindow
 {
-    private IReadOnlyList<DailyPet> dailyPets=[];
+    // Only the selector gets the display suffix. Saved teams keep the original entity keys.
+    private sealed record PetChoice(string EntityId,string Label)
+    {
+        public override string ToString()=>Label;
+    }
+    private static PetChoice[] PetChoices(DailyPetRoster roster)
+    {
+        var duplicates=roster.Pets.GroupBy(p=>(p.Name,p.Level)).Where(g=>g.Count()>1)
+            .SelectMany(g=>g.OrderBy(p=>p.EntityId,StringComparer.Ordinal)
+                .Select((p,i)=>(p.EntityId,Index:i+1))).ToDictionary(x=>x.EntityId,x=>x.Index);
+        return roster.Pets.Select(p=>{
+            string label=p.ToString();
+            if (duplicates.TryGetValue(p.EntityId,out int number))
+            {
+                label+=$" · 同名 {number}";
+                int slot=Array.IndexOf(roster.Team,p.EntityId);
+                if (slot>=0) label+=$"（阵容 {slot+1}）";
+            }
+            return new PetChoice(p.EntityId,label);
+        }).ToArray();
+    }
+    private long petReadVersion;
+    private DailyPetRoster? dailyPetRoster;
     private GameResourceContext? dailyPetsContext;
-    private bool HasDailyPetReadback=>AccountState.ResourceContext is {} context && dailyPetsContext==context;
+    private DailyPetRoster? CurrentRoster=>AccountState.ResourceContext is {} context && dailyPetsContext==context ? dailyPetRoster : null;
     private bool CheckDailyTeam(TaskInstance task)
     {
         if(DailyExecutionCatalog.Definition(task)?.Operation!="pet-arena")return true;
         if(AccountState.ResourceContext is null){Notice("请先登录并进入存档。");return false;}
-        if(!HasDailyPetReadback){Notice("请点击「读取宠物列表」，再选择当前存档的三只出战宠物。");return false;}
         var ids=task.Daily.PetTeam;
-        if(ids.All(string.IsNullOrEmpty) && Enumerable.Range(1,3).All(n=>dailyPets.Count(p=>p.Name=="斗宠"+n)==1))return true;
-        if(ids.Any(string.IsNullOrEmpty) || ids.Distinct().Count()!=3 || ids.Any(id=>!dailyPets.Any(p=>p.EntityId==id)))
-        {Notice("请选择当前存档的三只不同宠物。留空仅适用于已有斗宠1、斗宠2、斗宠3命名队伍的存档。");return false;}
+        // The worker reads the current save again before starting a challenge.
+        // Quick daily has no need to open the settings dialog first.
+        if(ids.All(string.IsNullOrEmpty))return true;
+        if(ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct().Count()!=3 ||
+            (CurrentRoster is { } roster && ids.Any(id=>!roster.Pets.Any(p=>p.EntityId==id))))
+        {Notice("请选择本存档的三只不同宠物，或改为跟随游戏内斗宠阵容。");return false;}
         return true;
     }
     private static string DailyHint(TaskInstance task)
     {
         var operation=DailyExecutionCatalog.Definition(task)?.Operation??DailyExecutionCatalog.Find(task)?.Key;
+        if (DailyExecutionCatalog.IsAdventure(task) && !DailyExecutionCatalog.IsLegacyDice(task.DefinitionId))
+            return "可选 4399、9981 或 2026 冒险，默认领取后投掷全部已有骰子。建议放在其他任务后、活跃奖励前。";
+        if (operation!=null && DailyExecutionCatalog.IsLiveness(operation))
+            return "先领已完成任务的活跃度，再按最新日、周积分领宝箱。建议放在方案末尾。";
         if(task.DefinitionId=="RCP-001" || operation=="three-stars")return "完成福星、禄星和寿星三个小游戏，通关后结算。";
         if(DailyExecutionCatalog.IsSpiral(task.Kind,task.DefinitionId)) return "次数副本，不消耗体力。全组共用每日 5 次，转轮王另有每日 1 次限制。通关领奖，请预留背包格子。"+(operation=="spiral-five"?"依次挑战前五个目标，各一次。":"按所选目标和次数执行。");
         if(task.DefinitionId=="RCP-019")
@@ -42,7 +70,8 @@ public partial class MainWindow
             "league-donate"=>"每次消耗 1,000 灵魂，为联盟增加贡献。",
             "secret-shop"=>"30 级开放。今日买满 3 次可得 10 活跃。每次按当前报价选购，只花灵魂，不花点券、不买次数。",
             "learn"=>"按拜师天数和 VIP 等级选择花费灵魂的学艺档位。",
-            "arena" or "pet-arena"=>"可以设置固定场次，或用完剩余免费次数。需要追加时，可单独开启点券并设置预算。",
+            "pet-arena"=>"默认按游戏内斗宠阵容出战，也可手动选择三只宠物。追加场次需另行授权并设置点券预算。",
+            "arena"=>"可以设置固定场次，或用完剩余免费次数。需要追加时，可单独开启点券并设置预算。",
             "maze"=>"最多尝试前 3 格，出奖即停。最多解除 2 次冷却，每次消耗 10,000 灵魂。",
             "sailing"=>"航海寻宝每周最多领取 3 次。按周末限制，仅在周六、周日且当期活动开放时尝试；未开放直接跳过。",
             "spend-souls"=>"默认购买 200 次至臻之火，每次花费 500 万灵魂。可调整次数，请预留背包空间。",
@@ -61,11 +90,150 @@ public partial class MainWindow
         };
     }
 
-    private void BuildDailyOptions(StackPanel panel,TaskInstance task,Action changed)
+    private ComboBox AddDiceMaterialChoice(StackPanel panel,DailyOptions options,Action changed)
     {
+        var alchemyMode = new ComboBox
+        {
+            ItemsSource = new[] { "沿用当前存档设置", "获取丹药材料（允许掉落）", "不获取丹药材料（屏蔽掉落）" },
+            SelectedIndex = options.ReceiveAlchemyMaterials switch { true => 1, false => 2, _ => 0 }
+        };
+        System.Windows.Automation.AutomationProperties.SetName(alchemyMode, "骰子丹药材料设置");
+        alchemyMode.SelectionChanged += (_, _) =>
+        {
+            options.ReceiveAlchemyMaterials = alchemyMode.SelectedIndex switch { 1 => true, 2 => false, _ => null };
+            changed();
+        };
+        panel.Children.Add(Field("丹药材料（螺旋地狱 1–4 阶）", alchemyMode));
+        bool? currentAlchemy = AccountState.ResourceContext is { } ctx && resourceReadback?.Save == ctx.Save
+            ? resourceReadback.ReceiveAlchemyMaterials : null;
+        string currentText = currentAlchemy switch
+        {
+            true => "当前存档设置：获取丹药材料（允许掉落）。",
+            false => "当前存档设置：不获取丹药材料（已屏蔽）。",
+            _ => "当前存档设置：进入存档同步后可读取。"
+        };
+        var alchemyHint = HelpText(currentText + " 若修改此项，助手会在投掷前同步保存到游戏系统设置，并同时影响「螺旋地狱」的丹药材料掉落。");
+        alchemyHint.Margin = new(0, -6, 0, 12);
+        panel.Children.Add(alchemyHint);
+        return alchemyMode;
+    }
+
+    private void BuildAdventureOptions(StackPanel panel, TaskInstance task, Action changed)
+    {
+        var options=task.Daily;
+        int[] boards=[4399,9981,2026];
+        var mode=new ComboBox
+        {
+            ItemsSource=new[]{"仅领取","仅投掷","领取后投掷指定次数","领取后投掷全部已有骰子"},
+            SelectedIndex=options.AdventureMode switch { null=>0,"claim-roll"=>2,"claim-stock"=>3,_=>1 }
+        };
+        var board=new ComboBox
+        {
+            ItemsSource=boards.Select(id=>$"{id} 冒险").ToArray(),
+            SelectedIndex=Array.IndexOf(boards,DailyExecutionCatalog.Board(task))
+        };
+        System.Windows.Automation.AutomationProperties.SetName(mode,"冒险执行方式");
+        System.Windows.Automation.AutomationProperties.SetName(board,"投掷棋盘");
+        panel.Children.Add(FormGrid([Field("执行方式",mode),Field("投掷棋盘",board)]));
+        var hint=HelpText("");
+        panel.Children.Add(hint);
+        var use=new CheckBox { Content="允许消耗背包中的骰子", IsChecked=options.AllowItems, Margin=new(0,12,0,8) };
+        panel.Children.Add(use);
+        var stock=new CheckBox { Content="仅投掷时用完已有骰子（不超过上限）",IsChecked=options.AdventureMode=="stock",Margin=new(0,4,0,8) };
+        panel.Children.Add(stock);
+        var cap=NumberEditor(Math.Max(1,options.ItemLimit),task.InstanceId+".daily.items",v=>{options.ItemLimit=v;changed();},1,false,10000,task);
+        var count=NumberEditor(options.Count,task.InstanceId+".daily.count",v=>{
+            // The hidden count is reset to 1 in stock mode. That programmatic
+            // edit must not change the separately authorized spending limit.
+            if(options.AdventureMode!="stock" && options.ItemLimit==options.Count && use.IsChecked==true)
+                ((TextBox)cap.Children[0]).Text=v.ToString(CultureInfo.InvariantCulture);
+            options.Count=v;changed();
+        },1,false,10000,task);
+        var countField=Field("计划投掷次数",count);
+        var inputs=FormGrid([countField,Field("本次最多消耗（枚）",cap)]);
+        panel.Children.Add(inputs);
+        var policy=new ComboBox { ItemsSource=new[]{"跳过当前任务，继续下一项","停止整份方案"}, SelectedIndex=task.Settings.OnInsufficient=="stop"?1:0 };
+        policy.SelectionChanged+=(_,_)=>{task.Settings.OnInsufficient=policy.SelectedIndex==1?"stop":"skip";changed();};
+        var policyField=Field("骰子或背包空间不足时",policy);
+        panel.Children.Add(policyField);
+        var detail=new StackPanel();
+        var alchemy=AddDiceMaterialChoice(detail,options,()=>{
+            if (options.AdventureMode!=null) options.AdventureBoard=boards[board.SelectedIndex];
+            changed();
+        });
+        var extra=new Expander { Header="丹药材料设置", Content=detail, IsExpanded=options.ReceiveAlchemyMaterials.HasValue };
+        panel.Children.Add(extra);
+        void ShowMode()
+        {
+            bool rolls=mode.SelectedIndex>0;
+            bool all=mode.SelectedIndex==3;
+            board.IsEnabled=rolls;
+            use.Visibility=policyField.Visibility=extra.Visibility=rolls?Visibility.Visible:Visibility.Collapsed;
+            stock.Visibility=mode.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
+            inputs.Visibility=rolls && !all?Visibility.Visible:Visibility.Collapsed;
+            countField.Visibility=options.AdventureMode=="stock"?Visibility.Collapsed:Visibility.Visible;
+            inputs.IsEnabled=stock.IsEnabled=use.IsChecked==true;
+            hint.Text=mode.SelectedIndex switch
+            {
+                0=>"仅领取当前已达成的免费在线奖励，不投掷、不等待，也不购买骰子。",
+                1=>"不领取奖励。仅在选定棋盘投掷，按库存和上限停止，不购买骰子。",
+                2=>"先领取可领的免费骰子，再按指定次数投掷。暂无可领时只使用已有骰子。",
+                _=>"先领取当前免费的骰子，再读取实际库存，在所选棋盘投完已有骰子。暂无可领也会使用库存。每批最多投掷 9,999 次。"
+            }+(rolls?" 请预留 1 格道具背包，不花点券。":"");
+            if (rolls)
+                hint.Text+=(KnownDiceStock is long n ? $" 当前库存 {n:N0} 枚，各棋盘共用。" : " 库存未核实，投掷前会重新读取。")+
+                    (use.IsChecked==true ? "" : " 请勾选下方消耗权限，或改为仅领取。");
+        }
+        void ChangeMode()
+        {
+            if(mode.SelectedIndex<0)return;
+            var previous=options.AdventureMode;
+            options.AdventureMode=mode.SelectedIndex switch
+            {
+                0=>null,1=>stock.IsChecked==true?"stock":"roll",2=>"claim-roll",_=>"claim-stock"
+            };
+            if(mode.SelectedIndex==0 || (previous!="claim-stock" && mode.SelectedIndex==3))
+                use.IsChecked=false;
+            options.AdventureBoard=mode.SelectedIndex==0?null:boards[board.SelectedIndex];
+            if(mode.SelectedIndex==0)
+            {
+                options.ReceiveAlchemyMaterials=null;
+                alchemy.SelectedIndex=0;
+            }
+            options.AllowItems=use.IsChecked==true;
+            if(previous=="claim-stock" || mode.SelectedIndex is 0 or 3 || !options.AllowItems)
+            {
+                ((TextBox)count.Children[0]).Text="1";
+                ((TextBox)cap.Children[0]).Text="1";
+                options.Count=1;
+                // Setting Text to an already displayed "1" raises no change event.
+                // Discard the stock budget even when the text did not change.
+                options.ItemLimit=1;
+            }
+            if(options.AdventureMode=="stock") ((TextBox)count.Children[0]).Text="1";
+            if(!options.AllowItems)options.ItemLimit=0;
+            else if(mode.SelectedIndex==3)options.ItemLimit=9999;
+            else if(options.ItemLimit==0)options.ItemLimit=1;
+            ShowMode();changed();
+        }
+        mode.SelectionChanged+=(_,_)=>ChangeMode();
+        stock.Click+=(_,_)=>ChangeMode();
+        use.Click+=(_,_)=>ChangeMode();
+        board.SelectionChanged+=(_,_)=>{
+            if(board.SelectedIndex<0 || mode.SelectedIndex==0)return;
+            options.AdventureBoard=boards[board.SelectedIndex];changed();
+        };
+        ShowMode();
+    }
+
+    private void BuildDailyOptions(StackPanel panel,TaskInstance task,Action changed,
+        Func<CancellationToken,Task<DailyPetRoster>>? readPets=null)
+    {
+        if (DailyExecutionCatalog.IsAdventure(task) && !DailyExecutionCatalog.IsLegacyDice(task.DefinitionId))
+        { BuildAdventureOptions(panel,task,changed);return; }
         var definition=DailyExecutionCatalog.Definition(task);
         if(definition is null)
-        { panel.Children.Add(Text(task.DefinitionId=="BTN-370062323"?DailyHint(task):"按顺序领取免费奖励。",12,false,"MutedBrush"));return; }
+        { panel.Children.Add(Text(task.DefinitionId=="BTN-370062323" || DailyExecutionCatalog.Find(task)?.Key is "liveness-shortcut" or "liveness-recipe" ?DailyHint(task):"按顺序领取免费奖励。",12,false,"MutedBrush"));return; }
         string op=definition.Operation;var options=task.Daily;var settings=task.Settings;
         var hint=Text(DailyHint(task),12,false,"AccentBrush");hint.Margin=new(0,12,0,16);panel.Children.Add(hint);
         if(op is "survival" or "yunxiao-sign" or "christmas-gift" or "newyear-gift" or "newyear-double" or "forum") return;
@@ -112,68 +280,116 @@ public partial class MainWindow
             explanation.Margin=new(0,0,0,12);
             panel.Children.Add(explanation);
         }
-        if(op.StartsWith("dice-"))
-        {
-            var alchemyMode = new ComboBox
-            {
-                ItemsSource = new[] { "沿用当前存档设置", "获取丹药材料（允许掉落）", "不获取丹药材料（屏蔽掉落）" },
-                SelectedIndex = options.ReceiveAlchemyMaterials switch { true => 1, false => 2, _ => 0 }
-            };
-            System.Windows.Automation.AutomationProperties.SetName(alchemyMode, "骰子丹药材料设置");
-            alchemyMode.SelectionChanged += (_, _) =>
-            {
-                options.ReceiveAlchemyMaterials = alchemyMode.SelectedIndex switch { 1 => true, 2 => false, _ => null };
-                changed();
-            };
-            panel.Children.Add(Field("丹药材料（螺旋地狱 1–4 阶）", alchemyMode));
-            bool? currentAlchemy = AccountState.ResourceContext is { } ctx && resourceReadback?.Save == ctx.Save
-                ? resourceReadback.ReceiveAlchemyMaterials : null;
-            string currentText = currentAlchemy switch
-            {
-                true => "当前存档设置：获取丹药材料（允许掉落）。",
-                false => "当前存档设置：不获取丹药材料（已屏蔽）。",
-                _ => "当前存档设置：进入存档同步后可读取。"
-            };
-            var alchemyHint = HelpText(currentText + " 若修改此项，助手会在投掷前同步保存到游戏系统设置，并同时影响「螺旋地狱」的丹药材料掉落。");
-            alchemyHint.Margin = new(0, -6, 0, 12);
-            panel.Children.Add(alchemyHint);
-        }
+        if(op.StartsWith("dice-")) AddDiceMaterialChoice(panel,options,changed);
         if(op!="dungeon-recipe" && op!="secret-shop" && op is not ("three-stars" or "spiral-five" or "rescue-npc" or "fish-notes" or "fishing" or "summer-points" or "forum" or "time-reset") && !op.StartsWith("wanted") && !op.StartsWith("quest-") && !task.Values.ContainsKey("count"))
             panel.Children.Add(Field(op is "arena" or "pet-arena"?"计划次数（仅固定次数时生效）":"计划次数",NumberEditor(options.Count,task.InstanceId+".daily.count",v=>{ options.Count=v;changed(); },trackDirty:false,maximum:10000,owner:task)));
         if(op=="pet-arena")
         {
             var teams=new List<FrameworkElement>();var selectors=new List<ComboBox>();
+            var follow=new CheckBox { Content="跟随游戏内斗宠阵容", IsChecked=options.PetTeam.All(string.IsNullOrEmpty), Margin=new(0,0,0,12) };
+            panel.Children.Add(follow);
+            var petStatus=Text("",12,false,"MutedBrush");
+            bool displaying=false;
+            var teamKey=task.InstanceId+".daily.team";
+            void ValidateTeam()
+            {
+                bool invalid=follow.IsChecked!=true &&
+                    (options.PetTeam.Any(string.IsNullOrWhiteSpace) || options.PetTeam.Distinct().Count()!=3);
+                if (invalid) inputErrors.Add(teamKey); else inputErrors.Remove(teamKey);
+                petStatus.SetResourceReference(TextBlock.ForegroundProperty,invalid?"ErrorBrush":"MutedBrush");
+                if(follow.IsChecked!=true)
+                    petStatus.Text=invalid ? "请选满三只不同的宠物，或重新勾选「跟随游戏内斗宠阵容」。"
+                        : "使用手动指定的三只宠物，每只至少 30 级。";
+            }
+            void RenderTeam(DailyPetRoster? roster)
+            {
+                bool auto=follow.IsChecked==true;
+                string[] team=auto ? roster?.Team??[] : options.PetTeam;
+                PetChoice[] choices=roster==null ? [] : PetChoices(roster);
+                displaying=true;
+                try
+                {
+                    for(int i=0;i<selectors.Count;i++)
+                    {
+                        selectors[i].ItemsSource=choices;
+                        selectors[i].SelectedValue=team.ElementAtOrDefault(i);
+                        selectors[i].IsEnabled=!auto && roster!=null;
+                    }
+                }
+                finally { displaying=false; }
+                petStatus.Text=!auto ? "手动指定优先。请选择当前存档的三只不同宠物，每只至少 30 级。" :
+                    roster?.Source switch
+                    {
+                        "game"=>"已按游戏内斗宠阵容预览。每次开始前重新核对，不会修改游戏布阵。",
+                        "named"=>"未设置游戏阵容，将使用名为「斗宠1」「斗宠2」「斗宠3」的宠物。",
+                        "invalid"=>"游戏阵容不完整或宠物已不在本存档。请重新布阵或取消勾选后手动选择。",
+                        "none"=>"未找到游戏阵容或命名队伍。请在游戏内布阵或取消勾选后手动选择。",
+                        _=>"开始时读取当前存档的斗宠阵容。未布阵时尝试「斗宠1」「斗宠2」「斗宠3」命名队伍。"
+                    };
+            }
             for(int n=0;n<3;n++)
             {
-                int index=n;var input=new ComboBox { ItemsSource=HasDailyPetReadback?dailyPets:[],SelectedValuePath="EntityId",SelectedValue=options.PetTeam[n] };
-                input.SelectionChanged+=(_,_)=>{if(input.SelectedItem is DailyPet pet){options.PetTeam[index]=pet.EntityId;changed();}};
+                int index=n;var input=new ComboBox { SelectedValuePath="EntityId" };
+                input.SelectionChanged+=(_,_)=>{
+                    if(!displaying && follow.IsChecked!=true && input.SelectedItem is PetChoice pet)
+                    { options.PetTeam[index]=pet.EntityId;ValidateTeam();changed(); }
+                };
                 selectors.Add(input);teams.Add(Field("出战宠物 "+(n+1),input));
             }
+            follow.Click+=(_,_)=>{
+                options.PetTeam=follow.IsChecked!=true && CurrentRoster is {Team.Length:3} roster
+                    ? [..roster.Team] : ["","",""];
+                RenderTeam(CurrentRoster);ValidateTeam();changed();
+            };
             panel.Children.Add(FormGrid(teams,3));
-            var petStatus=Text("请选择三只出战宠物。留空时会使用名为「斗宠1」「斗宠2」「斗宠3」的宠物。",11,false,"MutedBrush");panel.Children.Add(petStatus);
-            var load=Button("读取宠物列表",()=>{});load.Click+=async(_,_)=>{
-                if(captureDirectory is not null)return;
+            panel.Children.Add(petStatus);
+            RenderTeam(CurrentRoster);
+            var load=Button("读取宠物列表",()=>{});
+            async Task RefreshPets()
+            {
+                if(captureDirectory!=null && readPets==null || !load.IsEnabled)return;
                 if(materialTrialActive || readingResources || AccountState.Account is not {} account || AccountState.ResourceContext is not {} context){petStatus.Text="请先登录并进入存档。";return;}
+                long version=++petReadVersion;
                 load.IsEnabled=false;
+                dailyPetRoster=null;dailyPetsContext=null;
+                RenderTeam(null);
+                petStatus.Text="正在读取当前存档的宠物和斗宠阵容…";
                 try
                 {
                     using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
-                    var pets=await accountAdapter.ReadDailyPetsAsync(account,context.Save,timeout.Token);if(AccountState.ResourceContext!=context)return;
-                    dailyPets=pets;dailyPetsContext=context;
-                    if(options.PetTeam.All(string.IsNullOrEmpty) && Enumerable.Range(1,3).All(n=>pets.Count(p=>p.Name=="斗宠"+n)==1))
-                    { options.PetTeam=Enumerable.Range(1,3).Select(n=>pets.Single(p=>p.Name=="斗宠"+n).EntityId).ToArray();changed(); }
-                    for(int n=0;n<selectors.Count;n++){selectors[n].ItemsSource=pets;selectors[n].SelectedValue=options.PetTeam[n];}
-                    petStatus.Text=$"已读取 {pets.Count} 只宠物。"+(options.PetTeam.All(string.IsNullOrEmpty)?"请在上方选择三只不同的宠物。":"请核对上方三只出战宠物。");
+                    var roster=await (readPets?.Invoke(timeout.Token) ??
+                        accountAdapter.ReadDailyPetsAsync(account,context.Save,timeout.Token));
+                    if(version!=petReadVersion || AccountState.ResourceContext!=context || accountUiClosed) return;
+                    dailyPetRoster=roster;dailyPetsContext=context;
+                    if(!load.IsLoaded)return;
+                    RenderTeam(roster);
+                    if(inputErrors.Contains(teamKey))ValidateTeam();
+                    if(follow.IsChecked!=true && options.PetTeam.Any(id=>id.Length>0 && !roster.Pets.Any(p=>p.EntityId==id)))
+                        petStatus.Text="手动指定的宠物已不在当前列表，请重新选择。";
                 }
                 catch(GameAccountSessionExpiredException)
                 {
-                    if(!accountUiClosed && AccountState.ResourceContext==context) await accountSession.LogoutAsync();
+                    if(version!=petReadVersion || accountUiClosed || AccountState.ResourceContext!=context)return;
+                    await accountSession.LogoutAsync();
                     petStatus.Text="游戏连接已断开，请重新登录后再读取宠物列表。";
                 }
                 catch(Exception ex) when(ex is IOException or InvalidDataException or InvalidOperationException or TimeoutException or OperationCanceledException)
-                {petStatus.Text="宠物列表读取失败。请同步存档后再试。";}
+                {
+                    if(version!=petReadVersion || AccountState.ResourceContext!=context)return;
+                    RenderTeam(null);
+                    petStatus.Text="宠物列表读取失败。请点击「读取宠物列表」重试。";
+                }
                 finally{load.IsEnabled=true;}
-            };load.Loaded+=(_,_)=>{if(captureDirectory is null && !HasDailyPetReadback && AccountState.ResourceContext is not null && !materialTrialActive && !readingResources)load.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));};load.Margin=new(0,10,0,16);panel.Children.Add(load);
+            }
+            load.Click+=async(_,_)=>await RefreshPets();
+            async void OnFirstLoad(object sender,RoutedEventArgs e)
+            {
+                load.Loaded-=OnFirstLoad;
+                if((captureDirectory==null || readPets!=null) && AccountState.ResourceContext!=null && !materialTrialActive && !readingResources)
+                    await RefreshPets();
+            }
+            load.Loaded+=OnFirstLoad;
+            load.Margin=new(0,10,0,16);panel.Children.Add(load);
         }
         StackPanel destination=panel;
         void Toggle(string label,bool initial,Action<bool> set)
@@ -213,21 +429,37 @@ public partial class MainWindow
         if(op=="three-stars")Toggle("挑战前提升福禄寿难度",options.UpgradeDifficulty,v=>options.UpgradeDifficulty=v);
     }
 
+    private static bool ReadyToRoll(AppDialog dialog, TaskInstance task)
+    {
+        if (DailyExecutionCatalog.AdventureBlocker(task) is not { } reason) return true;
+        AppDialog.ShowMessage(dialog,"请核对冒险设置",reason);
+        return false;
+    }
+
     private void EditDailyOperation(TaskInstance source,bool runDirect)
     {
         if(!EditsValid())return;
         var task=source.Copy();task.Enabled=true;var dialog=new AppDialog(this,"配置任务 · "+TaskLabel(task),740);
-        BuildDailyOptions(dialog.Body,task,()=>{});
         dialog.AddAction("取消",DialogChoice.Cancel);
-        void Finish(DialogChoice choice){ if(!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task))return;if(CheckPlanInputs(new RoutinePlan { Tasks=[task] }))dialog.Finish(choice); }
+        void Finish(DialogChoice choice)
+        {
+            if(!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task))return;
+            if(!ReadyToRoll(dialog,task))return;
+            if (choice==DialogChoice.Primary && TaskCapacityReason(1) is { } full)
+            { AppDialog.ShowMessage(dialog,"方案容量不足",full); return; }
+            if(CheckPlanInputs(new RoutinePlan { Tasks=[task] }))dialog.Finish(choice);
+        }
         var join=Button("加入执行方案",()=>Finish(DialogChoice.Primary),!runDirect);join.Margin=new(8,0,0,0);dialog.Actions.Children.Add(join);
         var run=Button("单独启动",()=>Finish(DialogChoice.Secondary),runDirect);run.Margin=new(8,0,0,0);dialog.Actions.Children.Add(run);
         void CheckInputs()
         {
-            var invalid = HasInputErrors(task);
-            join.IsEnabled = run.IsEnabled = !invalid;
-            join.ToolTip = run.ToolTip = invalid ? "请修正标红的参数。" : null;
+            string? reason = HasInputErrors(task) ? "请修正标红的参数。" : DailyExecutionCatalog.AdventureBlocker(task);
+            join.IsEnabled = run.IsEnabled = reason==null;
+            join.ToolTip = run.ToolTip = reason;
+            ToolTipService.SetShowOnDisabled(join,true);
+            ToolTipService.SetShowOnDisabled(run,true);
         }
+        BuildDailyOptions(dialog.Body,task,CheckInputs);
         dialog.Body.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => CheckInputs()), true);
         CheckInputs();
         dialog.ShowDialog();inputErrors.RemoveWhere(k=>k.StartsWith(task.InstanceId.ToString(),StringComparison.Ordinal));
@@ -282,7 +514,7 @@ public partial class MainWindow
         dialog.Body.Children.Add(tally);
         dialog.Body.Children.Add(AppDialog.Label(note+" 右键任务可查看当前操作。"));
         var items=new StackPanel();
-        var viewport=Scroll(items);viewport.Height=Math.Min(465,Math.Max(180,SystemParameters.WorkArea.Height-390));
+        var viewport=Scroll(items);viewport.Height=Math.Min(465,Math.Max(180,WindowSizing.Area(this).Height-390));
         dialog.Body.Children.Add(viewport);
         bool SameSave()=>context!=null && AccountState.ResourceContext==context && CanReadInventory && captureDirectory==null && !readOnlyUseBuild;
         void Draw()

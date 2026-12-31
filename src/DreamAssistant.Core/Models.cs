@@ -127,6 +127,11 @@ public sealed class DailyOptions
     public int Day { get; set; }
     public string AnswerMode { get; set; } = "optimal";
     public int[] Answers { get; set; } = [1,1,1,1,1,1,1,1,1,1];
+    // Null preserves the original claim-only or standalone-roll binding.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AdventureMode { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AdventureBoard { get; set; }
     public bool AllowItems { get; set; }
     public int ItemLimit { get; set; }
     public bool AllowSouls { get; set; }
@@ -151,8 +156,8 @@ public sealed class DailyOptions
     public bool UpgradeDifficulty { get; set; }
     public string[] PetTeam { get; set; } = ["","",""];
     public string TaskAction { get; set; } = "complete";
-    public DailyOptions Copy()=>new() { Count=Count,ChallengeCountMode=ChallengeCountMode,Day=Day,AnswerMode=AnswerMode,Answers=[..Answers],AllowItems=AllowItems,ItemLimit=ItemLimit,AllowSouls=AllowSouls,SoulBudget=SoulBudget,AllowContribution=AllowContribution,ContributionBudget=ContributionBudget,AllowCooldownPurchase=AllowCooldownPurchase,DisassembleFeathers=DisassembleFeathers,ReceiveAlchemyMaterials=ReceiveAlchemyMaterials,SecretShopFixed=SecretShopFixed,SecretHighStall=SecretHighStall,SecretPriceLimit=SecretPriceLimit,UpgradeDifficulty=UpgradeDifficulty,PetTeam=[..PetTeam],TaskAction=TaskAction };
-    public bool Valid()=>SecretPriceLimit is not <0 && Count is >=1 and <=10000 && (ChallengeCountMode is "fixed" or "available") && Day is >=0 and <=7 && (AnswerMode is "optimal" or "fixed" or "manual") && Answers is { Length:10 } && Answers.All(a=>a is >=1 and <=4) && ItemLimit is >=0 and <=10000 && SoulBudget is >=0 and <=9007199254740991L && ContributionBudget>=0 && PetTeam is { Length:3 } && PetTeam.All(p=>p is not null && p.Length<=96 && !p.Any(char.IsControl)) && TaskAction is "complete" or "accept" or "claim";
+    public DailyOptions Copy()=>new() { Count=Count,ChallengeCountMode=ChallengeCountMode,Day=Day,AnswerMode=AnswerMode,Answers=[..Answers],AdventureMode=AdventureMode,AdventureBoard=AdventureBoard,AllowItems=AllowItems,ItemLimit=ItemLimit,AllowSouls=AllowSouls,SoulBudget=SoulBudget,AllowContribution=AllowContribution,ContributionBudget=ContributionBudget,AllowCooldownPurchase=AllowCooldownPurchase,DisassembleFeathers=DisassembleFeathers,ReceiveAlchemyMaterials=ReceiveAlchemyMaterials,SecretShopFixed=SecretShopFixed,SecretHighStall=SecretHighStall,SecretPriceLimit=SecretPriceLimit,UpgradeDifficulty=UpgradeDifficulty,PetTeam=[..PetTeam],TaskAction=TaskAction };
+    public bool Valid()=>(AdventureMode is null or "claim-roll" or "roll" or "stock" or "claim-stock") && (AdventureBoard is null or 4399 or 9981 or 2026) && SecretPriceLimit is not <0 && Count is >=1 and <=10000 && (ChallengeCountMode is "fixed" or "available") && Day is >=0 and <=7 && (AnswerMode is "optimal" or "fixed" or "manual") && Answers is { Length:10 } && Answers.All(a=>a is >=1 and <=4) && ItemLimit is >=0 and <=10000 && SoulBudget is >=0 and <=9007199254740991L && ContributionBudget>=0 && PetTeam is { Length:3 } && PetTeam.All(p=>p is not null && p.Length<=96 && !p.Any(char.IsControl)) && TaskAction is "complete" or "accept" or "claim";
 }
 public sealed class RoutinePlan
 {
@@ -187,36 +192,12 @@ public sealed class LocalProfile
     public bool LoadItemIcons { get; set; }
     public bool LoadShopIcons { get; set; }
     public Dictionary<int, QuickSlot> QuickSlots { get; set; } = [];
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public CompanionCaptureSettings? PetCapture { get; set; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public CompanionCaptureSettings? MountCapture { get; set; }
+    // Preserve old profiles on a read/save cycle. No capture settings are created or applied.
+    [JsonPropertyName("petCapture"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? LegacyPetCapture { get; set; }
+    [JsonPropertyName("mountCapture"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? LegacyMountCapture { get; set; }
     public override string ToString() => Name;
-}
-public sealed record CompanionCaptureSettings(int? Attempts, int? Health, int? Attack, int? Defense,
-    int? Potential = null, int? Bone = null, int? Spirit = null, bool BabyOnly = false,
-    string? Target = null)
-{
-    public static string[] Targets(bool mount) => CaptureSpecies.All.Where(c => c.Mount == mount).Select(c => c.Name).ToArray();
-
-    public string? Evaluate(GameCompanion row, bool mount)
-    {
-        if (Target != null && Target != row.SpeciesName &&
-            CaptureSpecies.Find(Target, mount)?.IsYoung(row) != true) return null;
-        bool missing = false;
-        bool Meets(uint? value, int? floor)
-        {
-            if (floor is null) return true;
-            if (value is null) { missing = true; return true; }
-            return value >= floor;
-        }
-        if (!Meets(row.HealthAptitude, Health) || !Meets(row.AttackAptitude, Attack) ||
-            !Meets(row.DefenseAptitude, Defense) || (!mount &&
-            (!Meets(row.Potential, Potential) || !Meets(row.Bone, Bone) || !Meets(row.Spirit, Spirit)))) return null;
-        if (!mount && BabyOnly && row.IsBaby == false) return null;
-        if (missing) return "资质缺失";
-        return !mount && BabyOnly && row.IsBaby is null ? "身份待核" : "达标";
-    }
 }
 public sealed class FarmingSettings
 {

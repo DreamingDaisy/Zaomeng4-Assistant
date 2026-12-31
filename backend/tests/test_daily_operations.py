@@ -830,6 +830,39 @@ class DailyOperationsTests(unittest.TestCase):
         complete(j,110001,True,True);self.assertEqual(c.calls[-1],('scene.taskHandler.handoverTask',{'taskId':110001}))
         c.record['task']['oldTasks'].append({'taskId':110001});self.assertFalse(any(r['id']==110001 for r in overview(c)))
 
+    def test_survival_tie_preserves_score_and_keeps_more_health(self):
+        questions=[3013,3007,3008,4006,2006,1002,2010,3002,2008,3010]
+        start=(4,5,4,3,4,4)
+        score,choices=best_answers(questions,start)
+        self.assertEqual((score,choices),(60,(2,1,2,3,1,4,2,2,3,3)))
+        for route,health in ((choices,5),((1,1,1,1,1,1,1,2,1,2),3)):
+            state=start; total=0
+            for qid,answer in zip(questions,route):
+                gain,state=transition(QUESTIONS[qid],state,answer)
+                total+=gain
+            self.assertEqual((total,state[0]),(60,health))
+
+    def test_survival_lexicographic_optimum_against_exhaustive_routes(self):
+        from itertools import product
+        from daily_survival import STATS
+        for questions,stats in (((1002,3007,4006,2005,5001),(1,2,3,4,4,6)),
+                                ((2001,1001,1003,2005,3002),(4,5,4,3,4,4))):
+            def evaluate(path):
+                current=stats
+                score=done=passed=spare=0
+                for q,answer in zip(questions,path):
+                    if current[0]==0:break
+                    row=QUESTIONS[q]
+                    margin=min(current[STATS.index(k)]-int(v) for k,v in zip(
+                        row['attributeT'+str(answer)].split(';'),row['attributV'+str(answer)].split(';')))
+                    gain,current=transition(row,current,answer)
+                    score+=gain;done+=1;passed+=margin>=0;spare+=margin>0
+                return score,done,current[0],passed,spare
+            grade,chosen=best_answers(questions,stats)
+            optimum=max(evaluate(route) for route in product(range(1,5),repeat=len(questions)))
+            self.assertEqual(evaluate(chosen),optimum)
+            self.assertEqual(grade,optimum[0])
+
     def test_local_survival_planner_matches_exhaustive_small_route(self):
         from itertools import product
         questions=[1001,1002,1003];stats=(5,4,2,3,4,2)
@@ -1178,7 +1211,7 @@ class DailyOperationsTests(unittest.TestCase):
     def test_missing_pet_team_is_one_preparation_failure_without_queries_or_battle(self):
         from types import SimpleNamespace
         c=Context();c.record['petList']={'pets':[{'entityId':'owned;普通宠物','level':3}]}
-        session=SimpleNamespace(selected=3,daily_scene=c.scene,resources=c.resources)
+        session=SimpleNamespace(selected=3,daily_scene=c.scene,resources=c.resources,read_resources=lambda _:None)
         tasks=DailyTasks();r=request('BTN-370062317','action',options=options(count=10))
         flow=tasks.prepare(r,session);self.assertEqual(len(flow['steps']),1)
         result=tasks.execute(dict(command='daily-step',runId=str(uuid.uuid4()),executionId=r['executionId'],workflow=flow['key'],step=0),lambda *_:self.fail('must not send'))
@@ -1189,6 +1222,58 @@ class DailyOperationsTests(unittest.TestCase):
         for team in (['pet-1','',''],['pet-1','pet-1','pet-3'],['pet-1','pet-2','foreign']):
             with self.assertRaises(d.Condition) as caught:select_team(Context(),team)
             self.assertEqual(caught.exception.outcome,'PetTeamInvalid')
+
+    def test_pet_layout_saved_order_beats_nicknames_manual_beats_game(self):
+        from daily_competition import select_team,automatic_team,pets
+        c=Context()
+        c.record['clientStore']={'petArena':['pet-3','pet-1','pet-2'],'petTrain':['pet-2','pet-3','pet-1']}
+        self.assertEqual(select_team(c,['','','']),['pet-3','pet-1','pet-2'])
+        self.assertEqual(select_team(c,['pet-2','pet-1','pet-3']),['pet-2','pet-1','pet-3'])
+        for p in c.record['petList']['pets']:
+            p['entityId']=p['entityId'].split(';')[0]+';普通名字'
+        self.assertEqual(automatic_team(c.record,pets(c)),('game',['pet-3','pet-1','pet-2']))
+        c.record['clientStore']['petArena']=[]
+        self.assertEqual(automatic_team(c.record,pets(c)),('none',[]))
+
+    def test_both_arena_entries_read_fresh_formation_and_verify_each_round(self):
+        for identity,kind in [('BTN-370062317','action'),('RCP-003','daily')]:
+            c=Context()
+            ids=['pet-3','pet-2','pet-1']
+            def refresh():
+                c.record['clientStore']={'petArena':list(ids)}
+                return c.resources
+            c.refresh=refresh
+            def reply(route,body):
+                if route.endswith('getCurRecordRankInfo'):
+                    return dict(code=200,curInfo={'petList':[{'eId':'other'}]})
+                if route.endswith('getRivalInfo'):
+                    return dict(code=200,rivalInfo=[dict(recordId='rival',uid=111,rid=2)])
+                return dict(code=200,addPetArenaCoin=100)
+            c.reply=reply
+            j=job(identity,kind,ctx=c,options=options(count=2))
+            j.prepare()
+            self.assertEqual(j.execute(0,str(uuid.uuid4()))['status'],'confirmed')
+            self.assertEqual([payload['eIdArray'] for route,payload in c.calls if route.endswith('beginBattle')],
+                             [[{'eId':i} for i in ids]])
+            before=len(c.calls)
+            c.record['clientStore']['petArena'].reverse()
+            self.assertEqual(j.execute(1,str(uuid.uuid4()))['outcome'],'PetTeamInvalid')
+            self.assertEqual(len(c.calls),before)
+            self.assertFalse(any('saveClientStore' in r for r,v in c.calls))
+
+    def test_broken_game_lineup_cannot_silently_change_participants(self):
+        from daily_competition import select_team
+        c=Context()
+        for bad in (None,False,'[]',{},[1,2,3],['pet-1','pet-2'],['pet-1','pet-1','pet-2'],
+                    ['pet-1','pet-2','foreign'],['pet-1','pet-2','pet-3','pet-4']):
+            c.record['clientStore']={'petArena':bad}
+            with self.assertRaises(d.Condition) as failure: select_team(c,['','',''])
+            self.assertEqual(failure.exception.outcome,'PetTeamInvalid')
+        c.record['clientStore']={'petArena':['pet-2','pet-1','pet-3']}
+        c.record['petList']['pets'][2]['level']=29
+        with self.assertRaises(d.Condition) as failure:select_team(c,['','',''])
+        self.assertEqual(failure.exception.outcome,'ConditionNotMet')
+        self.assertEqual(c.calls,[])
 
     def test_named_or_selected_owned_pet_team_keeps_exact_entity_ids(self):
         from daily_competition import select_team

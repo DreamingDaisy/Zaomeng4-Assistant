@@ -90,6 +90,120 @@ def liveness_condition(spec,state):
             return 'ConditionNotMet',('周' if weekly else '日')+'活跃度未达到此档要求，未发送领取请求。'
     return None
 
+def active_save(session):
+    return (getattr(session, 'selected', None), session.daily_scene.get('curRecord', {}).get('_id'))
+
+
+def refresh_activity(session, binding):
+    # A single read of the same save can resolve a missing or partial receipt.
+    # No claim is sent by this function, even when the read times out.
+    if active_save(session) != binding:
+        raise ValueError('activity save changed')
+    session.read_resources(True)
+    if hasattr(session, 'capture_record'):
+        session.capture_record(fields=('liveness',))
+    if active_save(session) != binding:
+        raise ValueError('activity save changed')
+    return session.daily_scene.get('curRecord', {}).get('liveness')
+
+
+def activity_receipt(session, binding, before, spec, reply):
+    if active_save(session) != binding:
+        return None
+    task = spec['projection'] == 'liveness'
+    identity = spec['body']['id']
+    previous = number(before.get('dayActivePoint'))
+    data = reply.get('liveness')
+
+    def advanced(row):
+        if not isinstance(row, dict):
+            return False
+        mark = _task_state(row.get('tasks'), identity)
+        total = number(row.get('dayActivePoint'))
+        if mark in (0, 1) or total is None:
+            return False
+        return (total > previous if previous is not None else mark == 2)
+
+    # EveryDayProxy replaces the entire liveness object. A partial reply must
+    # never erase other tasks or histories just as a chest becomes claimable.
+    full = isinstance(data, dict) and all(k not in before or isinstance(data.get(k), kind)
+        for k,kind in (('tasks',(dict,list)),('dayRewardHistory',dict),('weekRewardHistory',dict)))
+    full = full and all(number(before.get(k)) is None or number(data.get(k)) is not None
+                        for k in ('dayActivePoint','activePoint'))
+    # A partial table sometimes includes totals and just the changed row.
+    # Do not silently lose another eligible task or an existing claim flag.
+    if full:
+        for key in ('dayRewardHistory','weekRewardHistory'):
+            if isinstance(before.get(key),dict) and any(
+                    v and not data[key].get(k) for k,v in before[key].items()):
+                full = False
+        if any(_task_state(before.get('tasks'),i)==1 and _task_state(data.get('tasks'),i) is None
+               for i in range(1,18) if not task or i!=identity):
+            full = False
+    if full and (not task or advanced(data)):
+        session.daily_scene['curRecord']['liveness'] = data
+    elif task or data is not None:
+        data = refresh_activity(session, binding)
+        if not has_liveness_data(data) or (task and not advanced(data)):
+            return None
+    if not task:
+        return '已领取' + ('周' if spec['body']['type'] else '日') + f'活跃 {identity} 点宝箱。'
+    total = number(data['dayActivePoint'])
+    change = f'活跃度 +{total-previous}，' if previous is not None else ''
+    week = number(data.get('activePoint'))
+    return change + f'今日 {total} 点' + (f'，本周 {week} 点' if week is not None else '') + '。'
+
+
+# WalkNumberManager / OnlineReward.xml (V59.7). The free button and the
+# paid instant-claim button are separate. Only the former is supported.
+DIE_ID = 143200006
+DICE_MINUTES = {11:0,12:3,13:6,14:9,15:12,16:15}
+
+
+def dice_claim_condition(send, board=4399):
+    from daily_runtime import Uncertain
+    unknown = ('StateUnverified',f'未能确认 {board} 冒险在线时长和免费领取记录，未提交领取。')
+    # A lost read cannot have claimed a reward. Keep this exception scope
+    # strictly outside the subsequent free-claim and roll requests.
+    try:
+        info = send('scene.holidayHandler.getGridActiveInfoNew', {'gridKey':board})
+    except (OSError, Uncertain):
+        return unknown
+    if not isinstance(info,dict) or type(info.get('code')) is not int or info['code']!=200:
+        return unknown
+    if 'gridKey' in info and number(info['gridKey'])!=board:return unknown
+    grid = info.get('gridInfo')
+    if not isinstance(grid,dict):
+        return unknown
+    elapsed = number(grid.get('time'))
+    marks = grid.get('gridIds')
+    if marks == []:
+        marks = {}
+    if elapsed is None or not isinstance(marks,dict):
+        return unknown
+    seen = set()
+    keys = set()
+    for key,v in marks.items():
+        k = number(key)
+        if k not in DICE_MINUTES or k in keys:
+            return unknown
+        keys.add(k)
+        if v is True or number(v):
+            seen.add(k)
+        elif v is not False and number(v)!=0:
+            return unknown
+    if len(seen)==len(DICE_MINUTES):
+        return ('AlreadyCompleted','今日免费骰子已领完。')
+    if any(key not in seen and elapsed >= minute*60 for key,minute in DICE_MINUTES.items()):
+        return None
+    return ('ConditionNotMet','当前没有达成在线时长的免费骰子。')
+
+
+def dice_grant(reply):
+    return (number(reply.get('itemId')) == DIE_ID and 0 < (number(reply.get('itemNum')) or 0) <= 10000
+            and not any(reply.get(k) for k in ('costGem','consumeYB','pointTicket')))
+
+
 def rejected_condition(reply):
     texts=[value[:512].strip().casefold() for key in ('error','message','msg','reason')
            if isinstance((value:=reply.get(key)),str) and value.strip()]

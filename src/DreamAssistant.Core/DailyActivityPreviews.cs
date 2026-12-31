@@ -90,7 +90,11 @@ public static class SurvivalPreview
     private sealed record Choice(int[][] Minimums, int[][] Success, int[][] Failure);
     private sealed record Question(int Id, string Label, int SuccessScore, int FailureScore, Choice[] Options);
     private sealed record PreviewData(Dictionary<string, string> SourceSha256, Question[] Questions, SurvivalStarter[] Starters);
-    private readonly record struct Path(int Score, int Answers, int Count);
+    private readonly record struct Path(int Score, int Answers, int Count, int Health, int Successes, int Spare)
+    {
+        // Match the online solver. Never give up score to win a tie-break.
+        public (int,int,int,int,int) Rank => (Score,Count,Health,Successes,Spare);
+    }
     private static readonly Lazy<PreviewData> Data = new(Load);
     private static readonly Lazy<Dictionary<int, Question>> Questions = new(() => Data.Value.Questions.ToDictionary(question => question.Id));
 
@@ -125,14 +129,14 @@ public static class SurvivalPreview
 
         Path Best(int index, SurvivalAttributes state)
         {
-            if (index == questions.Length || state.Health == 0) return new(0, 0, 0);
+            if (index == questions.Length || state.Health == 0) return new(0,0,0,state.Health,0,0);
             if (choices!=null) return Follow(index,state,choices[index]-1);
             if (memo.TryGetValue((index, state), out var cached)) return cached;
             var best = Follow(index, state, 0);
             for (int option = 1; option < 4; option++)
             {
                 var route = Follow(index, state, option);
-                if (route.Score > best.Score) best = route;
+                if (route.Rank.CompareTo(best.Rank)>0) best=route;
             }
             if (memo.Count < 200_000) memo[(index, state)] = best;
             return best;
@@ -142,7 +146,10 @@ public static class SurvivalPreview
         {
             var result = Apply(questions[index], state, option);
             var next = Best(index + 1, result.State);
-            return new(result.Score + next.Score, option | (next.Answers << 2), next.Count + 1);
+            var minimums=questions[index].Options[option].Minimums;
+            bool spare=minimums.Length>0 && minimums.All(m=>state[m[0]]>m[1]);
+            return new(result.Score+next.Score,option|(next.Answers<<2),next.Count+1,next.Health,
+                next.Successes+(result.Succeeded?1:0),next.Spare+(spare?1:0));
         }
     }
 

@@ -45,25 +45,3 @@ public sealed record QuestReward(int RewardId,string Group,int Souls,int Experie
     public string PlaceSearch=>string.Join(" ",(Locations??[]).Select(loc=>loc.ToString()))+
         (NextRoom==null?"":" "+NextRoom);
 }
-
-public sealed record CaptureBounds(int[] Minimum,int[] Maximum)
-{
-    public string Describe()
-    {
-        string Span(int n)=>$"{Minimum[n]}–{Maximum[n]}";
-        return $"生命 {Span(0)} / 攻击 {Span(1)} / 防御 {Span(2)}"+
-            (Maximum.Length==6?$" / 潜力、根骨、灵力 {Span(3)}":"");
-    }
-    public bool Above(GameCompanion row)=>row.HealthAptitude>Maximum[0] || row.AttackAptitude>Maximum[1] ||
-        row.DefenseAptitude>Maximum[2] || Maximum.Length==6 &&
-        (row.Potential>Maximum[3] || row.Bone>Maximum[4] || row.Spirit>Maximum[5]);
-}
-public sealed record CaptureRanges(CaptureBounds Normal,CaptureBounds? Baby)
-{
-    private static readonly Lazy<Dictionary<string,CaptureRanges>> catalog=new(()=>
-        LocalGameTables.Read<Dictionary<string,CaptureRanges>>("capture-ranges"));
-    public static CaptureRanges For(CaptureSpecies species)=>catalog.Value[species.Name];
-    public string Label=>Baby==null?"初始资质  "+Normal.Describe():
-        $"普通  {Normal.Describe()}\n宝宝  {Baby.Describe()}";
-    public CaptureBounds ForResult(bool? baby)=>baby==false?Normal:Baby??Normal;
-}

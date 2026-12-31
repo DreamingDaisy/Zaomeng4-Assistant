@@ -48,14 +48,15 @@ public partial class MainWindow
         var view=BuildOutputPanel(out var refresh);
         var window=new Window
         {
-            Owner=this,ShowActivated=captureDirectory==null,Title="造梦行囊 · 运行输出",Width=Math.Min(830,SystemParameters.WorkArea.Width),
-            Height=Math.Min(590,SystemParameters.WorkArea.Height),MinWidth=520,MinHeight=320,Content=view,
+            Owner=this,ShowActivated=captureDirectory==null,Title="造梦行囊 · 运行输出",Width=830,
+            Height=590,MinWidth=520,MinHeight=320,Content=view,
             Icon=new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/app.ico")),
             UseLayoutRounding=true,SnapsToDevicePixels=true,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=FontFamily
         };
         window.SetResourceReference(BackgroundProperty,"CanvasBrush");
         window.SetResourceReference(ForegroundProperty,"TextBrush");
+        WindowSizing.Attach(window);
         outputWindow=window;redrawOutput=refresh;
         window.PreviewKeyDown+=(_,e)=>{
             if(e.Key==System.Windows.Input.Key.Escape) { e.Handled=true;window.Close(); }

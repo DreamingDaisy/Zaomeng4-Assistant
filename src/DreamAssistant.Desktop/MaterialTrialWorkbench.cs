@@ -75,10 +75,11 @@ public partial class MainWindow
             : CanManualSyncResources;
     }
 
+    private string? PlanBusyReason() => readOnlyUseBuild ? "本版本提供背包查看和本地工具。" :
+        materialTrialActive || readingResources || AccountState.Busy ? "当前正在执行或同步，请等待。" : null;
     private string? CurrentPlanBlocker(RoutinePlan plan)
     {
-        if (readOnlyUseBuild) return "本版本提供背包查看和本地工具。";
-        if (materialTrialActive || readingResources || AccountState.Busy) return "当前正在执行或同步，请等待。";
+        if (PlanBusyReason() is {} busy) return busy;
         var now = RoutineNow;
         var current = VisibleRoutineCatalog.InSeason(plan, now);
         if (!current.Tasks.Any(t => t.Enabled) && plan.Tasks.FirstOrDefault(t => t.Enabled) is { } inactive &&
@@ -86,12 +87,16 @@ public partial class MainWindow
         if (current.Tasks.FirstOrDefault(t => t.Enabled && HasInputErrors(t)) is { } invalid)
             return $"请修正「{CostLabel(invalid)}」的标红参数。";
         if (DailyExecutionCatalog.PlanBlocker(current, now) is { } reason) return reason;
+        return PlanSessionReason() ?? EligibilityBlocker(current);
+    }
+    private string? PlanSessionReason()
+    {
         if (AccountState.ResourceContext is null || AccountState.Account is null) return "请先登录并进入目标存档。";
         return EffectiveRecoveryState() switch
         {
             "entered" => "上次副本尚未完成结算，请先点击「断开并重登」核对结果。",
             "sync-required" => "上次运行结果待核实，请先点击「同步并解锁」或在账号页同步存档资源。",
-            _ => EligibilityBlocker(current)
+            _ => null
         };
     }
     private Action? refreshPageActions;
@@ -100,7 +105,6 @@ public partial class MainWindow
         RefreshRecoveryBanner();
         RefreshMonitorDrawer();
         RefreshInventoryAccess();
-        refreshCaptureActions?.Invoke();
         refreshPageActions?.Invoke();
         TrySchedulePageSync();
         if (materialStartButton is not null) RefreshFarmingStart(materialStartButton);
@@ -140,10 +144,11 @@ public partial class MainWindow
     }
     private Task StartMaterialTrialAsync(TaskInstance source) => StartDungeonPlanAsync(FarmingPlan(source));
     private async void StartPlanClicked(object sender,RoutedEventArgs e) => await StartDungeonPlanAsync(Plan);
-    private string? EligibilityBlocker(RoutinePlan plan)
+    private string? EligibilityBlocker(RoutinePlan plan,Action<TaskInstance,string>? report=null)
     {
         var resolver = Badges;
-        string? firstDeferred = null;
+        string? firstDeferred = null, firstBlocked=null;
+        List<(TaskInstance Task,string Reason)>? deferred=report==null ? null : [];
         bool runnable = false;
         ExecutableDungeon? lastStage = null;
         HashSet<int>? projectedPassed = resolver.Data?.PassedMapIds is { } basePassed ? [.. basePassed] : null;
@@ -163,11 +168,16 @@ public partial class MainWindow
                     DungeonRoundPermit.EntryBlocker(map.MapId, effectiveResolver.Data, DateTimeOffset.UtcNow) is { Status: "blocked" })
                 {
                     firstDeferred ??= $"{map.Name} · {reason}";
+                    deferred?.Add((task,reason));
                     continue;
                 }
-                if (map != null && lastStage != null && plan.Name.StartsWith("一键通关 · ", StringComparison.Ordinal))
-                    return $"第 {map.MapId} 关「{map.Name}」无法进入，{reason}。可将结束关卡改为第 {lastStage.MapId} 关「{lastStage.Name}」。";
-                return $"{map?.Name ?? TaskLabel(task)} · {reason}";
+                bool shortcut=map != null && lastStage != null && plan.Name.StartsWith("一键通关 · ", StringComparison.Ordinal);
+                string message=shortcut ? $"第 {map!.MapId} 关「{map.Name}」无法进入，{reason}。可将结束关卡改为第 {lastStage!.MapId} 关「{lastStage.Name}」。"
+                    : $"{map?.Name ?? TaskLabel(task)} · {reason}";
+                if(report==null)return message;
+                firstBlocked??=message;
+                report(task,shortcut ? message : reason);
+                continue;
             }
             runnable = true;
             // Sequential mainline clearing unlocks the next mainline stage at runtime;
@@ -180,7 +190,9 @@ public partial class MainWindow
                 foreach (int next in stage.ContinuationMaps ?? []) projectedPassed.Add(next);
             }
         }
-        return runnable ? null : firstDeferred;
+        if(!runnable && deferred!=null)
+            foreach(var item in deferred) report!(item.Task,item.Reason);
+        return firstBlocked ?? (runnable ? null : firstDeferred);
     }
 
     private bool CheckPlanInputs(RoutinePlan plan)
@@ -205,7 +217,7 @@ public partial class MainWindow
         if (CurrentPlanBlocker(fullPlan) is { } blocker) { AppDialog.ShowMessage(this,"暂时无法启动",blocker);return null; }
         if (!CheckPlanInputs(plan)) return null;
         var context=AccountState.ResourceContext!;var account=AccountState.Account!;
-        var costs = PlanSafety.Preview(plan, CostLabel);
+        var costs = PlanSafety.Preview(plan, CostLabel, KnownDiceStock);
         if (costs != null && costs != confirmedCosts)
         {
             var profile = state.ActiveProfile;
@@ -221,7 +233,7 @@ public partial class MainWindow
             if (!CheckPlanInputs(plan)) return null;
             if (context != AccountState.ResourceContext || !ReferenceEquals(profile, state.ActiveProfile) ||
                 !selected.SequenceEqual(plan.Tasks.Where(t => t.Enabled).Select(t => t.InstanceId)) ||
-                costs != PlanSafety.Preview(plan, CostLabel))
+                costs != PlanSafety.Preview(plan, CostLabel, KnownDiceStock))
             { Notice("存档、活动档期或费用已变化，请重新确认。"); return null; }
             if (CurrentPlanBlocker(plan) is { } changed)
             { Notice(changed); return null; }
@@ -235,12 +247,14 @@ public partial class MainWindow
             if (IsInventoryReadbackPage) RenderPage();
             var stages=new DungeonOutput();var rewards=new TaskRewardTracker();var outputSteps=new HashSet<Guid>();
             bool multiTask=plan.Tasks.Count(t=>t.Enabled && !DailyExecutionCatalog.IsLocalSurvival(t))>1;
+            // Capture once at launch. All journal updates, including interrupted runs, keep the same save.
+            var runScope=QuestReceipt.Scope(context.Save);
             planRunner=new(new LiveDungeonBackend(accountAdapter,account,context.Save,() => AccountState.ResourceContext==context,() => RoutineNow, result => { resourceReadback=result;shownResourceContext=context;accountSession.TryUpdateResources(context,result.Values);RefreshResourceIndicators(); },multiTask),
                 record => {
                     MaterialJournal.Write(record);
                     materialRun=record;
                     if(stages.Observe(record) is {} line)LogLocal(line.Text,line.Tone);
-                },record=>ExecutionJournal.Write(record with { QuickSource=source,QuestScope=record.Tasks.Any(t=>t.DailySteps?.Any(s=>s.QuestReceipt!=null)==true) ? QuestReceipt.Scope(context.Save) : null }),dailyBackend:new LiveDailyBackend(accountAdapter,account,context.Save,()=>AccountState.ResourceContext==context,(flow,step,id,ct)=>ForumSignInWindow.RunAsync(this,BrowserFolder,flow,step,id,ct)),clock:()=>RoutineNow);
+                },record=>ExecutionJournal.Write(record with { QuickSource=source,QuestScope=runScope }),dailyBackend:new LiveDailyBackend(accountAdapter,account,context.Save,()=>AccountState.ResourceContext==context,(flow,step,id,ct)=>ForumSignInWindow.RunAsync(this,BrowserFolder,flow,step,id,ct)),clock:()=>RoutineNow);
             planRunner.Changed += run =>
             {
                 executionRun=run;materialStage=run.Stage;
@@ -485,19 +499,91 @@ public partial class MainWindow
         return line;
     }
 
-    private void RenderMaterialHistory(Grid root)
+    // Reuse the existing scope fields so older versions can still read the strict journal schema.
+    private const string AllHistory="all", UntaggedHistory="unmarked";
+    private string historyFilter=AllHistory;
+    private GameResourceContext? historyContext;
+    private IReadOnlyList<GameSaveDescriptor>? historySaves;
+    private sealed record HistoryOption(string Key,string Label,int Count)
     {
+        public override string ToString()=>$"{Label}（{Count}）";
+    }
+    private static string HistoryKey(DungeonExecutionRecord run)
+    {
+        string? quest=run.QuestScope, quick=run.QuickSource?.SaveScope;
+        if(quest!=null && quick!=null && !string.Equals(quest,quick,StringComparison.OrdinalIgnoreCase))return UntaggedHistory;
+        var key=quest??quick;
+        return key is {Length:64} && key.All(char.IsAsciiHexDigit) ? key.ToUpperInvariant() : UntaggedHistory;
+    }
+    private static List<HistoryOption> HistoryOptions(IReadOnlyList<DungeonExecutionRecord> runs,
+        int standalone,AccountSessionSnapshot account)
+    {
+        var choices=new List<HistoryOption>{new(AllHistory,"全部存档",runs.Count+standalone)};
+        var groups=runs.GroupBy(HistoryKey).ToDictionary(g=>g.Key,g=>g.ToArray());
+        var current=account.ResourceContext?.Save;
+        foreach(var save in account.Saves.OrderByDescending(s=>s.Key==current).ThenBy(s=>s.Slot))
+        {
+            string key=QuestReceipt.Scope(save.Key);
+            if(!groups.Remove(key,out var entries) && save.Key!=current)continue;
+            choices.Add(new(key,(save.Key==current?"当前存档 · ":"")+$"槽位 {save.Slot}",entries?.Length??0));
+        }
+        if(groups.Remove(UntaggedHistory,out var unknown))standalone+=unknown.Length;
+        int index=0;
+        foreach(var (key,group) in groups.OrderByDescending(g=>g.Value.Max(t=>t.StartedAt)))
+        {
+            var last=group.Max(t=>t.StartedAt).ToLocalTime();
+            // Offline groups are sorted by time. Their position is never a game slot number.
+            choices.Add(new(key,$"历史组 {++index} · {last:MM-dd HH:mm}",group.Length));
+        }
+        if (standalone>0)choices.Add(new(UntaggedHistory,"未标记",standalone));
+        return choices;
+    }
+    private void RenderMaterialHistory(Grid root,ComboBox picker)
+    {
+        historyContext=AccountState.ResourceContext;
+        historySaves=AccountState.Saves;
         IReadOnlyList<MaterialRunRecord> records;
         IReadOnlyList<DungeonExecutionRecord> executions;
         try { records = MaterialJournal.Read(); executions = ExecutionJournal.Read(); }
         catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException)
         { Add(root,Text("运行记录未能读取，原文件已保留。",14),0,1); return; }
-        var rows = new StackPanel();
-        rows.Children.Add(BuildInventoryComparison());
-        if (records.Count == 0 && executions.Count == 0)
-            rows.Children.Add(Card(Text("暂无游戏运行记录。副本刷取的结果会保存在这里。",14)));
+        var choices=HistoryOptions(executions,records.Count(r=>r.BatchId==null),AccountState);
+        var active=choices.FirstOrDefault(c=>c.Key==historyFilter)??choices[0];
+        historyFilter=active.Key;
+        picker.ItemsSource=choices;
+        picker.SelectedItem=active;
+        picker.IsEnabled=choices.Count>1;
+        picker.ToolTip="已读取的存档显示槽位。其他存档按最近运行时间分组，组号不是槽位号。未标记的记录无法确定所属存档。";
+        var list=new StackPanel();
+        list.Children.Add(BuildInventoryComparison());
+        var rows=new StackPanel();
+        list.Children.Add(rows);
+        var scroll=Scroll(list);
+        Add(root,scroll,0,1);
+        var labels=choices.ToDictionary(c=>c.Key,c=>c.Label);
+        void Draw(HistoryOption choice)
+        {
+            historyFilter=choice.Key;
+            rows.Children.Clear();
+            if(choice.Count==0)
+                rows.Children.Add(Card(Text(choice.Key==AllHistory ? "暂无游戏运行记录。副本刷取的结果会保存在这里。" : "此存档暂无运行记录。",14)));
+            if(choice.Key==UntaggedHistory)
+                rows.Children.Add(HelpText("以下记录无法确认所属存档，已保留原始内容。"));
+            AddHistoryRuns(rows,records,executions,labels,choice.Key);
+            scroll.ScrollToTop();
+        }
+        picker.SelectionChanged+=(_,_)=>{
+            if(picker.SelectedItem is HistoryOption choice)Draw(choice);
+        };
+        Draw(active);
+    }
+    private void AddHistoryRuns(StackPanel rows,IReadOnlyList<MaterialRunRecord> records,
+        IReadOnlyList<DungeonExecutionRecord> executions,IReadOnlyDictionary<string,string> labels,string filter)
+    {
         foreach (var saved in executions)
         {
+            string key=HistoryKey(saved);
+            if(filter!=AllHistory && key!=filter)continue;
             var run = materialTrialActive && executionRun?.BatchId == saved.BatchId ? executionRun : saved;
             var roundDetails = records.Where(round => round.BatchId == run.BatchId).ToArray();
             var stack = new StackPanel();
@@ -511,6 +597,7 @@ public partial class MainWindow
             else if(run.Status=="partial" && run.Confirmed==0 && run.Tasks.Count==1 &&
                     ExecutionPresentation.MissingLivenessChecks(run)>0) status="待核实";
             var unit = run.Tasks.Any(t => t.Kind == "daily") ? "次操作" : "轮";
+            if(filter==AllHistory)stack.Children.Add(Text(labels[key],12,false,"MutedBrush"));
             AddHistoryHeader(stack, run.Name, status, run.StartedAt,
                 ExecutionPresentation.CheckedSteps(run) ?? (skipped
                 ? $"已检查 {run.Tasks.Count} 项，未开始操作"
@@ -548,11 +635,13 @@ public partial class MainWindow
             if (detail.Children.Count>0) stack.Children.Add(new Expander { Header="查看逐轮明细（最多保留最近 100 条阶段记录）",Content=detail,Margin=new Thickness(0,12,0,0) });
             var card=Card(stack);card.Margin=new Thickness(0,0,0,12);rows.Children.Add(card);
         }
+        if(filter!=AllHistory && filter!=UntaggedHistory)return;
         foreach (var r in records.Where(r=>r.BatchId is null))
         {
             var stack = new StackPanel();
             var status = materialTrialActive && materialRun?.RunId == r.RunId ? "正在运行 · " + materialStage :
                 r.Status switch { "completed" => "结算已确认", "rejected" => "未执行完成", _ => "结果未确认" };
+            if(filter==AllHistory)stack.Children.Add(Text(labels[UntaggedHistory],12,false,"MutedBrush"));
             AddHistoryHeader(stack, "主线 · " + r.MapName, status, r.StartedAt,
                 $"计划 1 次 · 尝试 {(r.Attempted ? 1 : 0)} · 确认成功 {(r.Confirmed ? 1 : 0)}");
             stack.Children.Add(MonoText((r.DoNotClear ? "不通关" : "通关") + " · " + DungeonOutput.PointChargeText(r) +
@@ -566,6 +655,5 @@ public partial class MainWindow
             }
             var card = Card(stack); card.Margin = new Thickness(0,0,0,12); rows.Children.Add(card);
         }
-        Add(root,Scroll(rows),0,1);
     }
 }

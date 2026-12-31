@@ -54,6 +54,11 @@ public static class EquipmentOrganization
         _ => UnknownQuality
     };
 
+    // The game shares ornamentMo between jade and ordinary ornaments.
+    // Split the display only when the item catalog explicitly identifies jade.
+    public static string DisplayPart(GameInventoryItem item) =>
+        item is { EquipmentPart: "ornamentMo", Category: "灵钰" } ? "灵钰" : PartName(item.EquipmentPart);
+
     public static string PartName(string? part) => part switch
     {
         "weapon" or "weaponMo" => "第一心法武器",

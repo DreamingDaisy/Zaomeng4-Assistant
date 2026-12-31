@@ -18,9 +18,6 @@ public partial class MainWindow
             field = value;
             if (!accountUiClosed && value != null && inventoryContext is { } context)
                 accountSession.TryUpdateInventoryBalances(context, value);
-            if (value is not { DisposalBlocked:true }) return;
-            foreach (var baseline in captureBaselines.Values)
-                baseline.ObserveProtection(value);
         }
     }
     private GameResourceContext? inventoryContext;
@@ -43,6 +40,21 @@ public partial class MainWindow
         AccountState.ResourceContext is { } context && inventoryContext == context &&
         inventoryReadback is { } snapshot && snapshot.Save == context.Save ? snapshot : null;
 
+    // Display the latest same-save observation, never a grant or a substitute for the execution check.
+    private long? KnownDiceStock
+    {
+        get
+        {
+            if (readingResources || inventoryOperationPending || RecoveryBlockingActions) return null;
+            var resources=Badges.Data;
+            var inventory=CurrentInventoryView;
+            var cutoff=DateTimeOffset.UtcNow.AddMinutes(-2);
+            if (inventory?.Items is { } bag && inventory.ObservedAt>=cutoff &&
+                (resources==null || inventory.ObservedAt>=resources.ObservedAt))
+                return bag.Rows.Where(r=>r.ItemId==143200006).Sum(r=>(long)r.Quantity);
+            return resources!=null && resources.ObservedAt>=cutoff ? resources.DiceStock : null;
+        }
+    }
     private void RefreshInventoryAccess()
     {
         if (inventoryContext != AccountState.ResourceContext)
@@ -670,7 +682,7 @@ public partial class MainWindow
             if (item.Level is int level) metadata += $" · 等级 {level}";
             if((feathers ? ItemIconCatalog.Find(item.ItemId) : ItemIconCatalog.Gear(item.ItemId)) is uint resource)
                 metadata+=$" · 图片资源 #{resource}";
-            if (!feathers) metadata += $" · {EquipmentOrganization.PartName(item.EquipmentPart)}";
+            if (!feathers) metadata += $" · {EquipmentOrganization.DisplayPart(item)}";
             metadata += item.Locked switch { true => " · 已锁定", false => " · 未锁定", _ => " · 锁定状态未读取" };
         }
         if (!equipment || feathers) metadata += $" · 数量 {item.Quantity:N0}";

@@ -11,7 +11,7 @@ public partial class MainWindow
 
     private string TaskLabel(TaskInstance task) => task.Kind == "dungeon"
         ? catalog.Families.Single(f => f.Id == task.Dungeon!.FamilyId).Name
-        : task.Kind=="quest" ? QuestLabel(task) : task.Kind == "action" ? catalog.Button(task.DefinitionId).Name : catalog.Task(task.DefinitionId).Name;
+        : task.DefinitionId is "BTN-370062314" or "RCP-008" ? "冒险骰子" : task.Kind=="quest" ? QuestLabel(task) : task.Kind == "action" ? catalog.Button(task.DefinitionId).Name : catalog.Task(task.DefinitionId).Name;
     private static string QuestLabel(TaskInstance task)
     {
         int id=task.Values.GetValueOrDefault("taskId");
@@ -190,7 +190,7 @@ public partial class MainWindow
         _ => "查看资源详情可了解当前存档的刷取条件。"
         };
     }
-    private const string SettlementReminder = "安全提醒：结算间隔低于 1,000 ms 可能触发异常通关风险，建议保持 1,000 ms 及以上。";
+    private const string SettlementReminder = "结算间隔低于 1,000 ms。参考耗时仅用于设置等待时间，不能保证账号安全。";
 
     private StackPanel SettlementWarning(TextBox input, Func<ExecutableDungeon?[]> selection, params ComboBox[] pickers)
     {
@@ -216,9 +216,7 @@ public partial class MainWindow
         {
             var maps = selection();
             safeMs = maps.Select(MapEligibilityCatalog.RecommendedSettlementMs).DefaultIfEmpty(1000).Max();
-            bool flagged = maps.Any(MapEligibilityCatalog.HasCheatScore);
-            reference = $"安全提醒：本关卡官方最低参考耗时为 {safeMs:N0} ms" +
-                (flagged ? "（含异常速度检测）" : "") + $"，建议调至 {safeMs:N0} ms 及以上。";
+            reference = $"结算间隔低于当前关卡参考耗时 {safeMs:N0} ms。该数值不能保证账号安全。";
             apply.Content = $"设为 {safeMs:N0} ms";
             Update();
         }
@@ -268,7 +266,7 @@ public partial class MainWindow
         summary.Children.Add(hint);
         var add = Button("加入当前方案", () =>
         {
-            if (!EditsValid() || Plan.Tasks.Count >= 500) return;
+            if (!EditsValid()) return;
             var task = Draft().Copy(); task.Enabled = true;
             if (CheckPlanInputs(new RoutinePlan { Tasks = [task] })) AddToCurrentPlan(task);
         });

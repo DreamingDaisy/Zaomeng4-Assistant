@@ -243,153 +243,6 @@ Check("palace_3006_wanted_quota_and_selected_identity",()=>
         PalaceSouls.Plan(group with {Used=5},[taken,open])==null &&
         PalaceSouls.Plan(group,[taken with {Status="open"}])==null,"do not substitute");
 });
-Check("capture_release_filters_identity_and_rechecks_after_each",()=>
-{
-    var rule=new CompanionCaptureSettings(5,500,null,null,Target:"咕咕兔");
-    var oldPet=new GameCompanion(2000300,"同名","兔仔",1,410,510,430,3,2,2,false,"old");
-    var a=oldPet with {ComparisonTag="a"};
-    var b=a with {ComparisonTag="b"};
-    var good=a with {ComparisonTag="good",HealthAptitude=510};
-    var origin=new GameInventoryReadback(new("test","user","s","1"),DateTimeOffset.UtcNow,null,null,
-        Pets:new(12,1,[oldPet],"scope"));
-    GameInventoryReadback Read(params GameCompanion[] rows)=>origin with {ObservedAt=origin.ObservedAt.AddSeconds(1),
-        Pets=new(12,rows.Length,rows,"scope",rows.DistinctBy(x=>x.ComparisonTag).ToDictionary(x=>x.ComparisonTag!,
-            x=>new CompanionActions(0,Release:Guid.NewGuid().ToString("N"))))};
-    var current=Read(oldPet,a,b,good);
-    var plan=CaptureRelease.Prepare(origin,current,rule,false,3)!;
-    Assert(plan.Candidates.Select(c=>c.Slot).SequenceEqual([2,3]),"protect prior and matched");
-    foreach(var bad in new[]{a with {IsBaby=null},a with {HealthAptitude=0},a with {Bone=null},
-        a with {Level=2},a with {SpeciesName="鼠仔"},a with {ComparisonTag="old"},a with {Spirit=8}})
-        Assert(CaptureRelease.Prepare(origin,Read(oldPet,bad),rule,false,1)==null,"incomplete or wrong target");
-    foreach(var bad in new[]{current with {SaleProtected=true},current with {Save=origin.Save with {SaveId="2"}},
-        Read(oldPet with {Level=3},a,b,good),Read(oldPet,a,a,good),Read(oldPet,a,b)})
-        Assert(CaptureRelease.Prepare(origin,bad,rule,false,3)==null,"invalid baseline or count");
-    var protectedView=Read(oldPet,a);
-    Assert(CaptureRelease.Prepare(origin,protectedView with {Pets=protectedView.Pets! with {Actions=null}},rule,false,1)==null,"no release authorization");
-    Assert(CaptureRelease.Prepare(origin with {SaleProtected=true},current,rule,false,3)==null &&
-        CaptureRelease.Prepare(origin,current with {Pets=current.Pets! with {Capacity=14}},rule,false,3)==null &&
-        CaptureRelease.Prepare(origin,current,rule with {Attempts=2},false,3)==null,"protection, capacity or budget changed");
-    var next=Read(b,good,oldPet);
-    foreach(string mode in new[]{"ok","stop","changed","uncertain","wrong","missing","stale","protected","other-save","reused-key"})
-    {
-        int calls=0,confirmed=0;
-        var response=plan.ExecuteAsync(plan.Candidates,key=>{
-            calls++;
-            var expected=calls==1?current.Pets!.Actions!["a"]:next.Pets!.Actions!["b"];
-            Assert(key==expected.Release,"stale or wrong release action");
-            var after=calls==2?Read(good,oldPet):mode switch {
-                "changed"=>Read(b with {Level=2},good,oldPet),"wrong"=>Read(a,good,oldPet),
-                "missing"=>next with {Pets=next.Pets! with {Actions=null}},
-                "protected"=>next with { SaleProtected=true },
-                "other-save"=>next with { Save=next.Save with { SaveId="2" } },
-                "reused-key"=>next with { Pets=next.Pets! with { Actions=new Dictionary<string,CompanionActions>{{"b",new(0,Release:key)}} } },
-                _=>next};
-            if(mode!="stale")after=after with {ObservedAt=current.ObservedAt.AddSeconds(calls)};
-            return Task.FromResult(new GameInventoryActionResult(mode=="uncertain"?"accepted":"completed",after));
-        },()=>mode=="stop" && confirmed==1,n=>confirmed=n).GetAwaiter().GetResult();
-        Assert(calls==(mode=="ok"?2:1) && response.Count==confirmed &&
-            confirmed==(mode=="ok"?2:mode is "stop" or "missing" or "reused-key"?1:0),mode);
-    }
-    var ride=new GameCompanion(1000400,"熊山君","熊山君",1,500,320,390,ComparisonTag:"m");
-    var mountBefore=origin with {Pets=null,Mounts=new(8,0,[],"scope")};
-    var mountAfter=mountBefore with {ObservedAt=current.ObservedAt,Mounts=new(8,1,[ride],"scope",
-        new Dictionary<string,CompanionActions>{{"m",new(0,Release:Guid.NewGuid().ToString("N"))}})};
-    Assert(CaptureRelease.Prepare(mountBefore,mountAfter,rule with {Target="熊山君",Health=601},true,1)?.Candidates.Count==1,"mount");
-    Assert(CaptureRelease.Prepare(mountBefore,mountAfter with {
-        Mounts=mountAfter.Mounts! with {Rows=[ride with {SpeciesId=1000500}]} },
-        rule with {Target="熊山君",Health=601},true,1)==null,"wrong mount id");
-    Assert(CaptureReport.Snapshot(origin with {SaleProtected=true},false).SaleProtected,"snapshot protection");
-    foreach(bool mount in new[]{false,true})
-    {
-        var prior=CaptureReport.Snapshot((mount?mountBefore:origin) with
-            {SaleProtected=true,DisposalProtection="default"},mount);
-        var report=(mount?mountAfter:current) with {SaleProtected=true,DisposalProtection="default"};
-        var condition=mount?rule with {Target="熊山君",Health=601}:rule;
-        var total=mount?1:3;
-        var scoped=CaptureRelease.Prepare(prior,report,condition,mount,total);
-        Assert(prior.SaleProtected && !prior.DisposalBlocked && (prior.Mounts??prior.Pets)!.Actions==null &&
-            scoped?.Candidates.Count==(mount?1:2),"snapshot retains scoped decision, never action keys");
-        Assert(CaptureRelease.Prepare(prior with {PasswordRequired=true},report,condition,mount,total)==null &&
-            CaptureRelease.Prepare(prior,report with {DisposalProtection="unknown"},condition,mount,total)==null,
-            "each side of release must be verified");
-        int sent=0;
-        var stopped=scoped!.ExecuteAsync(scoped.Candidates,key=>{
-            sent++;
-            var after=(mount?mountBefore:next) with {ObservedAt=report.ObservedAt.AddSeconds(1),
-                DisposalProtection="protected", SaleProtected=true};
-            return Task.FromResult(new GameInventoryActionResult("completed",after));
-        },()=>false,_=>{}).GetAwaiter().GetResult();
-        Assert(sent==1 && stopped.Latest==null && stopped.Count==0,"new protection stops remaining releases");
-    }
-});
-Check("capture_auto_release_requires_finite_capacity_and_explicit_filters",()=>
-{
-    foreach(var target in CaptureSpecies.All)
-    {
-        var rule=new CompanionCaptureSettings(2,1,null,null,Target:target.Name);
-        foreach(var (filter,slots) in new (CompanionCaptureSettings,int?)[]{
-            (rule,null),(rule,0),(rule with {Health=null},1),(rule with {Target="不匹配"},1)})
-        {
-            var watcher=new CaptureWatcher(target,filter,3){AutoRelease=true,AvailableSlots=slots};
-            watcher.Begin(0);
-            Assert(watcher.Ended && !watcher.Running && watcher.Sent==0 && watcher.Released==0,"must not start");
-        }
-    }
-});
-Check("capture_result_conflicts_and_paid_item_miss_stop",()=>
-{
-    var bear=CaptureSpecies.Find("熊山君",true)!;
-    var rule=new CompanionCaptureSettings(3,400,null,null,Target:bear.Name);
-    var run=new CaptureWatcher(bear,rule,3,true){UseItem=true};
-    int presses=0;
-    void Feed(long now,string text)=>run.Observe(CaptureFrame.Read(text,bear,rule,run.Inspecting),now,()=>{presses++;return true;});
-    run.Begin(0);
-    Feed(100,"熊山君 道具捕捉");Feed(350,"熊山君 道具捕捉");Feed(800,"坐骑捕捉失败");
-    Feed(4000,"熊山君 道具捕捉");Feed(4300,"熊山君 道具捕捉");
-    Assert(run.Ended && run.Failures==1 && presses==1 && run.Status.Contains("消耗待核"),"no repeated item key");
-    run=new CaptureWatcher(bear,rule,3,true);
-    run.Begin(0);
-    Feed(100,"熊山君 普通捕捉");Feed(350,"熊山君 普通捕捉");Feed(800,"坐骑捕捉成功");
-    Assert(run.Inspecting,"waiting stats");
-    Feed(1000,"熊山君 捕捉失败 生命资质300");
-    Assert(run.Ended && presses==2 && !run.Status.Contains("达标"),"contradiction");
-    Assert(CaptureFrame.Read("金毛吼 坐骑捕捉成功",bear,rule).Cue==CaptureCue.Blocked,"different species");
-});
-Check("capture_route_archive_integrity_and_scope",()=>
-{
-    var folder=Store("routes").DirectoryPath;
-    var mount=CaptureSpecies.Find("金毛吼",true)!;
-    var other=CaptureSpecies.Find("熊山君",true)!;
-    var archive=new CaptureRouteStore(folder,mount);
-    var bear=new CaptureRouteStore(folder,other);
-    RouteStep Step(RouteTask action,int seed)
-    {
-        var pixels=new byte[48*30*4];
-        new Random(seed).NextBytes(pixels);
-        for(int i=3;i<pixels.Length;i+=4)pixels[i]=255;
-        return new(action,new RouteMark(pixels,48,30),"private-file-name");
-    }
-    var steps=new[]{Step(RouteTask.Waypoint,4),Step(RouteTask.Strike,1),Step(RouteTask.Door,2),Step(RouteTask.Interior,5),Step(RouteTask.Ice,3)};
-    archive.Save(steps);
-    Assert(bear.Load().Length==0,"cross mount");
-    try{archive.Save([steps[0]]);throw new Exception("missing door accepted");}catch(ArgumentException){}
-    var restored=new CaptureRouteStore(folder,mount).Load();
-    Assert(restored.Length==5 && restored[3].Label=="门内路标" && restored[0].Label=="路标" && restored.Zip(steps).All(pair=>pair.First.Task==pair.Second.Task &&
-        pair.First.Label!=pair.Second.Label && pair.First.Mark.Width==48 && pair.First.Mark.Height==30 &&
-        pair.First.Mark.Find(pair.Second.Mark.CopyPixels(),48,30,out bool ambiguous)!=null && !ambiguous),"pattern roundtrip");
-    var dir=Path.Combine(folder,"CaptureRoutes");
-    var file=Directory.GetFiles(dir).Single();
-    File.Copy(file,Path.Combine(dir,other.ToolId+".route"));
-    Reject(()=>bear.Load());
-    var bytes=File.ReadAllBytes(file);
-    bytes[22]^=1;
-    File.WriteAllBytes(file,bytes);
-    Reject(()=>archive.Load());
-    File.WriteAllBytes(file,[0]);
-    Reject(()=>archive.Load());
-    archive.Forget();
-    Assert(archive.Load().Length==0,"forget");
-});
 Check("save_entry_time_persistent_and_scoped",()=>
 {
     var path=Store("entries").DirectoryPath;
@@ -561,26 +414,6 @@ Check("quest_rewards_require_matching_task_group_and_reward",()=>
     var board=new QuestOverview([first,Quest(20019,40019,"daily")],null);
     Assert(board.Filter("daily","沙晶",0).Single().Id==20019 && board.Filter("daily","109000001",0).Single()==first,"search");
 });
-Check("capture_quality_specific_initial_limits",()=>
-{
-    foreach(var target in CaptureSpecies.All)
-    {
-        var ranges=CaptureRanges.For(target);
-        Assert(target.Maximum.Length==(target.Mount?3:6) && ranges.Normal.Maximum.Zip(target.Maximum).All(p=>p.First<=p.Second),"verified caps");
-        if(target.Name=="咴咴马")
-            Assert(target.Maximum[2]==760 && !target.ExceedsRange(new(1,null,null,760)) &&
-                target.ExceedsRange(new(1,null,null,761)),"horse defense ceiling");
-        if(target.Mount){Assert(ranges.Baby==null,"mount");continue;}
-        var ordinary=ranges.Normal;
-        var baby=ranges.Baby!;
-        Assert(ordinary.Minimum.Skip(3).All(x=>x==1) && ordinary.Maximum.Skip(3).All(x=>x==4) &&
-            baby.Minimum.Skip(3).All(x=>x==2) && baby.Maximum.Skip(3).All(x=>x==5),"training");
-        var rule=new CompanionCaptureSettings(2,ordinary.Maximum[0],null,null,Target:target.Name);
-        string label=$"宠物捕捉成功 {target.YoungName} 生命资质{ordinary.Maximum[0]+1}";
-        Assert(CaptureFrame.Read(label+" 普通品质",target,rule).Assessment=="资质缺失" &&
-            CaptureFrame.Read(label+" 宝宝",target,rule).Assessment=="达标","ordinary upper bound");
-    }
-});
 Check("quick_soul_balance_requires_fresh_post_run_read",()=>
 {
     var save=new GameSaveKey("p","a","s","1");
@@ -700,18 +533,18 @@ Check("quick_slot_journal_scopes_batches_profiles_and_partial_drops",()=>
     Assert(QuickDrops.Describe(origin with {ProfileId=Guid.NewGuid()},rows,[item]).Contains("暂无运行记录"),"other profile");
     Assert(QuickDrops.Describe(origin,[record with {QuickSource=null}],[]).Contains("暂无运行记录"),"legacy unattributed");
 });
-Check("local_companion_capture_settings_roundtrip_independently", () =>
+Check("retired_settings_roundtrip_only_on_legacy_profiles", () =>
 {
     var workspace = WorkspaceState.Create(catalog);
-    var previous = JsonSerializer.Deserialize<WorkspaceState>(JsonSerializer.Serialize(workspace, JsonFormat.Options), JsonFormat.Options)!;
-    Assert(previous.ActiveProfile.PetCapture is null && previous.ActiveProfile.MountCapture is null, "old profiles have no capture settings");
-    workspace.ActiveProfile.PetCapture = new(4, 500, 400, null, 2, 3, 4, true, "咕咕兔");
-    workspace.ActiveProfile.MountCapture = new(2, 300, null, 250, Target: "熊山君");
+    var defaults = JsonSerializer.Serialize(workspace, JsonFormat.Options);
+    Assert(!defaults.Contains("petCapture") && !defaults.Contains("mountCapture"),"new profile contains unused fields");
+    workspace.ActiveProfile.LegacyPetCapture = JsonSerializer.SerializeToElement(new { attempts=4, health=500, target="咕咕兔" });
+    workspace.ActiveProfile.LegacyMountCapture = JsonSerializer.SerializeToElement(new { attempts=2, target="熊山君" });
     workspace.ActiveProfile.QuickSlots[2] = new(369394274, 4, false);
     var restored = JsonSerializer.Deserialize<WorkspaceState>(JsonSerializer.Serialize(workspace, JsonFormat.Options), JsonFormat.Options)!;
     Assert(restored.ActiveProfile.QuickSlots[2] == workspace.ActiveProfile.QuickSlots[2], "quick slots roundtrip");
-    Assert(restored.ActiveProfile.PetCapture == workspace.ActiveProfile.PetCapture &&
-        restored.ActiveProfile.MountCapture == workspace.ActiveProfile.MountCapture, "pet and mount settings survive independently");
+    Assert(restored.ActiveProfile.LegacyPetCapture?.GetProperty("health").GetInt32()==500 &&
+        restored.ActiveProfile.LegacyMountCapture?.GetProperty("target").GetString()=="熊山君", "preserve old profile data");
 });
 Check("city_west_single_paid_reward_eligibility_and_confirmation", () =>
 {
@@ -724,42 +557,6 @@ Check("city_west_single_paid_reward_eligibility_and_confirmation", () =>
     var after=quote with { Points=0, Used=0, Remaining=1, Key=null };
     Assert(quote.ConfirmedBy(after) && !quote.ConfirmedBy(after with { Points=1 }) &&
         !quote.ConfirmedBy(after with { Used=1 }) && !quote.ConfirmedBy(null),"require debit and credit");
-});
-Check("capture_initial_species_baby_and_exact_target_rules", () =>
-{
-    foreach(var species in CaptureSpecies.All)
-    {
-        var rule = new CompanionCaptureSettings(2,1,2,3,BabyOnly:!species.Mount,Target:species.Name);
-        var sample = new GameCompanion(1000400,"昵称",species.Name,1,1,2,3,IsBaby:true);
-        Assert(rule.Evaluate(sample,species.Mount)=="达标","target match");
-        Assert(rule.Evaluate(sample with {SpeciesName=species.Name+"跑酷"},species.Mount)==null,"no partial names");
-        Assert(species.ExceedsRange(rule with { Health=species.Maximum[0]+1 }),"max health");
-        if (species.Mount) continue;
-        var baby = sample with { SpeciesId=species.YoungId+1,SpeciesName=species.YoungName };
-        Assert(rule.Evaluate(baby,false)=="达标","pre-evolution baby");
-        Assert(rule.Evaluate(baby with {IsBaby=false},false)==null,"wrong quality");
-        Assert(rule.Evaluate(baby with {IsBaby=null},false)=="身份待核","unknown quality");
-        Assert(rule.Evaluate(baby with {SpeciesId=42},false)==null,"name not sufficient");
-    }
-});
-Check("capture_ocr_target_identity_aptitudes_and_prompts", () =>
-{
-    var pet=CaptureSpecies.Find("咕咕兔",false)!;
-    var rule=new CompanionCaptureSettings(2,410,480,310,2,3,4,true,pet.Name);
-    CaptureFrame Parse(string text)=>CaptureFrame.Read(text,pet,rule);
-    Assert(Parse("兔 仔").Cue==CaptureCue.Target && Parse("兔仔  雪团").Cue==CaptureCue.None,"ambiguous creatures");
-    Assert(Parse("聊天 兔仔").Cue==CaptureCue.None && Parse("宠物背包已满").Cue==CaptureCue.Blocked,"wrong area");
-    Assert(Parse("你没有捕捉宠物的葫芦").Cue==CaptureCue.Blocked && Parse("没有捕捉到该宠物").Cue==CaptureCue.Miss,"messages");
-    const string ok="恭喜你！宠物捕捉成功\n兔仔 宝宝\n生命资质：４１０ 攻击资质 500 防御资质 360\n潜力 2 根骨 3 灵力 4";
-    Assert(Parse(ok).Assessment=="达标","normalized stats");
-    Assert(Parse(ok.Replace("500","470")).Assessment=="未达标","low stat");
-    Assert(Parse(ok.Replace("500","990")).Assessment=="资质缺失","impossible stat");
-    Assert(Parse(ok.Replace("宝宝","")).Assessment=="身份待核","missing grade");
-    Assert(Parse("宠物捕捉成功").Assessment=="身份待核","unknown subject");
-    var mount=CaptureSpecies.Find("熊山君",true)!;
-    Assert(CaptureFrame.Read("熊山君",mount,rule).Cue==CaptureCue.Encounter &&
-        CaptureFrame.Read("熊山君 普通捕捉",mount,rule).Cue==CaptureCue.Target &&
-        CaptureFrame.Read("熊山君跑酷 普通捕捉",mount,rule).Cue==CaptureCue.None,"mount prompt");
 });
 Check("quest_handover_journal_scoped_and_separate_from_battle",()=>
 {
@@ -782,833 +579,6 @@ Check("quest_handover_journal_scoped_and_separate_from_battle",()=>
     Assert(!QuestReceipt.Valid(receipt,"rejected",step.Rewards) && !QuestReceipt.Valid(receipt,"confirmed",[drop with {Quantity=1}]),"inconsistent");
     foreach(var newer in new[]{receipt with {RewardId=40100},receipt with {Items=null},receipt with {Items=[]}})
         Assert(!QuestReceipt.Latest(board,save,records.Append(Run(step with {QuestReceipt=newer}) with {StartedAt=at.AddMinutes(1)})).Any(),"avoid stale items");
-});
-Check("mount_selected_prompt_requires_two_matching_frames",()=>
-{
-    foreach(var target in CaptureSpecies.All.Where(c=>c.Mount))
-    foreach(bool item in new[]{false,true})
-    foreach(bool approach in new[]{false,true})
-    {
-        var rule=new CompanionCaptureSettings(2,null,null,null,Target:target.Name);
-        var run=new CaptureWatcher(target,rule,3,approach:approach){UseItem=item,AttackEnabled=true};
-        run.Begin(0);
-        if(item && target.ToolId==0){Assert(run.Ended,"unsupported item");continue;}
-        int sent=0;
-        string selected=item?"道具抓捕":"普通捕捉", wrong=item?"普通捕捉":"道具捕捉";
-        void See(long t,string label)=>run.Observe(CaptureFrame.Read(target.Name+" "+label,target,rule) with {Distance=new(.01,0)},t,
-            ()=>++sent==1,attack:()=>throw new Exception("unexpected attack"));
-        See(0,wrong);See(250,wrong);See(500,selected);See(750,wrong);See(1000,selected);
-        Assert(sent==0 && run.Running,"mismatch breaks streak");
-        See(1250,"普通抓捕 道具捕捉");
-        Assert(sent==1,"selected mode present");
-        Assert(CaptureFrame.Read(target.Name+" "+selected+"不可用",target,rule).Cue==CaptureCue.Blocked,"disabled");
-    }
-});
-Check("pet_diagonal_approach_rechecks_level_direction_and_progress",()=>
-{
-    foreach(var species in CaptureSpecies.All)
-    foreach(int sign in new[]{-1,1})
-    foreach(var mode in new[]{"drop","walk","lost","changed","stuck","cross","height","disabled","denied"})
-    {
-        var rule=new CompanionCaptureSettings(1,null,null,null,Target:species.Name);
-        var run=new CaptureWatcher(species,rule,3,approach:true){AlignBeforeDrop=true,DescendEnabled=mode!="disabled",PatrolEnabled=true,HopEnabled=true};
-        run.Begin(0);
-        int moves=0,drops=0,captured=0;
-        void Feed(int t,double x,double y,string? name=null)
-        {
-            var frame=CaptureFrame.Read((name??species.Name)+(species.Mount?" 普通捕捉":""),species,rule) with {Distance=new(sign*x,y)};
-            run.Observe(frame,t,()=>++captured>0,move:d=>{Assert(d==sign,"wrong direction");moves++;return mode!="denied";},descend:()=>++drops>0);
-        }
-        Feed(0,.32,.25);Feed(250,.32,.25);
-        if(species.Mount || mode=="disabled"){Assert(moves+drops+captured==0,"inactive");continue;}
-        Assert(moves==1 && drops+captured==0,"one step");
-        if(mode=="denied"){Assert(run.Ended,"failed input");continue;}
-        if(mode=="lost")
-        {
-            foreach(int t in new[]{800,1100,1400,61000})
-                run.Observe(new(CaptureCue.None,ClearScene:true,PlayerX:.45),t,()=>false,move:_=>throw new Exception("unexpected patrol"));
-            Assert(run.Ended && moves==1,"lost");continue;
-        }
-        double gap=mode switch {"stuck"=>.32,"cross"=>-.17,_=>.18};
-        Feed(800,gap,mode=="height"?.33:.25,mode=="changed"?species.YoungName:null);
-        Feed(1100,gap,mode=="height"?.33:.25);
-        if(mode is not ("walk" or "drop")){Assert(run.Ended && moves==1 && drops+captured==0,mode);continue;}
-        Assert(moves==2 && drops+captured==0,"continue");
-        Feed(1650,.05,mode=="walk"?0:.25);Feed(1900,.05,mode=="walk"?0:.25);
-        if(mode=="walk"){Assert(captured==1 && drops==0,"already level");continue;}
-        Assert(drops==1 && captured==0,"aligned before drop");
-        Feed(3200,.05,0);Feed(3450,.05,0);
-        Assert(captured==1 && moves==2 && drops==1,"landing");
-    }
-});
-Check("pet_descent_requires_fresh_matched_pair_no_mount_or_unsafe_prompt",()=>
-{
-    foreach(var species in CaptureSpecies.All)
-    foreach(var mode in new[]{"off","normal","far","deep","edge","noise","prompt","denied","same","lost","changed"})
-    {
-        var rule=new CompanionCaptureSettings(2,null,null,null,Target:species.Name);
-        var run=new CaptureWatcher(species,rule,3,approach:true){DescendEnabled=mode!="off",PatrolEnabled=true,JumpEnabled=true};
-        run.Begin(0);
-        int drops=0,sent=0;
-        void Feed(long time,double x,double y,string? label=null)
-        {
-            var name=label??species.Name;
-            var frame=CaptureFrame.Read(name+(species.Mount?" 普通捕捉":""),species,rule) with {Distance=new(x,y)};
-            if(mode=="prompt") frame=frame with {ItemPrompt=true};
-            run.Observe(frame,time,()=>++sent>0,move:_=>throw new Exception("unexpected approach"),
-                jump:()=>throw new Exception("unexpected jump"),descend:()=>++drops>0 && mode!="denied");
-        }
-        double x=mode=="far"?.3:.03,y=mode=="deep"?.42:mode=="edge"?.15:.25;
-        Feed(0,x,y);Feed(250,x,mode=="noise"?.33:y);
-        if(species.Mount || mode is "off" or "far" or "deep" or "edge" or "noise" or "prompt")
-        { Assert(drops==0 && sent==0 && run.Jumps==0,"forbidden "+mode);continue; }
-        Assert(drops==1 && sent==0 && run.Jumps==1,"once");
-        if(mode=="denied"){Assert(run.Ended,"failed input");continue;}
-        Feed(500,.02,0);Feed(800,.02,0);
-        Assert(sent==0,"landing delay");
-        if(mode=="lost")
-        {
-            foreach(int t in new[]{1800,2050,2300,61000})
-                run.Observe(new(CaptureCue.None,PlayerX:.3,ClearScene:true),t,()=>false,
-                    move:_=>throw new Exception("patrol while landing"));
-        }
-        else if(mode=="changed")Feed(1700,.02,0,species.YoungName);
-        else
-        {
-            Feed(1700,.02,mode=="same"?.26:0);Assert(sent==0,"fresh pair required");
-            Feed(1950,.02,mode=="same"?.26:0);
-        }
-        Assert(drops==1 && (mode=="normal"?sent==1:sent==0 && run.Ended),mode);
-    }
-});
-Check("pet_descent_limit_is_per_batch_and_uses_jump_budget",()=>
-{
-    var a=new CaptureApproach();
-    ApproachAction See(long now,double y)=>a.Decide(new(.04,y),now,true,false,true);
-    See(0,.2);Assert(See(300,.2)==ApproachAction.Descend,"drop");
-    See(1700,0);Assert(See(2000,0)==ApproachAction.Capture,"same level");
-    See(3000,.2);Assert(See(3300,.2)==ApproachAction.Lower && a.Jumps==1,"no repeat");
-    a=new();
-    for(int i=0;i<3;i++){See(2000*i,-.25);Assert(See(2000*i+250,-.25)==ApproachAction.Jump,"up");}
-    See(7000,.25);Assert(See(7300,.25)==ApproachAction.Lower && a.Jumps==3,"budget");
-    var rabbit=CaptureSpecies.Find("咕咕兔",false)!;
-    Assert(CaptureFrame.Read("兔仔 道具捕捉",rabbit,new(1,null,null,null)).Cue==CaptureCue.Blocked,"mount item collision");
-});
-Check("capture_lower_platform_waits_for_new_same_level_pair",()=>
-{
-    var a=new CaptureApproach();
-    ApproachAction See(long t,double y)=>a.Decide(new(.03,y),t,true);
-    Assert(See(0,.16)==ApproachAction.Wait && See(250,.17)==ApproachAction.Lower && See(500,.16)==ApproachAction.Wait &&
-        See(750,.13)==ApproachAction.Wait && See(1000,.12)==ApproachAction.Capture && a.Steps==0 && a.Jumps==0,"manual descent");
-});
-Check("capture_stat_columns_use_local_baselines_and_reject_uncertain_numbers",()=>
-{
-    var rabbit=CaptureSpecies.Find("咕咕兔",false)!;
-    var settings=new CompanionCaptureSettings(3,500,510,null,Target:rabbit.Name);
-    CaptureFrame Parse(int x,int y,string value="５２０")
-    {
-        var layout=CaptureStatLayout.Read([
-            new("攻击资质",20,61,80,20),new("生命",20,20,40,20),new("资质：",61,20,60,20),
-            new(value,x,y,36,19),new("530",135,60,34,21)]);
-        return CaptureFrame.Read("宠物捕捉成功 兔仔\n生命资质\n攻击资质\n520\n530",rabbit,settings,true,layout);
-    }
-    Assert(Parse(135,21) is {Assessment:"达标",Observed.HealthAptitude:520,Observed.AttackAptitude:530},"spatial pairs");
-    Assert(Parse(430,21).Assessment=="资质缺失" && Parse(135,42).Assessment=="资质缺失","other column or row");
-    foreach(var v in new[]{"520%","520.3","5,200","520+40","-520","520生命资质"})
-        Assert(Parse(135,21,v).Assessment=="资质缺失",v);
-});
-Check("capture_ocr_and_bag_share_thresholds_for_all_targets",()=>
-{
-    foreach(var species in CaptureSpecies.All)
-    {
-        var rule=new CompanionCaptureSettings(3,350,300,250,2,3,4,!species.Mount,species.Name);
-        var name=species.Mount?species.Name:species.YoungName;
-        var tag=species.Mount?"坐骑":"宠物";
-        foreach(var hp in new[]{349,350,351})
-        {
-            var observed=CaptureFrame.Read($"{tag}捕捉成功 {name} 宝宝 生命资质{hp} 攻击资质300 防御资质250 潜力2 根骨3 灵力4",species,rule);
-            var actual=new GameCompanion(species.YoungId+1,"昵称",name,1,(uint)hp,300,250,2,3,4,true);
-            Assert(observed.Assessment==(rule.Evaluate(actual,species.Mount)??"未达标"),name);
-        }
-    }
-});
-Check("capture_stale_or_conflicting_result_cannot_start_retry",()=>
-{
-    var rabbit=CaptureSpecies.Find("咕咕兔",false)!;
-    var rule=new CompanionCaptureSettings(3,500,null,null,Target:rabbit.Name);
-    var w=new CaptureWatcher(rabbit,rule,3,true);
-    w.Begin(0);
-    void See(long t,string text)=>w.Observe(CaptureFrame.Read(text,rabbit,rule,w.Inspecting),t,()=>true);
-    See(0,"兔仔");See(2000,"兔仔");Assert(w.Sent==0,"stale pair");
-    See(2250,"兔仔");See(2500,"兔仔 捕捉成功 生命资质400");
-    See(4200,"兔仔 生命资质400");See(4450,"咕咕兔 生命资质400");
-    Assert(w.Inspecting && w.Sent==1,"different name or stale result");
-    See(4650,"聊天 咕咕兔 生命资质400");Assert(w.Ended && w.Sent==1,"chat");
-    foreach(var text in new[]{"兔仔 捕捉成功\n率","兔仔 抓捕失败\n概率","兔仔 未捕捉成功"})
-        Assert(CaptureFrame.Read(text,rabbit,rule).Cue==CaptureCue.None,"invalid cue");
-    Assert(CaptureFrame.Read("抓捕失败 雪团",rabbit,rule).Cue==CaptureCue.Blocked,"wrong species");
-});
-Check("capture_rates_and_unrelated_hud_are_not_results",()=>
-{
-    var pet=CaptureSpecies.Find("咕咕兔",false)!;
-    var rule=new CompanionCaptureSettings(2,null,null,null,Target:pet.Name);
-    CaptureCue Read(string text)=>CaptureFrame.Read(text,pet,rule).Cue;
-    Assert(Read("兔仔 捕捉成功率50%")==CaptureCue.None && Read("抓捕失败率")==CaptureCue.None,"rates");
-    Assert(Read("坐骑\n宠物捕捉成功")==CaptureCue.Success && Read("坐骑捕捉成功")==CaptureCue.Blocked,"hud");
-    Assert(Read("捕捉成功\n捕捉失败")==CaptureCue.Blocked,"contradiction");
-});
-Check("route_unique_native_crop_only",()=>
-{
-    var part=new byte[32*32*4];
-    new Random(91).NextBytes(part);
-    for(int i=3;i<part.Length;i+=4) part[i]=255;
-    var image=new byte[480*320*4];
-    var mark=new RouteMark(part,32,32);
-    void Put(int x)
-    {
-        for(int y=0;y<32;y++) Array.Copy(part,y*128,image,4*((120+y)*480+x),128);
-    }
-    Assert(mark.Find(image,480,320,out bool duplicate)==null && !duplicate,"blank");
-    Put(224);
-    Assert(mark.Find(image,480,320,out duplicate) is { X:.5, Y:.425 } && !duplicate,"coordinates");
-    Put(20);
-    Assert(mark.Find(image,480,320,out duplicate)==null && duplicate,"ambiguous");
-    Array.Fill(part,(byte)255);
-    try { new RouteMark(part,32,32); throw new Exception("flat pattern"); } catch(ArgumentException){}
-});
-Check("hidden_mount_scene_handoff_and_interior_navigation",()=>
-{
-    RouteStep Step(RouteTask task,int seed)
-    {
-        var bytes=new byte[32*32*4];new Random(seed).NextBytes(bytes);
-        for(int i=3;i<bytes.Length;i+=4)bytes[i]=255;
-        return new(task,new RouteMark(bytes,32,32),"图");
-    }
-    var door=Step(RouteTask.Door,1);
-    var inside=Step(RouteTask.Interior,2);
-    foreach(var target in CaptureSpecies.All.Where(s=>s.CanFight))
-    {
-        var rule=new CompanionCaptureSettings(2,null,null,null,Target:target.Name);
-        CaptureFrame Frame(string label)=>CaptureFrame.Read(label,target,rule) with {PlayerX=.45};
-        var title=Frame(target.HiddenScene!+"\n小明");
-        var empty=Frame("小明");
-        var approach=empty with {MarkDistance=new(.01,0)};
-        Assert(Frame("前往"+target.HiddenScene).HiddenScene==null &&
-            Frame("长安隐藏关\n普陀隐藏").UnsafeScreen,"exact unique scene label");
-        foreach(var mode in new[]{"title","wrong","stale","interior","lost","early","late","ice"})
-        {
-            if(mode=="ice" && target.Name!="金毛吼")continue;
-            var route=new CaptureRoute(target,mode=="ice"?[door,inside,Step(RouteTask.Ice,3)]:
-                mode is "interior" or "lost"?[door,inside]:[door],false,true);
-            var moves=new List<RouteMove>();
-            void See(long now,CaptureFrame frame)=>route.Observe(frame,now,m=>{moves.Add(m);return true;});
-            See(0,approach);See(250,approach);
-            See(600,title);See(950,title);See(1800,empty);See(2100,empty);
-            Assert(!route.Finished && moves.SequenceEqual([RouteMove.Enter]),"door once, no blind movement");
-            if(mode=="wrong")
-            {
-                See(2350,Frame((target.Name=="熊山君"?"五台隐藏":"长安隐藏关")+"\n"+target.Name));
-                Assert(route.Failure!=null && !route.Finished,"wrong map");continue;
-            }
-            if(mode=="lost")
-            {
-                See(2300,empty);See(46000,empty);
-                Assert(route.Failure!=null && moves.Count==1,"no patrol without proof");continue;
-            }
-            See(2350,title);
-            if(mode is "stale" or "early" or "late")
-            {
-                See(mode=="stale"?3900:mode=="early"?2380:2600,mode=="late"?title with {PlayerX=null}:title);
-                Assert(!route.Finished && moves.Count==1,"reject unconfirmed pair");continue;
-            }
-            See(2600,title);
-            if(mode=="title"){Assert(route.Finished && moves.Count==1,"handoff");continue;}
-            See(2850,empty);See(3100,empty);
-            Assert(!route.Finished && moves.SequenceEqual([RouteMove.Enter,RouteMove.Right]),"patrol after confirmation");
-            See(3800,approach);See(4050,approach);
-            if(mode=="ice")
-            {
-                Assert(!route.Finished && route.Index==2,"do not skip ice");
-                See(4350,approach);See(4600,approach);
-                Assert(moves.SequenceEqual([RouteMove.Enter,RouteMove.Right,RouteMove.Hit]),"ice hit");continue;
-            }
-            Assert(route.Finished && moves.Count==2,"final landmark no key");
-        }
-        foreach(RouteStep[] invalid in new RouteStep[][]{[inside,door],[door,door with {Task=RouteTask.Interior}]})
-            try{new CaptureRoute(target,invalid,false);throw new Exception("bad route");}catch(ArgumentException){}
-    }
-});
-Check("mount_route_dragon_orbs_door_ice_and_handoff",()=>
-{
-    var creature=CaptureSpecies.Find("金毛吼",true)!;
-    var image=new byte[320*180*4];
-    RouteMark Pattern(int seed)
-    {
-        var part=new byte[32*32*4];
-        new Random(seed).NextBytes(part);
-        for(int i=3;i<part.Length;i+=4) part[i]=255;
-        for(int y=0;y<32;y++) Array.Copy(part,y*128,image,4*((74+y)*320+144),128);
-        return new(part,32,32);
-    }
-    var route=new CaptureRoute(creature,[new(RouteTask.Strike,Pattern(1),"珠"),new(RouteTask.Door,Pattern(2),"门"),new(RouteTask.Ice,Pattern(3),"冰")],false);
-    var log=new List<RouteMove>();
-    var scene=new CaptureFrame(CaptureCue.None,ClearScene:true,PlayerX:.47);
-    void See(int t,int mark,CaptureFrame? f=null)
-    {
-        Pattern(mark);
-        route.Observe(route.Locate(f??scene,image,320,180,.47,.5),t,m=>{log.Add(m);return true;});
-    }
-    See(0,1);See(200,1);See(1000,9);See(1200,9);
-    Assert(route.Index==0 && log.SequenceEqual([RouteMove.Hit]),"missing image alone cannot advance");
-    See(1600,2);See(1800,2);See(2100,2);See(2350,2);See(3000,2);See(4300,2);See(4600,2);
-    Assert(route.Index==2 && log.SequenceEqual([RouteMove.Hit,RouteMove.Enter]),"enter once");
-    var animal=scene with {ClearScene=false,Cue=CaptureCue.Encounter};
-    See(5000,3,animal);See(5250,3,animal);See(6100,9,animal);See(6400,9,animal);
-    Assert(route.Finished && route.Failure==null && log.SequenceEqual([RouteMove.Hit,RouteMove.Enter,RouteMove.Hit]),"ice before handoff");
-});
-Check("mount_route_waypoints_hops_and_lost_landmarks",()=>
-{
-    var bear=CaptureSpecies.Find("熊山君",true)!;
-    var pixels=new byte[32*32*4];
-    new Random(53).NextBytes(pixels);
-    for(int i=3;i<pixels.Length;i+=4)pixels[i]=255;
-    var mark=new RouteMark(pixels,32,32);
-    var waypoint=new RouteStep(RouteTask.Waypoint,mark,"地标");
-    var door=new RouteStep(RouteTask.Door,mark,"门");
-    try{new CaptureRoute(bear,[door,waypoint],true);throw new Exception("invalid order");}catch(ArgumentException){}
-    var scene=new CaptureFrame(CaptureCue.None,PlayerX:.5,ClearScene:true);
-    foreach(var mode in new[]{"left","right","lost","stuck","off","jump"})
-    {
-        var route=new CaptureRoute(bear,[waypoint,door],true,true,mode!="off");
-        var log=new List<RouteMove>();
-        void Observe(long now,CaptureDistance? distance)=>route.Observe(scene with {MarkDistance=distance},now,move=>{log.Add(move);return true;});
-        void Pair(long now,double x,double y=0){Observe(now,new(x,y));Observe(now+250,new(x,y));}
-        if(mode=="jump")
-        {
-            Pair(0,0,-.22);Pair(1500,0,0);
-            Assert(route.Index==1 && log.SequenceEqual([RouteMove.Jump]),"jump to higher landmark without hit");
-            continue;
-        }
-        bool left=mode=="left";
-        for(int i=0;i<4;i++)Pair(i*750,left?-.28:.28);
-        if(mode=="off"){Assert(log.Count==3 && route.Failure!=null,"hop needs opt in");continue;}
-        Assert(log.Count==4 && log[^1]==(left?RouteMove.HopLeft:RouteMove.HopRight),"one hop");
-        Observe(3850,null);Observe(4100,null);
-        Assert(log.Count==4 && route.Index==0,"no patrol without landing proof");
-        if(mode=="lost"){Observe(7700,null);Assert(route.Failure!=null && log.Count==4,"lost mark");continue;}
-        if(mode=="stuck"){Pair(4500,.28);Assert(route.Failure!=null && log.Count==4,"failed hop");continue;}
-        Pair(4500,left?-.06:.06);
-        Assert(route.Index==1 && log.Count==4,"waypoint requires no interaction");
-        Pair(5200,.01);
-        Assert(log.Count==5 && log[^1]==RouteMove.Enter && route.Failure==null,"door after landmark");
-    }
-});
-Check("patrol_requires_recent_pair_and_stops_at_cap",()=>
-{
-    var scene=new CaptureFrame(CaptureCue.None,PlayerX:.5,ClearScene:true);
-    var patrol=new CapturePatrol();
-    foreach(long time in new long[]{0,10,2000})
-        Assert(patrol.Decide(scene,time)==ApproachAction.Wait,"stale or too close");
-    Assert(patrol.Decide(scene,2250)==ApproachAction.Right,"fresh pair");
-});
-Check("mount_route_stops_on_invalid_or_unsafe_steps",()=>
-{
-    var part=new byte[32*32*4];new Random(4).NextBytes(part);
-    for(int i=3;i<part.Length;i+=4) part[i]=255;
-    var mark=new RouteMark(part,32,32);
-    var target=CaptureSpecies.Find("熊山君",true)!;
-    RouteStep door=new(RouteTask.Door,mark,"门"),hit=new(RouteTask.Strike,mark,"窗");
-    foreach(RouteStep[] bad in new RouteStep[][]{[],[hit],[door,door],[door,hit],[door,new(RouteTask.Ice,mark,"冰")]})
-        try { new CaptureRoute(target,bad,false);throw new Exception("invalid order"); }catch(ArgumentException){}
-    var frame=new CaptureFrame(CaptureCue.None,PlayerX:.4,ClearScene:true,MarkDistance:new(.02,0));
-    foreach(var bad in new[]{frame with {UnsafeScreen=true},frame with {AmbiguousMark=true},frame with {Cue=CaptureCue.Blocked}})
-    {
-        var run=new CaptureRoute(target,[door],false);
-        foreach(var (f,t) in new[]{(frame,0),(bad,250),(frame,500)}) run.Observe(f,t,_=>throw new Exception("unexpected action"));
-        Assert(run.Failure!=null,"stop");
-    }
-    foreach(var sequence in new RouteStep[][]{[hit,door],[door]})
-    {
-        var below=new CaptureRoute(target,sequence,true,true);
-        var moves=new List<RouteMove>();
-        void See(long t,CaptureDistance? distance)=>below.Observe(frame with {MarkDistance=distance},t,m=>{moves.Add(m);return true;});
-        See(0,new(.01,.22));See(250,new(.01,.22));
-        See(500,null);See(750,null);See(1000,new(.02,.01));
-        Assert(moves.Count==0 && below.Status.Contains("下层"),"no attack, entry or patrol below");
-        See(1250,new(.02,.01));
-        Assert(moves.SequenceEqual([sequence.Length==1?RouteMove.Enter:RouteMove.Hit]),"fresh same-level mark pair");
-    }
-    var stuck=new CaptureRoute(target,[hit,door],false);
-    int count=0;
-    for(int i=0;i<20000;i+=250) stuck.Observe(frame,i,m=>m==RouteMove.Hit && ++count<=12);
-    Assert(stuck.Failure!=null && count==12,"strike limit");
-});
-Check("mount_entry_approach_jump_attack_prompt_and_stop",()=>
-{
-    var bear=CaptureSpecies.Find("熊山君",true)!;
-    var rule=new CompanionCaptureSettings(2,null,null,null,Target:bear.Name);
-    var entry=new CaptureEntry();
-    int clicks=0;
-    var origin=new EntryPoint(.48,.35,1000,700);
-    var map=new CaptureFrame(CaptureCue.None,Entry:origin,PlayerX:.3);
-    var seen=CaptureFrame.Read("熊山君",bear,rule);
-    void See(long t,CaptureFrame f)=>entry.Observe(f,t,_=>++clicks==1);
-    See(0,map);See(250,map);See(1900,map with {Entry=null,ClearScene=true});
-    See(2200,seen with {Entry=origin});See(2500,seen with {Entry=origin});
-    var hud=seen with {Entry=origin with {X=.14}};
-    See(2800,hud);
-    Assert(!entry.Finished,"stale player, unchanged label, transient movement");
-    See(3100,hud);
-    Assert(entry.Finished && clicks==1,"scene changed");
-    var run=new CaptureWatcher(bear,rule,3,approach:true){AttackEnabled=true,JumpEnabled=true};
-    string keys="";
-    bool Add(string key){ keys+=key;return true; }
-    void Feed(long t,double x,double y,string text="熊山君")=>run.Observe(
-        CaptureFrame.Read(text,bear,rule) with {Distance=new(x,y)},t,()=>Add("W"),d=>Add(d>0?"D":"A"),()=>Add("K"),()=>Add("J"));
-    run.Begin(3100);
-    Feed(3300,.25,-.23);Feed(3550,.25,-.23);
-    Feed(4100,.04,-.23);Feed(4350,.04,-.23);
-    Feed(4600,.04,0);Feed(5650,.04,0);Feed(5900,.04,0);
-    Feed(6800,.04,0);Feed(7050,.04,0,"熊山君 普通捕捉");
-    Assert(keys=="DKJ" && run.Sent==0,"fresh prompt required");
-    Feed(7300,.04,0,"熊山君 普通捕捉");Feed(7550,0,0,"熊山君 捕捉成功率80%");
-    Assert(run.Successes==0 && run.Running,"probability");
-    Feed(7800,0,0,"坐骑捕捉成功 熊山君");Feed(8400,.04,0);
-    Assert(keys=="DKJW" && run.Successes==1 && run.Ended,"one attempt");
-});
-Check("mount_actions_require_opt_in_and_have_limits",()=>
-{
-    foreach(var name in new[]{"熊山君","小羊驼","烈焰羊驼","金毛吼","青鬃狮王"})
-    foreach(int mode in new[]{0,1,2})
-    {
-        var target=CaptureSpecies.Find(name,true)!;
-        var rule=new CompanionCaptureSettings(1,null,null,null,Target:name);
-        var run=new CaptureWatcher(target,rule,3,approach:true){AttackEnabled=mode==1,JumpEnabled=mode==2};
-        run.Begin(0);
-        int attacks=0,jumps=0;
-        var frame=CaptureFrame.Read(name,target,rule) with {Distance=new(.04,mode==1 ? 0 : -.22)};
-        for(int t=0;t<30000;t+=250)
-            run.Observe(frame,t,()=>throw new Exception("premature capture"),null,()=>++jumps>0,()=>++attacks>0);
-        bool fight=name is "熊山君" or "金毛吼" or "青鬃狮王";
-        Assert(attacks==(fight && mode==1?12:0) && jumps==(fight && mode==2?3:0),"bounded");
-    }
-});
-Check("capture_attempts_independent_of_order_but_require_distinct_matches", () =>
-{
-    var rule=new CompanionCaptureSettings(5,500,null,null,Target:"咕咕兔");
-    var a=new GameCompanion(2000300,"灰","兔仔",1,410,510,430,3,2,2,false,"a");
-    var b=a with {ComparisonTag="b",AttackAptitude=515};
-    var first=new CaptureAttempt(1,"未达标",a with {SpeciesName="咕咕兔",AttackAptitude=null},true);
-    var second=new CaptureAttempt(2,"未达标",a with {SpeciesName="咕咕兔"},true);
-    bool Match(CaptureAttempt other,params GameCompanion[] rows)=>CaptureAttempt.Agrees(
-        [first,other,new(3,"失败",null,true)],new(6,0,[],"p"),new(6,rows.Length,rows,"p"),rule,false);
-    Assert(Match(second,a,b) && Match(second,b,a),"distinct even when first reading is ambiguous");
-    Assert(!Match(second,b,b with {ComparisonTag="c"}) && !Match(second,a,a) && !Match(second,a),"different, duplicate, missing");
-    Assert(!Match(second with {Settled=false},a,b) && !Match(second with {Verdict="达标"},a,b),"pending or contradictory");
-    Assert(!Match(second,a,b with {IsBaby=true}) && !Match(second,a,b with {HealthAptitude=510}),"quality or threshold differs");
-});
-Check("capture_original_locations_and_mount_attempt", () =>
-{
-    Assert(CaptureSpecies.All.Select(s=>s.OriginalMapId).SequenceEqual(new[]{2033,2021,2021,2021,2021,2021,2021,1003,1005,1010,1008,1023}),"location mapping");
-    var species=CaptureSpecies.Find("小羊驼",true)!;
-    var row=new GameCompanion(1000600,"白","小羊驼",1,410,510,430,null,null,null,null,"m");
-    var entry=new CaptureAttempt(1,"达标",row,true);
-    Assert(!entry.Describe(species).Contains("潜力") && entry.Describe(species).Contains("防御 430") &&
-        CaptureAttempt.Agrees([entry],new(3,0,[],"m"),new(3,1,[row],"m"),new(3,400,null,null,Target:species.Name),true),"mount stats");
-});
-Check("release_requires_current_unambiguous_result_and_clean_receipt",()=>
-{
-    foreach(bool mount in new[]{false,true})
-    foreach(var mode in new[]{"history","second","late","mixed","conflict","generic","disconnect","lateConfirmation","lateReceipt"})
-    {
-        var species=CaptureSpecies.Find(mount?"熊山君":"咕咕兔",mount)!;
-        var name=mount?species.Name:"兔仔";
-        var rule=new CompanionCaptureSettings(3,500,null,null,Target:species.Name);
-        var run=new CaptureWatcher(species,rule,3){AutoRelease=true,AvailableSlots=1};
-        var button=new EntryPoint(.5,.64,1000,700);
-        int clicks=0,presses=0;
-        void See(int t,string text,EntryPoint? point=null)=>run.Observe(
-            CaptureFrame.Read(text,species,rule,run.Inspecting,releasePoint:point),t,()=>++presses>0,
-            releaseClick:p=>++clicks>0);
-        run.Begin(0);
-        var label=name+(mount?" 普通捕捉":"");
-        See(0,label);See(250,label);
-        var prefix=mode switch {"generic"=>"","history"=>"上次","second"=>"2P",_=>"本次"};
-        string offer=prefix+(mount?"坐骑":"宠物")+"捕捉成功\n"+name+
-            (mount?"\n生命资质480\n攻击资质320\n防御资质390":"\n普通品质\n生命资质480\n攻击资质510\n防御资质430\n潜力3\n根骨2\n灵力2")+"\n放生";
-        int start=mode=="late"?22000:500;
-        See(start,offer,button);See(start+250,offer,button);
-        if(mode is "history" or "second" or "late" or "generic")
-        {Assert(clicks==0 && run.Ended && run.Released==0,mode);continue;}
-        Assert(clicks==1,"eligible result");
-        string question="确定放生"+name+"？\n确定\n取消"+(mode=="conflict"?"\n当前选择：鼠仔":mode=="disconnect"?"\n网络异常":"");
-        var at=mode=="lateConfirmation"?9100:1000;
-        See(at,question,button);See(at+250,question,button);
-        if(mode is "conflict" or "disconnect" or "lateConfirmation")
-        {Assert(run.Ended && clicks==1 && run.Released==0,mode);continue;}
-        Assert(clicks==2,"real confirmation");
-        var receipt=mode=="mixed"?"放生成功\n连接已断开":"放生成功";
-        See(mode=="lateReceipt"?9500:1500,receipt);See(10000,receipt);
-        See(10500,label);See(10800,label);
-        Assert(run.Ended && run.Released==0 && presses==1,mode);
-    }
-});
-Check("capture_auto_release_two_frames_confirmation_resume_and_stop",()=>
-{
-    foreach(bool mount in new[]{false,true})
-    foreach(string mode in new[]{"normal","direct","last","wrong","unknown","manual","changed","timeout","inventory","clickFailed","unverified","noButton","moved","protected","partial-prompt","blank-prompt","old-offer","receipt-before-prompt"})
-    {
-        var target=CaptureSpecies.Find(mount?"熊山君":"咕咕兔",mount)!;
-        var rule=new CompanionCaptureSettings(mode=="last"?1:3,500,null,null,Target:target.Name);
-        var run=new CaptureWatcher(target,rule,3){AutoRelease=mode!="manual",AvailableSlots=1};
-        var name=mount?target.Name:"兔仔";
-        var label=name+(mount?" 普通捕捉":"");
-        string result="本次"+(mount?"坐骑":"宠物")+"捕捉成功\n"+name+
-            (mount?"\n生命资质480\n攻击资质320\n防御资质390":"\n普通品质\n生命资质480\n攻击资质510\n防御资质430\n潜力3\n根骨2\n灵力2");
-        var button=new EntryPoint(.46,.65,1000,700);
-        var confirm=button with {X=.33};
-        int sent=0,clicks=0;
-        void See(int t,string text,EntryPoint? point=null)
-        {
-            var frame=CaptureFrame.Read(text,target,rule,run.Inspecting,releasePoint:point);
-            run.Observe(frame,t,()=>++sent>0,releaseClick:p=>{clicks++;return mode!="clickFailed";});
-        }
-        run.Begin(0);See(0,label);See(250,label);
-        Assert(sent==1,"first press");
-        if(mode=="noButton")
-        {
-            See(500,result);See(750,result);
-            Assert(run.Ended && clicks==0 && run.Attempts.Single().Verdict=="未达标","no button defers for inventory");
-            continue;
-        }
-        var offer=result+"\n放生";
-        if(mode=="unknown")offer=offer.Replace("防御资质","未知");
-        if(mode=="protected")offer+="\n已锁定";
-        if(mode=="inventory")offer+="\n背包";
-        See(500,offer,button);
-        Assert(clicks==0,"one frame");
-        See(750,mode=="changed"?offer.Replace("480","485"):offer,mode=="moved"?confirm:button);
-        if(mode is "manual" or "unknown" or "changed" or "inventory" or "moved" or "protected")
-        {Assert(clicks==0 && run.Released==0,mode);continue;}
-        Assert(clicks==1,$"release {mode} {target.Name} {run.Status}");
-        if(mode=="clickFailed"){Assert(run.Ended && !run.Attempts.Single().Settled,"failed");continue;}
-        if(mode=="timeout"){See(9000,"");Assert(run.Ended && run.Released==0 && clicks==1,"timeout");continue;}
-        if(mode!="direct")
-        {
-            string prompt="确定放生"+(mode=="wrong"?"小白":name)+"？\n确定\n取消";
-            if(mode=="receipt-before-prompt")
-            {
-                See(1000,"放生成功");See(1250,prompt,confirm);See(1500,prompt,confirm);
-                Assert(run.Ended && run.Released==0 && clicks==1 && !run.AllowReviewRelease,"confirmation after partial receipt");
-                continue;
-            }
-            See(1000,prompt,confirm);
-            if(mode is "partial-prompt" or "blank-prompt" or "old-offer")
-            {
-                if(mode=="blank-prompt")See(1120,"");
-                if(mode=="old-offer")See(1120,offer,button);
-                See(1250,"放生成功");See(1500,"放生成功");
-                Assert(run.Ended && run.Released==0 && clicks==1 && !run.AllowReviewRelease,"interrupted confirmation");
-                continue;
-            }
-            See(1250,prompt,confirm);See(1500,prompt,confirm);
-            if(mode=="wrong"){Assert(run.Ended && clicks==1 && run.Released==0,"wrong");continue;}
-            Assert(clicks==2,"one confirmation");
-        }
-        See(1750,"放生成功");
-        Assert(run.Released==0,"one receipt");
-        if(mode=="unverified"){See(2000,label);Assert(run.Ended && sent==1,"no verified release");continue;}
-        See(2000,"放生成功");See(2250,"放生成功");
-        Assert(run.Released==1 && run.Attempts.Single().Verdict=="已放生","verified");
-        if(mode=="last"){Assert(run.Ended && sent==1,"attempt limit");continue;}
-        See(2600,"场景");See(2850,"场景");See(3500,label);See(3750,label);
-        Assert(sent==2,"continue after ack and clear");
-        See(4000,offer.Replace("480","510"),button);
-        Assert(run.Ended && run.Attempts.Last().Verdict=="达标" && clicks==(mode=="direct"?1:2),"keep match");
-    }
-});
-Check("capture_ocr_waits_for_explicit_outcome_and_stops_on_success", () =>
-{
-    var target=CaptureSpecies.Find("吱吱鼠",false)!;
-    var rule=new CompanionCaptureSettings(2,null,null,null,Target:target.Name);
-    int presses=0;
-    bool Press(){presses++;return true;}
-    var run=new CaptureWatcher(target,rule,3);
-    void Frame(string text,int now)=>run.Observe(CaptureFrame.Read(text,target,rule),now,Press);
-    run.Begin(0);
-    Frame("鼠仔",0);Frame("空",250);Frame("鼠仔",500);
-    Assert(presses==0,"must debounce");
-    Frame("鼠仔",750);Frame("鼠仔",4000);Frame("鼠仔",4250);
-    Assert(presses==1,"no timer-only repeats");
-    Frame("没有捕捉到该宠物",4400);Frame("没有捕捉到该宠物",4600);
-    Frame("鼠仔",4800);Frame("鼠仔",5000);
-    Assert(presses==2 && run.Failures==1 && !run.Ended,"retry after failure");
-    Frame("恭喜你！宠物捕捉成功 鼠仔",5600);
-    Assert(run.Ended && run.Status.Contains("达标"),"verified target");
-    Assert(run.Attempts is [{Number:1,Verdict:"失败",Settled:true},{Number:2,Verdict:"达标",Settled:true}],"one per attempt");
-    foreach (var cue in new[]{"未读取","没有捕捉宠物的葫芦","捕捉成功","没有捕捉到该宠物"})
-    {
-        run=new CaptureWatcher(target,rule with {Attempts=1},3);run.Begin(0);
-        Frame("鼠仔",0);Frame("鼠仔",250);Frame(cue,500);Frame("鼠仔",11000);Frame("鼠仔",12000);
-        Assert(run.Ended && run.Sent==1,"pending final attempt must not repeat");
-    }
-});
-Check("capture_confirm_miss_twice_preserve_unknown_and_wait_for_new_target", () =>
-{
-    var target=CaptureSpecies.Find("咕咕兔",false)!;
-    var rule=new CompanionCaptureSettings(3,500,520,null,Target:target.Name);
-    var run=new CaptureWatcher(target,rule,3,true);
-    int sent=0;
-    void See(string text,long now)=>run.Observe(CaptureFrame.Read(text,target,rule,run.Inspecting),now,()=>{sent++;return true;});
-    run.Begin(0);
-    See("兔仔",100);See("兔仔",350);See("宠物捕捉成功",600);
-    See("兔仔 生命资质 400",800);
-    Assert(run.Inspecting && !run.Ended && sent==1,"incomplete is not a miss");
-    See("兔仔 生命资质 410 攻击资质 540",1100);
-    See("兔仔 生命资质 420 攻击资质 540",1450);
-    Assert(run.Inspecting,"two different values not confirmation");
-    See("兔仔 生命资质 420 攻击资质 540",1700);
-    See("兔仔",3550);See("兔仔",3900);
-    Assert(!run.Inspecting && sent==1,"wait for clear");
-    Assert(run.Attempts.Single().Describe(target).Contains("生命 420") && run.Attempts.Single().Settled,"confirmed reading");
-    See("",4050);See("宠物背包",4300);See("兔仔",4550);See("兔仔",4800);
-    Assert(sent==1,"blank OCR and open bag cannot clear stale result");
-    See("神兽森林",5000);See("神兽森林",5250);See("咕咕兔",5500);See("兔仔",5750);
-    Assert(sent==1,"do not mix base and evolved nameplates in one detection");
-    See("兔仔",6000);See("宠物捕捉成功",6250);See("兔仔 生命资质 580 攻击资质 560",6500);
-    Assert(run.Ended && run.Successes==2 && run.Status.Contains("达标") && sent==2,"stop on target");
-    run=new CaptureWatcher(target,rule,3,true);
-    run.Begin(0);See("兔仔",100);See("兔仔",350);See("宠物捕捉成功",700);
-    See("兔仔 生命资质 420",6000);
-    Assert(run.Ended && run.Status.Contains("资质缺失") && sent==3,"incomplete result stops");
-});
-Check("capture_locate_split_characters_ignore_duplicate_target_and_duplicates", () =>
-{
-    var target=CaptureSpecies.Find("咕咕兔",false)!;
-    var rule=new CompanionCaptureSettings(2,null,null,null,Target:target.Name);
-    var me=new CaptureWord("小明",0.14,0.5,0.06,0.04);
-    var one=new CaptureWord("兔",0.62,0.52,0.03,0.04);
-    var two=new CaptureWord("仔",0.653,0.52,0.03,0.04);
-    Assert(CaptureDistance.Locate([[me,one,two]],"小明",target) is {X:>0.47 and <0.49,Y:>0 and <0.03},"locator");
-    Assert(CaptureDistance.Locate([[one,two],[me],[me]],"小明",target)==null,"duplicate character");
-    Assert(CaptureDistance.Locate([[one,two],[me],[one,two]],"小明",target)==null,"duplicate creature");
-    Assert(CaptureDistance.Locate([[one,two]],"小明",target)==null && !CaptureDistance.ValidPlayer("小兔仔"),"missing character");
-    foreach(var text in new[]{"兔仔 兔仔","兔仔\n咕咕兔","兔仔\n生命资质 480","兔仔 背包","兔仔 放生"})
-        Assert(CaptureFrame.Read(text,target,rule).Cue!=CaptureCue.Target,"must not act on ambiguous nameplates or menus");
-    Assert(CaptureFrame.Read("没有捕捉到该坐骑",target,rule).Cue==CaptureCue.Blocked,"wrong kind must not authorize a retry");
-});
-Check("capture_approach_recheck_after_movement_and_stop_on_missing_feedback", () =>
-{
-    var target=CaptureSpecies.Find("咕咕兔",false)!;
-    var watcher=new CaptureWatcher(target,new(2,null,null,null,Target:target.Name),3,approach:true);
-    watcher.Begin(0);
-    var steps=new List<int>(); int actions=0;
-    void Look(long time,double? x,double y=0) => watcher.Observe(
-        new(CaptureCue.Target,Distance:x==null?null:new(x.Value,y)),time,()=>{actions++;return true;},
-        direction=>{steps.Add(direction);return true;});
-    Look(100,null);Look(350,null);Look(600,0.5,0.3);Look(900,0.5,0.3);
-    Assert(steps.Count==0 && actions==0,"missing name or vertical offset");
-    Look(1200,.4);Look(1450,.39);Look(1550,.03);Look(1750,.03);
-    Assert(steps.SequenceEqual([1]) && actions==0,"move right then ignore stale frame");
-    Look(2050,-.16);Look(2300,-.15);
-    Assert(steps.SequenceEqual([1,-1]),"move left");
-    Look(2800,-.06);Look(3050,-.05);Look(5000,.4);Look(5250,.39);
-    Assert(actions==1 && steps.Count==2,"no movement while waiting for outcome");
-    Look(14000,null);
-    Assert(watcher.Ended && actions==1,"feedback timeout");
-});
-Check("capture_hop_needs_stationary_same_level_continuous_target",()=>
-{
-    foreach(var mode in new[]{"left","right","off","receding","switch","above","interrupted","late","drift"})
-    {
-        var a=new CaptureApproach();
-        ApproachAction Pair(int i)
-        {
-            if(i==2 && mode=="interrupted")a.Interrupted();
-            double x=mode=="left" || mode=="switch" && i>=2 ? -.5 : mode=="receding" ? .5+i*.02 : .5;
-            var d=new CaptureDistance(x,mode=="above"?-.22:mode=="drift"?i*.02:0);
-            long t=i*1000+(mode=="late" && i>=1 ? 2500:0);
-            a.Decide(d,t,true,mode!="off");
-            return a.Decide(d,t+250,true,mode!="off");
-        }
-        for(int i=0;i<3;i++)Assert(Pair(i) is ApproachAction.Left or ApproachAction.Right,"three steps");
-        Assert(Pair(3)==(mode=="left"?ApproachAction.HopLeft:mode=="right"?ApproachAction.HopRight:ApproachAction.Stop),mode);
-    }
-});
-Check("capture_hop_waits_for_landing_and_never_retries_blindly",()=>
-{
-    foreach(string mode in new[]{"progress","blocked","lost","denied","changed","again"})
-    {
-        var target=CaptureSpecies.Find("咕咕兔",false)!;
-        var w=new CaptureWatcher(target,new(2,null,null,null,Target:target.Name),3,approach:true)
-            { HopEnabled=true,PatrolEnabled=true };
-        w.Begin(0);
-        int moves=0,hops=0,captures=0;
-        void Feed(long t,double? x,string label="兔仔")=>w.Observe(
-            x==null ? new(CaptureCue.None,ClearScene:true,PlayerX:.3) : new(CaptureCue.Target,Nameplate:label,Distance:new(x.Value,0)),
-            t,()=>++captures>0,dir=>dir==1 && ++moves>0,hop:dir=>dir==1 && ++hops==1 && mode!="denied");
-        for(int i=0;i<4;i++){Feed(i*1000,.4);Feed(i*1000+250,.4);}
-        Assert(moves==3 && hops==1 && w.Steps==4 && w.Jumps==1,"directed once");
-        Feed(3500,.02);Feed(3800,.02);
-        Assert(captures==0,"settle");
-        if(mode=="lost"){Feed(4600,null);Feed(4850,null);Feed(61000,null);}
-        if(mode=="blocked"){Feed(4600,.4);Feed(4850,.4);}
-        if(mode=="changed")Feed(4600,.02,"咕咕兔");
-        if(mode=="again")for(int i=5;i<9;i++){Feed(i*1000,.25);Feed(i*1000+250,.25);}
-        if(mode=="progress"){Feed(4600,.02);Feed(4850,.02);}
-        Assert(hops==1 && moves==(mode=="again"?6:3) && (mode=="progress" ? captures==1 : w.Ended && captures==0),mode);
-    }
-});
-Check("capture_approach_stall_and_hard_bound", () =>
-{
-    var a=new CaptureApproach();
-    ApproachAction Pair(int index,double x)
-    {
-        a.Decide(new(x,0),1000*index);
-        return a.Decide(new(x,0),1000*index+250);
-    }
-    for(int i=0;i<3;i++) Assert(Pair(i,.5)==ApproachAction.Right,"step");
-    Assert(Pair(3,.5)==ApproachAction.Stop && a.Steps==3,"stall");
-    a=new CaptureApproach();
-    for(int i=0;i<12;i++) Assert(Pair(i,.8-i*.04)==ApproachAction.Right,"approach");
-    Assert(Pair(12,.32)==ApproachAction.Stop && a.Steps==12,"hard bound");
-});
-Check("capture_entry_one_exact_click_requires_stable_visible_label", () =>
-{
-    var word=new CaptureWord("神兽森林",.25,.41,.1,.05);
-    var point=CaptureEntry.Locate("神兽森林",[[word]],1200,900);
-    Assert(point is {X:.3,Y:>.43 and <.44},"map position");
-    Assert(CaptureEntry.Locate("神兽森林",[[word],[word]],1200,900)==null &&
-        CaptureEntry.Locate("神兽森林",[[word with {Text="神兽森林攻略"}]],1200,900)==null &&
-        CaptureEntry.Locate("支付",[[word with {Text="支付"}]],1200,900)==null,"no duplicate or arbitrary menu");
-    var entry=new CaptureEntry();
-    int clicks=0;
-    void See(long time,CaptureFrame frame)=>entry.Observe(frame,time,_=>{clicks++;return true;});
-    var found=new CaptureFrame(CaptureCue.None,Entry:point);
-    See(0,found); See(250,found with {Entry=point!.Value with {ClientWidth=1400}});
-    See(550,found with {Entry=point.Value with {X=.42}}); See(850,found);
-    Assert(clicks==0,"resized and unstable map");
-    See(1150,found);See(1450,found);See(3350,found);
-    Assert(clicks==1 && entry.Clicked && !entry.Finished,"entry only once even when button remains");
-    See(3600,new(CaptureCue.None));Assert(!entry.Finished,"loading frame not confirmation");
-    See(3950,new(CaptureCue.Target));
-    Assert(entry.Finished && clicks==1,"target visible in scene");
-    foreach(var bad in new[]{found with {UnsafeScreen=true},new CaptureFrame(CaptureCue.Blocked)})
-    {
-        entry=new();See(0,found);See(250,bad);See(600,found);See(900,found);
-        Assert(entry.Failure!=null && clicks==1,"do not click on dialog");
-    }
-    entry=new();See(0,found);See(31000,found);
-    Assert(entry.Failure!=null && clicks==1,"timeout");
-});
-Check("capture_search_switches_to_target_and_respects_lost_player", () =>
-{
-    var target=CaptureSpecies.Find("吱吱鼠",false)!;
-    var watcher=new CaptureWatcher(target,new(2,null,null,null,Target:target.Name),3,approach:true){PatrolEnabled=true};
-    var steps=new List<int>();int presses=0;
-    void See(long time,CaptureFrame frame)=>watcher.Observe(frame,time,()=>{presses++;return true;},d=>{steps.Add(d);return true;});
-    var field=new CaptureFrame(CaptureCue.None,ClearScene:true,PlayerX:.81);
-    watcher.Begin(0);
-    See(200,field);See(450,field with {PlayerX=null});See(700,field);
-    Assert(steps.Count==0,"lost nameplate resets detection");
-    See(950,field);
-    Assert(steps.SequenceEqual([-1]),"turn away from right edge");
-    var visible=new CaptureFrame(CaptureCue.Target,Distance:new(.04,.02),Nameplate:"鼠仔");
-    See(1700,visible);See(1950,visible);See(2400,field);See(2750,field);
-    Assert(presses==1 && steps.Count==1,"no search during result wait");
-    See(3000,new(CaptureCue.Miss));See(3200,field);See(3600,field);
-    Assert(steps.Count==1,"retry delay");
-    See(6000,field with {UnsafeScreen=true});Assert(watcher.Ended,"stop on dialog");
-    var patrol=new CapturePatrol();
-    for(int n=0;n<13;n++)
-    {
-        patrol.Decide(field with {PlayerX=.5},n*1000);
-        var action=patrol.Decide(field with {PlayerX=.5},n*1000+250);
-        Assert(action==(n<6 ? ApproachAction.Right : n<12 ? ApproachAction.Left : ApproachAction.Stop),"bounded sweep");
-    }
-});
-Check("capture_attempt_limit_focus_and_stop_without_real_input", () =>
-{
-    Assert(CaptureSequence.IsGame("造梦西游4 - 4399") && !CaptureSequence.IsGame("造梦西游4一键日常") &&
-        !CaptureSequence.IsGame("造梦西游4攻略") && !CaptureSequence.IsGame("聊天"),"window title check");
-    int sent=0;
-    bool Press(){sent++;return true;}
-    var pet=new CaptureSequence(2,false,3);
-    pet.Toggle(0,0);pet.Tick(0,1000,Press);
-    Assert(!pet.Active && sent==0,"missing window");
-    pet.Toggle(7,1000);pet.Tick(7,1300,Press);pet.Tick(7,1350,Press);pet.Tick(7,4000,Press);
-    Assert(sent==1 && pet.Active,"delay and spacing");
-    pet.Tick(7,4350,Press);pet.Tick(7,9000,Press);
-    Assert(pet.Ended && sent==2,"bounded");
-    var changed=new CaptureSequence(3,false,2);
-    changed.Toggle(7,0);changed.Tick(9,400,Press);
-    Assert(changed.Ended && sent==2,"focus loss");
-    var manual=new CaptureSequence(3,false,2);
-    manual.Toggle(7,0);manual.Toggle(7,200);manual.Tick(7,800,Press);
-    Assert(manual.Ended && sent==2,"manual stop");
-    var ride=new CaptureSequence(2,true,5);
-    ride.Toggle(7,0);ride.Tick(7,400,Press);ride.Tick(7,8000,Press);
-    Assert(!ride.Active && sent==3,"mount waits for fresh cue");
-    ride.Toggle(7,8000);ride.Tick(7,8600,()=>false);
-    Assert(ride.Ended && ride.Sent==1,"failed input never counted");
-});
-Check("capture_identity_separates_reset_from_new_equal_pet_and_tracks_consumables",()=>
-{
-    var pet=new GameCompanion(2000301,"小白","兔仔",1,500,500,500,3,4,5,true,"a");
-    var rule=new CompanionCaptureSettings(4,490,null,null,BabyOnly:true,Target:"咕咕兔");
-    var tool=new GameInventoryItem(156100001,"木灵葫芦","道具",4,"",null,new Dictionary<string,double>(),ActionKey:"not-retained");
-    var before=CaptureReport.Snapshot(new(new("p","a","s","1"),DateTimeOffset.UtcNow,
-        new(12,2,[tool,tool with {ItemId=100}]),null,Pets:new(8,1,[pet],"scope")),false);
-    Assert(before.Items!.Rows.Count==1 && before.Items.Rows[0].ActionKey==null,"minimal baseline");
-    var after=before with {ObservedAt=before.ObservedAt.AddSeconds(2),Items=new(12,1,[tool with {Quantity=2}]),
-        Pets=new(8,2,[pet with {Name="小花",Level=8,HealthAptitude=480},pet with {ComparisonTag="b"}],"scope")};
-    var report=CaptureReport.Compare(before,after,rule,false);
-    Assert(report is {Changed:1,Added:1,Matches:1,Removed:0,Pending:0} &&
-        report.ToolChanges.Single().Contains("-2") && report.Details.Any(x=>x.Contains("潜力 3")),"new and reset");
-    Assert(report.Positions[1]=="原有变化" && report.Positions[2]=="新增达标","readback positions");
-    var reordered=after with {Pets=after.Pets! with { Rows=after.Pets!.Rows.Reverse().ToArray() }};
-    var moved=CaptureReport.Compare(before,reordered,rule,false);
-    Assert(moved.Positions[1]=="新增达标" && moved.Positions[2]=="原有变化","fresh order");
-    var replacement=after with {Pets=new(8,1,[pet with {ComparisonTag="c"}],"scope")};
-    Assert(CaptureReport.Compare(before,replacement,rule,false) is {Added:1,Removed:1},"identical replacement");
-    Reject(()=>CaptureReport.Compare(before,after with {Pets=after.Pets! with {ComparisonScope="other"}},rule,false));
-});
-Check("capture_ambiguous_mount_not_marked_qualified",()=>
-{
-    var row=new GameCompanion(1000400,"甲","熊山君",1,600,380,470,ComparisonTag:"x");
-    var before=new GameInventoryReadback(new("p","a","s","1"),DateTimeOffset.UtcNow,null,null,Mounts:new(8,1,[row],"save"));
-    var after=before with {ObservedAt=before.ObservedAt.AddSeconds(1),Mounts=new(8,2,[row,row with {Name="乙"}],"save")};
-    var report=CaptureReport.Compare(before,after,new(3,500,null,null,Target:"熊山君"),true);
-    Assert(report.Positions.Count==2 && report.Positions.Values.All(v=>v=="重复待核") &&
-        report.Details.Single().Contains("同组序号 1、2") && !report.Details.Single().Contains("乙"),"no false individual");
-    Assert(report is {Added:1,Pending:1,Matches:0,Ambiguous:1} && report.ToolChanges.Single().Contains("无法核对"),"duplicate tag");
-});
-Check("capture_watcher_respects_free_slots_while_allowing_retry_after_miss",()=>
-{
-    var species=CaptureSpecies.Find("咕咕兔",false)!;
-    var rule=new CompanionCaptureSettings(5,590,null,null,Target:species.Name);
-    var watcher=new CaptureWatcher(species,rule,3,true){AvailableSlots=1};
-    int sent=0;
-    void See(int time,string text)=>watcher.Observe(CaptureFrame.Read(text,species,rule),time,()=>++sent>0);
-    watcher.Begin(0);See(100,"兔仔");See(300,"兔仔");See(600,"捕捉失败");
-    See(3400,"兔仔");See(3700,"兔仔");See(4000,"兔仔 捕捉成功 生命资质 550");
-    See(7200,"兔仔");See(7500,"兔仔");
-    Assert(watcher.Ended && watcher.Successes==1 && watcher.Failures==1 && sent==2 && watcher.Status.Contains("空位"),"capacity");
-    var full=new CaptureWatcher(species,rule,3,true){AvailableSlots=0};full.Begin(0);
-    Assert(full.Ended && !full.Running,"full");
-});
-Check("capture_before_after_multiset_and_save_boundaries", () =>
-{
-    var row=new GameCompanion(2000301,"昵称","兔仔",1,500,500,500,IsBaby:true);
-    var rule=new CompanionCaptureSettings(2,500,null,null,BabyOnly:true,Target:"咕咕兔");
-    var before=new GameInventoryReadback(new("a","b","c","1"),DateTimeOffset.UtcNow,null,null,Pets:new(12,1,[row]));
-    var after=before with {ObservedAt=before.ObservedAt.AddSeconds(1),Pets=new(12,4,
-        [row with {Name="新昵称",Level=2},row,row with {HealthAptitude=null},row with {HealthAptitude=480}])};
-    var result=CaptureReport.Compare(before,after,rule,false);
-    Assert(result is {Added:3,Matches:1,Pending:1,Removed:0},"compare equal rows by multiplicity");
-    Reject(()=>CaptureReport.Compare(before,after with {Save=new("a","b","c","2")},rule,false));
-    Reject(()=>CaptureReport.Compare(before,after with {Pets=null},rule,false));
-    Reject(()=>CaptureReport.Compare(after,before,rule,false));
 });
 Check("alchemy_one_residue_remains_playable_and_goal_needs_confirmed_score",()=>
 {
@@ -1944,6 +914,41 @@ TaskInstance Dungeon()
     var family = catalog.Families[0]; var region = family.Regions[0];
     return new() { Kind = "dungeon", DefinitionId = "DUNGEON", Enabled = true, Dungeon = new() { FamilyId = family.Id, RegionId = region.Id, StageId = region.Stages[0].Id } };
 }
+Check("plan_delete_durable_save_and_last_replacement", () =>
+{
+    var store=Store("delete-durable");
+    var state=FixtureState();
+    var profile=state.ActiveProfile;
+    var keep=state.ActivePlan;
+    var copy=keep.Copy("将删除");
+    profile.Plans=[keep,copy];
+    profile.ActivePlanId=copy.PlanId;
+    store.Save(state);
+    bool Persist(){ store.Save(state);return true; }
+    Assert(PlanTaskEdits.DeleteCurrent(profile,copy.PlanId,Persist),"delete");
+    var first=store.Load();
+    Assert(first.ActiveProfile.Plans.Single().PlanId==keep.PlanId && first.ActivePlan.PlanId==keep.PlanId,"selection");
+    Assert(PlanTaskEdits.DeleteCurrent(profile,keep.PlanId,Persist),"remove last");
+    var blank=store.Load();
+    Assert(blank.ActiveProfile.Plans.Count==1 && blank.ActivePlan.PlanId!=keep.PlanId && blank.ActivePlan.Tasks.Count==0,"retained blank");
+});
+Check("plan_delete_by_identity_rollback_and_last_plan", () =>
+{
+    var a = new RoutinePlan {Name="同名"};
+    var b = new RoutinePlan {Name="同名"};
+    var other = new RoutinePlan {Name="独立"};
+    var profile = new LocalProfile { Plans=[a,b,other], ActivePlanId=b.PlanId, QuickDaily=a.Copy("一键日常") };
+    var quick=profile.QuickDaily;
+    var original=profile.Plans;
+    Assert(!PlanTaskEdits.DeleteCurrent(profile,a.PlanId,()=>throw new Exception("wrong save")), "stale");
+    Assert(!PlanTaskEdits.DeleteCurrent(profile,b.PlanId,()=>false) && profile.Plans==original &&
+        profile.ActivePlanId==b.PlanId,"save failed");
+    Assert(PlanTaskEdits.DeleteCurrent(profile,b.PlanId,()=>true) && profile.Plans.SequenceEqual([a,other]) &&
+        profile.ActivePlanId==other.PlanId,"remove by identity");
+    Assert(PlanTaskEdits.DeleteCurrent(profile,other.PlanId,()=>true) && profile.ActivePlanId==a.PlanId,"last in list");
+    Assert(PlanTaskEdits.DeleteCurrent(profile,a.PlanId,()=>true) && profile.Plans.Single().Tasks.Count==0 &&
+        profile.ActivePlanId==profile.Plans.Single().PlanId && profile.ActivePlanId!=a.PlanId && profile.QuickDaily==quick,"empty fallback");
+});
 Check("new_workspace_is_blank_with_preserved_legacy_reference", () =>
 {
     var state = WorkspaceState.Create(catalog); Assert(state.ActivePlan.Tasks.Count == 0, "new plan is cluttered");
@@ -2045,7 +1050,12 @@ Check("all_catalog_destinations_are_mapped_without_reclassifying_survival", () =
         validator.RequireValid(new RoutinePlan { Tasks=[task] });
         Assert(DungeonExecutionCatalog.Find(task)?.ControlId==b.OriginalControlId,"wrong destination "+b.OriginalName);
     }
-    Assert(routes.Count(x=>x.r.Page=="companions" && CaptureSpecies.Find(x.b.Name,x.r.Group=="捕捉坐骑")!=null)==12,"capture species");
+    Assert(routes.Count(x=>x.r.Page=="companions")==2 &&
+        routes.Single(x=>x.b.OriginalControlId==370330724).r.Group=="宠物背包" &&
+        routes.Single(x=>x.b.OriginalControlId==370747513).r.Group=="坐骑背包","both bag routes");
+    var retired=routes.Where(x=>x.r.Page=="retired").ToList();
+    Assert(retired.Count==16 && retired.All(x=>x.b.OriginalPath.Last() is "捕捉宠物" or "捕捉坐骑" &&
+        !FeatureOrganization.Locate(x.b).CanQueue),"only historical capture controls retired");
 });
 Check("source_areas_keep_daily_inventory_and_composite_separate", () =>
 {
@@ -2053,7 +1063,7 @@ Check("source_areas_keep_daily_inventory_and_composite_separate", () =>
     Assert(placements.Count(p => p.Placement.Area == "planner") == 1, "composite launcher mixed into single actions");
     Assert(placements.Single(p => p.Placement.Area == "planner").Button.OriginalControlId == 370062327, "wrong composite entry");
     Assert(placements.Where(p => p.Placement.Area == "inventory").Select(p => p.Placement.Group).Distinct().Count() == 5, "inventory/crafting group missing");
-    Assert(placements.Where(p => p.Placement.Area == "companions").Select(p => p.Placement.Group).Distinct().Count() == 4, "companion group missing");
+    Assert(placements.Where(p => p.Placement.Area == "companions").Select(p => p.Placement.Group).Distinct().Count() == 2, "bag group missing");
     Assert(placements.Count(p => p.Placement.Group == "次数重置") == 19 && placements.Where(p => p.Placement.Group == "次数重置").All(p => p.Placement.Area == "routine" && p.Placement.CanQueue), "daily reset sources missing");
 });
 Check("single_daily_sources_exclude_local_survival_and_composite_launcher", () =>
@@ -2281,24 +1291,100 @@ Check("plan_filters_seasonal_tasks_at_beijing_midnight_without_mutating_saved_ta
     Assert(CurrentEventsCatalog.ItemsAt(giftEnd).Count==9 && CurrentEventsCatalog.ItemsAt(giftEnd.AddSeconds(1)).Count==8 &&
         CurrentEventsCatalog.ItemsAt(raceEnd.AddSeconds(1)).Count==6 && CurrentEventsCatalog.ItemsAt(signEnd.AddSeconds(1)).Count==3,"cross-year rotation");
 });
-Check("imported_daily_uses_one_roll_after_claim_and_free_guardian_before_liveness",()=>
+Check("issue6_claim_order_is_stable_without_rewriting_user_plans",()=>
+{
+    var full=VisibleRoutineCatalog.Template(catalog,true,rotationDate);
+    Assert(full.Tasks[^2].DefinitionId=="RCP-008" && full.Tasks[^1].DefinitionId=="RCP-006","all preset");
+    var quick=QuickDailyPlan.Create(catalog);
+    var sorted=DailyExecutionCatalog.ClaimsLast(quick);
+    Assert(QuickDailyPlan.HasOriginalOrder(catalog,quick) && sorted.Tasks[^2].DefinitionId=="RCP-008" &&
+        sorted.Tasks[^1].DefinitionId=="RCP-006" && sorted.Tasks.SkipLast(2).SequenceEqual(quick.Tasks.Except(sorted.Tasks.TakeLast(2))),"quick fixed order");
+    var custom=new[]{FeatureOrganization.CreateAction(catalog.Button("BTN-370062326")),
+        FeatureOrganization.CreateAction(catalog.Button("BTN-370062314")), catalog.Task("RCP-001").Create()};
+    foreach(var row in custom)row.Enabled=true;
+    Assert(DailyExecutionCatalog.OrderSuggestion(custom,custom[0])!=null && DailyExecutionCatalog.OrderSuggestion(custom,custom[1])!=null,"custom hints");
+    custom[2].Enabled=false;
+    Assert(DailyExecutionCatalog.OrderSuggestion(custom,custom[1])==null,"ignore inactive");
+    Assert(DailyExecutionCatalog.Find(custom[1])?.Key=="grid-dice" && !DailyExecutionCatalog.IsPrepared(custom[1]),"legacy claim");
+    custom[1].Daily.AdventureMode="roll";
+    Assert(DailyExecutionCatalog.Blocker(custom[1])!=null,"no authorization");
+    custom[1].Daily.AllowItems=true;custom[1].Daily.ItemLimit=1;
+    Assert(DailyExecutionCatalog.IsPrepared(custom[1]) && DailyExecutionCatalog.Blocker(custom[1])==null,"authorized");
+    custom[1].Settings.AllowPointCurrency=true;custom[1].Settings.PointBudget=1;
+    Assert(DailyExecutionCatalog.Blocker(custom[1])!=null,"no paid dice");
+});
+Check("new_daily_claims_then_rolls_stock_after_guardian_before_liveness",()=>
 {
     var daily=VisibleRoutineCatalog.Template(catalog,false,rotationDate);
-    Assert(daily.Tasks.Select(t=>t.DefinitionId).SequenceEqual(new[]{"RCP-011","RCP-013","BTN-370062323","RCP-004","RCP-005","RCP-008","BTN-371303363","RCP-009","RCP-012","RCP-019","RCP-006"}),"import order");
+    Assert(daily.Tasks.Select(t=>t.DefinitionId).SequenceEqual(new[]{"RCP-011","RCP-013","BTN-370062323","RCP-004","RCP-005","RCP-009","RCP-012","RCP-019","RCP-008","RCP-006"}),"import order");
     Assert(daily.Tasks.All(t=>!t.Enabled && !t.Settings.AllowPointCurrency && !t.Daily.DisassembleFeathers),"dormant");
     var guard=daily.Tasks.Single(DailyExecutionCatalog.IsAllGuardian);
-    var roll=daily.Tasks.Single(t=>t.Daily.AllowItems);
-    Assert(!guard.Settings.DoNotClear && guard.Values["count"]==1 && roll.DefinitionId=="BTN-371303363" &&
-        roll.Daily.ItemLimit==1 && roll.Daily.Count==1 && roll.Daily.ReceiveAlchemyMaterials==null,"bounded");
+    var roll=daily.Tasks.Single(t=>t.DefinitionId=="RCP-008");
+    Assert(!guard.Settings.DoNotClear && guard.Values["count"]==1 && roll.DefinitionId=="RCP-008" && roll.Daily.AdventureMode=="claim-stock" && roll.Daily.AdventureBoard==4399 &&
+        !roll.Daily.AllowItems && roll.Daily.ItemLimit==0 && roll.Daily.Count==1 && roll.Daily.ReceiveAlchemyMaterials==null,"explicit permission");
+    foreach(var source in new[]{daily,QuickDailyPlan.Create(catalog),VisibleRoutineCatalog.Template(catalog,true,rotationDate)})
+    {
+        var draft=source.Tasks.Single(t=>t.DefinitionId=="RCP-008");
+        Assert(!draft.Enabled && draft.Daily.AdventureMode=="claim-stock" && !draft.Daily.AllowItems &&
+            draft.Daily.ItemLimit==0 && DailyExecutionCatalog.AdventureBlocker(draft)!=null,"unapproved by default");
+    }
+    roll.Daily.AllowItems=true;roll.Daily.ItemLimit=9999;
     foreach(var task in daily.Tasks)task.Enabled=true;
     validator.RequireValid(daily);
     Assert(PlanSafety.Preview(daily,t=>t.DefinitionId)!.Contains("投掷消耗 1 枚骰子"),"confirmation");
+    var rolls=new RoutinePlan { Tasks=[roll,roll.Copy()] };
+    var preview=PlanSafety.Preview(rolls,t=>t.DefinitionId,5)!;
+    Assert(preview.Contains("库存 5 枚") && preview.Contains("其中 5 枚") && !preview.Contains("9,999") &&
+        !preview.Contains("道具上限") && preview.Contains("新领"),"shared stock is counted once");
+    Assert(PlanSafety.Preview(rolls,t=>t.DefinitionId)!.Contains("无法估算") &&
+        PlanSafety.Preview(rolls,t=>t.DefinitionId,0)!.Contains("库存 0 枚"),"unknown is not zero");
+    var capped=roll.Copy();capped.Daily.AdventureMode="roll";capped.Daily.Count=3;capped.Daily.ItemLimit=2;
+    Assert(PlanSafety.Preview(new(){Tasks=[capped]},_=>"骰子",6)!.Contains("其中 2 枚"),"bounded by consent");
     var store=Store("dailyTemplateExport");
     var path=Path.Combine(root,"exportedDaily.json");
     store.ExportPlan(daily,path);
     var imported=store.ImportPlan(path,out _);
     var external=imported.Tasks.Single(t=>t.DefinitionId==roll.DefinitionId);
     Assert(!external.Enabled && !external.Daily.AllowItems && external.Daily.ItemLimit==0,"external import resets");
+});
+Check("adventure_old_entries_are_never_upgraded_to_all_stock_without_consent",()=>
+{
+    foreach(var (id,board) in new[]{("BTN-371303363",4399),("BTN-371303364",9981),("BTN-372052385",2026)})
+    {
+        var old=FeatureOrganization.CreateAction(catalog.Button(id));
+        old.Daily.AllowItems=true;old.Daily.Count=3;old.Daily.ItemLimit=2;old.Daily.ReceiveAlchemyMaterials=false;
+        var copy=JsonSerializer.Deserialize<TaskInstance>(JsonSerializer.Serialize(old,JsonFormat.Options),JsonFormat.Options)!;
+        Assert(copy.Daily.AdventureMode==null && DailyExecutionCatalog.Board(copy)==board &&
+            DailyExecutionCatalog.Definition(copy)?.Operation==$"dice-{board}" && copy.Daily.ItemLimit==2 &&
+            copy.Daily.ReceiveAlchemyMaterials==false && DailyExecutionCatalog.Blocker(copy)==null,"legacy dice");
+    }
+    var oldClaim=catalog.Task("RCP-008").Create();
+    Assert(DailyExecutionCatalog.Find(oldClaim)?.Key=="grid-dice" && !oldClaim.Daily.AllowItems,"legacy claim");
+    var oldCombined=oldClaim.Copy();
+    oldCombined.Daily.AdventureMode="claim-roll";oldCombined.Daily.Count=oldCombined.Daily.ItemLimit=1;oldCombined.Daily.AllowItems=true;
+    Assert(oldCombined.Copy().Daily.AdventureMode=="claim-roll" && DailyExecutionCatalog.Board(oldCombined)==4399 &&
+        DailyExecutionCatalog.Blocker(oldCombined)==null,"legacy limited mode");
+    foreach(int board in new[]{4399,9981,2026})
+    {
+        var fresh=oldClaim.Copy();
+        DailyExecutionCatalog.NewAdventure(fresh);
+        fresh.Daily.AdventureBoard=board;
+        Assert(DailyExecutionCatalog.Blocker(fresh)!=null,"explicit consent");
+        fresh.Daily.AllowItems=true;fresh.Daily.ItemLimit=9999;
+        Assert(fresh.Copy().Daily.AdventureBoard==board && DailyExecutionCatalog.Definition(fresh)?.Name==$"{board} 冒险" &&
+            DailyExecutionCatalog.Blocker(fresh)==null,"board routing");
+        fresh.Daily.AdventureBoard=999;
+        Assert(DailyExecutionCatalog.Blocker(fresh)!=null,"unsupported board");
+    }
+});
+Check("survival_equal_scores_prefer_health_with_unchanged_primary_score",()=>
+{
+    int[] questions=[3013,3007,3008,4006,2006,1002,2010,3002,2008,3010];
+    var starter=new SurvivalAttributes(4,5,4,3,4,4);
+    var old=SurvivalPreview.Solve(questions,starter,[1,1,1,1,1,1,1,2,1,2])!;
+    var best=SurvivalPreview.Solve(questions,starter)!;
+    Assert(old.Score==60 && best.Score==60 && old.FinalAttributes.Health==3 && best.FinalAttributes.Health==5 &&
+        best.Steps.Select(x=>x.Answer).SequenceEqual(new[]{2,1,2,3,1,4,2,2,3,3}),"stable tie");
 });
 Check("shop_fixed_goal_and_cap_survive_copy_without_infecting_other_actions",()=>
 {
@@ -2493,8 +1579,8 @@ Check("missing_live_calendar_does_not_open_unverified_events", () =>
             VisibleRoutineCatalog.ActivityBlocker(371299709,at)?.Contains("待核")==true &&
             VisibleRoutineCatalog.IsVisible("RCP-004",at),"unknown");
     }
-    Assert(VisibleRoutineCatalog.Template(catalog,false,rotationDate).Tasks.Count==11 &&
-        VisibleRoutineCatalog.Template(catalog,false,rotationDate.AddDays(12)).Tasks.Count==10 &&
+    Assert(VisibleRoutineCatalog.Template(catalog,false,rotationDate).Tasks.Count==10 &&
+        VisibleRoutineCatalog.Template(catalog,false,rotationDate.AddDays(12)).Tasks.Count==9 &&
         VisibleRoutineCatalog.Template(catalog,true,rotationDate.AddDays(12)).Tasks.Count==33,"template counts");
 });
 Check("survival_local_answers_never_become_online_authorization", () =>

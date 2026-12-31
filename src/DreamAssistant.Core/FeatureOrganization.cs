@@ -26,7 +26,8 @@ public static class FeatureOrganization
                 "道具背包" or "装备背包" or "极限装备" or "法宝合成" or "商城兑换" => new("inventory", last),
                 _ => new("system", "其他入口")
             };
-        if (first is "捕捉宠物" or "捕捉坐骑") return new("companions", last);
+        if (first is "捕捉宠物" or "捕捉坐骑")
+            return last is "宠物背包" or "坐骑背包" ? new("companions", last) : new("retired", "已移除");
         if (first is "cookie" or "登录") return new("account", "登录与会话");
         if (button.OriginalName is "按钮_开刷" or "按钮_一键通关") return new("farming", "快捷入口");
         return new("system", "程序控制");

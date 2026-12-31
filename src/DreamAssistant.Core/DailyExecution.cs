@@ -33,6 +33,16 @@ public sealed record QuestOverview(IReadOnlyList<DailyQuest> Rows,QuestQuota? Qu
 }
 public sealed record DailyPet(string EntityId,string Name,int Level)
 { public override string ToString()=>Name+$" · Lv.{Level}"; }
+public sealed record DailyPetRoster(IReadOnlyList<DailyPet> Pets, string Source, string[] Team)
+{
+    public bool IsValid() => Source switch
+    {
+        "game" or "named" => Team.Length==3 && Team.Distinct().Count()==3 &&
+            Team.All(id=>Pets.Any(p=>p.EntityId==id)),
+        "invalid" or "none" => Team.Length==0,
+        _ => false
+    };
+}
 public static class DailyExecutionCatalog
 {
     public static readonly IReadOnlyList<DailyWorkflow> Workflows=Load();
@@ -49,7 +59,47 @@ public static class DailyExecutionCatalog
         using var doc=JsonDocument.Parse(s);
         return JsonSerializer.Deserialize<List<DailyOperationDefinition>>(doc.RootElement.GetProperty("definitions"),JsonFormat.Options)!.AsReadOnly();
     }
-    public static DailyOperationDefinition? Definition(TaskInstance task)=>Definitions.SingleOrDefault(d=>d.Kind==task.Kind && d.DefinitionId==task.DefinitionId);
+    public static bool IsLegacyDice(string id) => id is "BTN-371303363" or "BTN-371303364" or "BTN-372052385";
+    public static bool IsAdventure(TaskInstance task) => (task.Kind,task.DefinitionId) is
+        ("daily","RCP-008") or ("action","BTN-370062314") || task.Kind=="action" && IsLegacyDice(task.DefinitionId);
+    public static int Board(TaskInstance task) => task.DefinitionId switch
+    {
+        "BTN-371303364" => 9981, "BTN-372052385" => 2026,
+        _ => task.Daily.AdventureBoard??4399
+    };
+    // Apply only to new selections. A missing field in old JSON must keep claim-only behavior.
+    public static void NewAdventure(TaskInstance task)
+    {
+        if(!IsAdventure(task) || IsLegacyDice(task.DefinitionId))return;
+        task.Daily.AdventureMode="claim-stock";
+        task.Daily.AdventureBoard=4399;
+        task.Daily.AllowItems=false;
+        task.Daily.ItemLimit=0;
+        task.Enabled=false;
+    }
+    public static string? AdventureBlocker(TaskInstance task) =>
+        IsAdventure(task) && task.Daily.AdventureMode!=null ? Blocker(task) : null;
+    public static DailyOperationDefinition? Definition(TaskInstance task)
+    {
+        if (task.Daily?.AdventureMode != null && IsAdventure(task) && !IsLegacyDice(task.DefinitionId))
+            return new(task.Kind, task.DefinitionId, $"{Board(task)} 冒险", $"dice-{Board(task)}", 1, []);
+        return Definitions.SingleOrDefault(d=>d.Kind==task.Kind && d.DefinitionId==task.DefinitionId);
+    }
+    public static string AdventureSummary(TaskInstance task)
+    {
+        var opt=task.Daily;
+        if (opt.AdventureMode==null && !IsLegacyDice(task.DefinitionId)) return "仅领取已达成的免费骰子，不投掷";
+        string action=opt.AdventureMode switch
+        {
+            "claim-stock" => "领取后投掷全部已有骰子",
+            "claim-roll" => $"领取后投掷 {opt.Count} 次",
+            "stock" => "仅投掷已有骰子",
+            _ => $"仅投掷 {opt.Count} 次"
+        };
+        string budget=!opt.AllowItems || opt.ItemLimit<=0 ? " · 未授权消耗骰子" :
+            opt.AdventureMode=="claim-stock" && opt.ItemLimit==9999 ? "" : $" · 最多消耗 {opt.ItemLimit} 枚";
+        return $"{Board(task)} · "+action+budget;
+    }
     public static bool IsPrepared(TaskInstance task)=>Definition(task) is not null;
     public static bool IsLocalSurvival(TaskInstance task) =>
         task.Kind == "action" && task.DefinitionId is "BTN-372052514" or "BTN-371056325" or
@@ -98,17 +148,35 @@ public static class DailyExecutionCatalog
     public static RoutinePlan CreateDailyTemplate(Catalog catalog)
     {
         var plan=CreateNonCombatTemplate(catalog);
-        var roll=FeatureOrganization.CreateAction(catalog.Button("BTN-371303363"));
-        roll.Enabled=false;
-        roll.Daily.AllowItems=true;
-        roll.Daily.ItemLimit=1;
-        roll.Daily.Count=1;
+        // Only a newly imported daily preset combines its previous two rows.
+        var roll=plan.Tasks.Single(t=>t.DefinitionId=="RCP-008");
+        NewAdventure(roll);
         roll.Settings.OnInsufficient="skip";
-        plan.Tasks.Insert(plan.Tasks.FindIndex(t=>t.DefinitionId=="RCP-008")+1,roll);
         var guardian=CreateFreeGuardian(catalog);
         guardian.Enabled=false;
-        plan.Tasks.Insert(plan.Tasks.FindIndex(t=>t.DefinitionId=="RCP-006"),guardian);
-        return plan;
+        plan.Tasks.Add(guardian);
+        return ClaimsLast(plan);
+    }
+
+    // Use only on new presets and the fixed quick list, never on user-authored plans.
+    private static int ClaimOrder(TaskInstance task) => task.DefinitionId switch
+    {
+        "RCP-006" or "BTN-370062326" => 2,
+        "RCP-008" or "BTN-370062314" or "BTN-371303363" or "BTN-371303364" or "BTN-372052385" => 1,
+        _ => 0
+    };
+    public static RoutinePlan ClaimsLast(RoutinePlan plan) => new()
+    {
+        PlanId=plan.PlanId, Name=plan.Name, SchemaVersion=plan.SchemaVersion,
+        Tasks=plan.Tasks.OrderBy(ClaimOrder).ToList()
+    };
+    public static string? OrderSuggestion(IReadOnlyList<TaskInstance> active, TaskInstance here)
+    {
+        int order=ClaimOrder(here);
+        if(!here.Enabled || order==0 || !active.SkipWhile(t=>t!=here).Skip(1)
+            .Any(t=>t.Enabled && !IsLocalSurvival(t) && ClaimOrder(t)<order)) return null;
+        return order==2 ? "建议将活跃奖励移到最后，以免漏领后续任务的活跃度和宝箱。"
+                        : "建议将冒险骰子移到其他任务之后、活跃奖励之前，留足在线时间。";
     }
 
     public static RoutinePlan CreateCurrentTemplate(Catalog catalog)
@@ -231,7 +299,9 @@ public static class DailyExecutionCatalog
             new ChoiceOption {Index=option.Index,Text=$"{option.Text}（{note}）",IsSeparator=option.IsSeparator,Unavailable=true}
             : option).ToArray();
     }
-    public static DailyWorkflow? Find(TaskInstance task)=>Workflows.SingleOrDefault(w=>w.Bindings.Any(b=>b.Kind==task.Kind && b.DefinitionId==task.DefinitionId)) ??
+    public static DailyWorkflow? Find(TaskInstance task)=>
+        (task.Daily?.AdventureMode!=null && IsAdventure(task) ? null :
+            Workflows.SingleOrDefault(w=>w.Bindings.Any(b=>b.Kind==task.Kind && b.DefinitionId==task.DefinitionId))) ??
         (Definition(task) is { } d?new("prepare:"+d.DefinitionId,d.Name,[new(d.Kind,d.DefinitionId)],[new("读取日常条件","",JsonSerializer.SerializeToElement(new{}),"runtime",0)]):null);
     public static string? Blocker(TaskInstance task)
     {
@@ -239,6 +309,22 @@ public static class DailyExecutionCatalog
         if(IsLocalSurvival(task))return "请改用「生存大冒险」的今日免费答题。";
         if(Find(task) is null)return "此任务无法在方案中运行。取消勾选后可以继续。";
         if(task.Dungeon is not null || task.Daily is null || !task.Daily.Valid())return "日常任务参数无效。";
+        if (task.Daily.AdventureBoard!=null && task.Daily.AdventureMode==null)
+            return "未选择冒险投掷方式。";
+        if (task.Daily.AdventureMode is { } mode)
+        {
+            if (!IsAdventure(task) || IsLegacyDice(task.DefinitionId) ||
+                (task.Daily.ReceiveAlchemyMaterials.HasValue && task.Daily.AdventureBoard==null))
+                return "冒险模式与当前任务不匹配。";
+            if (task.Settings.AllowPointCurrency || task.Settings.PointBudget!=0)
+                return "冒险不支持点券消费。";
+            if(!task.Daily.AllowItems || task.Daily.ItemLimit is <1 or >10000)
+                return "请勾选「允许消耗背包中的骰子」并核对用量，或改为「仅领取」。";
+            if (mode=="claim-stock" && task.Daily.ItemLimit>9999)
+                return "领取后单批最多投掷 9999 枚骰子。";
+            if (mode=="claim-roll" && task.Daily.Count>9999)
+                return "领取并投掷最多可投掷 9999 次。";
+        }
         if((task.Daily.SecretShopFixed.HasValue || task.Daily.SecretPriceLimit.HasValue ||
             task.Daily.SecretHighStall.HasValue) && Definition(task)?.Operation!="secret-shop")
             return "神秘商店偏好只能用于神秘商店。";
@@ -307,7 +393,7 @@ public sealed partial class OfficialGameAccountAdapter
     private Guid? activeDailyExecution;
     private const int MaxPreparedDaily = 500;
     private readonly Dictionary<Guid,(GameSaveKey Save,DailyWorkflow Flow)> preparedDaily=[];
-    public async Task<IReadOnlyList<DailyPet>> ReadDailyPetsAsync(GameAccountIdentity account,GameSaveKey save,CancellationToken token)
+    public async Task<DailyPetRoster> ReadDailyPetsAsync(GameAccountIdentity account,GameSaveKey save,CancellationToken token)
     {
         await operations.WaitAsync(token).ConfigureAwait(false);
         try
@@ -318,7 +404,12 @@ public sealed partial class OfficialGameAccountAdapter
             var observed=ParseState(rawState,account.AccountId);if(observed.Selected?.Key!=save)throw InvalidResponse();
             var pets=JsonSerializer.Deserialize<List<DailyPet>>(raw,JsonFormat.Options)??throw InvalidResponse();
             if(pets.Count>500 || pets.Any(p=>p is null || string.IsNullOrWhiteSpace(p.EntityId) || p.EntityId.Length>96 || p.EntityId.Any(char.IsControl) || string.IsNullOrWhiteSpace(p.Name) || p.Name.Length>128 || p.Level is <0 or >10000) || pets.Select(p=>p.EntityId).Distinct().Count()!=pets.Count)throw InvalidResponse();
-            SetState(current,observed,OfficialGameConnectionCode.SaveEntered);return pets;
+            if (!result.TryGetProperty("teamSource",out var origin) || origin.ValueKind!=JsonValueKind.String ||
+                !result.TryGetProperty("team",out var team) || team.ValueKind!=JsonValueKind.Array || team.GetArrayLength()>3)
+                throw InvalidResponse();
+            var roster=new DailyPetRoster(pets,origin.GetString()!,team.Deserialize<string[]>(JsonFormat.Options)??throw InvalidResponse());
+            if (!roster.IsValid()) throw InvalidResponse();
+            SetState(current,observed,OfficialGameConnectionCode.SaveEntered);return roster;
         }
         catch(JsonException){throw InvalidResponse();}
         catch(OperationCanceledException){StopWorker();throw;}
@@ -478,13 +569,26 @@ public static class DailyHistory
         task.Status=="running" ? task with { Status="uncertain" } : task : task with {
         DailySteps=task.DailySteps.Select(s=>s.Status=="pending"?s with { Status="uncertain",PointsSpent=s.PointStatus=="pending"?null:s.PointsSpent,PointStatus=s.PointStatus=="pending"?"unknown":s.PointStatus }:s).ToArray(),Status=task.Status=="running"?"uncertain":task.Status
     };
+    // Look at the reason before the generic skip code. Old history may only have a step name.
+    internal static string? DiceSkip(DailyStepRecord step)
+    {
+        if (step.Status!="rejected" || step.Outcome is not ("NoAvailableAttempts" or "AlreadyCompleted")) return null;
+        string detail=step.Detail??"";
+        if (!step.Name.Contains("骰子") && !detail.Contains("骰子")) return null;
+        if (detail.Contains("在线时长")) return "在线时长未达下一档，暂无可领骰子";
+        if (detail.Contains("已领完")) return "今日免费骰子已领完";
+        if (detail.Contains("已用完本批")) return "本批可用骰子已投完";
+        if (detail.Contains("没有骰子")) return "背包没有骰子，未投掷";
+        return step.Name.Contains("领取") ? "暂无可领取的免费骰子" : "暂无可投掷的骰子";
+    }
     public static string Status(DailyStepRecord step)=>step.Status switch {
+        "rejected" when DiceSkip(step) is { } dice => dice,
         "rejected" when step.Outcome=="LivenessSkipped" => "已跳过此项",
         "rejected" when step.Outcome=="NoMatchingWanted" => "已跳过，暂无匹配悬赏",
         "rejected" when step.Outcome=="NoAvailableAttempts" && step.Name.Contains("悬赏") => "悬赏免费次数已用完",
         "rejected" when step.Name.Contains("论坛签到") && step.Outcome=="PermissionRequired" => "已关闭群组页面，未确认签到",
         "rejected" when step.Name.Contains("神秘商店") && step.Outcome=="NoAvailableAttempts" => "已跳过，暂无符合条件的商品或次数",
         "rejected" when step.Outcome=="NoAvailableAttempts" && step.Detail?.Contains("尚未解锁")==true => "城门未解锁，已跳过",
-        "confirmed"=>"已确认","rejected"=>step.Outcome switch { "PermissionRequired"=>"需要启用对应消耗选项并设置上限","InsufficientResources"=>"资源或剩余次数不足","PetTeamRequired"=>"请读取宠物列表并选择三只出战宠物；未找到斗宠1、斗宠2、斗宠3命名队伍","PetTeamInvalid"=>"出战队伍无效，请重新选择本存档的三只不同宠物","SelectionUnavailable"=>"原版没有此选择组合的执行路线","NotOpen"=>"当前未开放","AlreadyCompleted"=>"已完成，无需重复执行","NoAvailableAttempts"=>"剩余免费挑战次数已用完，未开始战斗","StateUnverified"=>"条件未确认","Partial"=>"部分步骤未完成","ConditionNotMet" when step.Code==0=>"当前条件未满足",_=>$"游戏未接受操作（代码 {step.Code}）" },"pending"=>"等待确认",_=>"结果未确认"
+        "confirmed"=>"已确认","rejected"=>step.Outcome switch { "PermissionRequired"=>"需要启用对应消耗选项并设置上限","InsufficientResources"=>"资源或剩余次数不足","PetTeamRequired"=>"未发现可用的斗宠队伍。请在游戏内布阵或手动选择三只宠物","PetTeamInvalid"=>"出战队伍无效，请重新选择本存档的三只不同宠物","SelectionUnavailable"=>"原版没有此选择组合的执行路线","NotOpen"=>"当前未开放","AlreadyCompleted"=>"已完成，无需重复执行","NoAvailableAttempts"=>"剩余免费挑战次数已用完，未开始战斗","StateUnverified"=>"条件未确认","Partial"=>"部分步骤未完成","ConditionNotMet" when step.Code==0=>"当前条件未满足",_=>$"游戏未接受操作（代码 {step.Code}）" },"pending"=>"等待确认",_=>"结果未确认"
     };
 }

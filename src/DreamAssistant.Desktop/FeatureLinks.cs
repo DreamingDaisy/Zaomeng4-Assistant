@@ -20,15 +20,13 @@ public partial class MainWindow
                 Go("farming"); break;
             case "routine":
                 if(feature.OriginalControlId==372553779 && !AlchemyOpen) { RefreshRotation(); return; }
-                routineGroup=route.Group!;
-                routineQuery=feature.OriginalControlId==372553779 ? "" : feature.Name;
-                Go("routine"); break;
+                JumpToRoutine(route.Group!,feature.OriginalControlId==372553779 ? "" : feature.Name);
+                break;
             case "inventory":
                 inventoryGroup=route.Group!;
                 Go("inventory"); break;
             case "companions":
                 companionGroup=route.Group!;
-                catalogCaptureTarget=CaptureSpecies.Find(feature.Name,companionGroup=="捕捉坐骑")?.Name;
                 Go("companions"); break;
             case "account":
                 Go("account");

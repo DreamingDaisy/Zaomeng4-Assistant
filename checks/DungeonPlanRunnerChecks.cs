@@ -14,6 +14,34 @@ internal static class DungeonPlanRunnerChecks
         static void Require(bool condition) { if (!condition) throw new InvalidOperationException("Execution contract failed"); }
         static Task Delay(int _,CancellationToken token) { token.ThrowIfCancellationRequested();return System.Threading.Tasks.Task.CompletedTask; }
         void Test(string name,Func<System.Threading.Tasks.Task> action) => check(name,()=>action().GetAwaiter().GetResult());
+        Test("settlement_delay_keeps_configured_boundary_per_phase",async()=>
+        {
+            foreach (int milliseconds in new[] { 5999, 6000, 6001 })
+            {
+                var stages=QuickStage.Mainline(catalog).Where(s=>MapEligibilityCatalog.Find(s.Map.MapId)?.CompleteTimeMs==6000).ToArray();
+                Require(stages.Length>0);
+                foreach(var stage in stages)
+                {
+                    var backend=new Backend();
+                    var waits=new List<int>();
+                    var runner=new DungeonPlanRunner(backend,_=>{},_=>{},(ms,token)=>{waits.Add(ms);return Delay(ms,token);});
+                    var result=await runner.RunAsync(new(){Tasks=[stage.TaskFor(1,true,milliseconds,0)]});
+                    Require(result.Status=="completed" && backend.Settles.Count==1+(stage.Map.ContinuationMaps?.Length??0) &&
+                            backend.Begins.SequenceEqual(backend.Settles) && waits.Count==backend.Settles.Count && waits.All(v=>v==milliseconds));
+                }
+            }
+        });
+        Test("settlement_real_timer_cannot_submit_before_requested_interval",async()=>
+        {
+            var stage=QuickStage.Mainline(catalog).First(s=>s.Map.ContinuationMaps is { Length:>0 });
+            var samples=new List<TimeSpan>();
+            var timer=new System.Diagnostics.Stopwatch();
+            var backend=new Backend { PhaseStarted=timer.Restart, PhaseSettling=()=>samples.Add(timer.Elapsed) };
+            var runner=new DungeonPlanRunner(backend,_=>{},_=>{});
+            var result=await runner.RunAsync(new(){Tasks=[stage.TaskFor(2,true,17,0)]});
+            Require(result.Status=="completed" && samples.Count==2*(1+stage.Map.ContinuationMaps!.Length) &&
+                    samples.All(elapsed=>elapsed>=TimeSpan.FromMilliseconds(17)));
+        });
         Test("archived_activity_stops_before_preflight_or_journal", async () =>
         {
             var backend = new Backend();
@@ -732,6 +760,8 @@ internal static class DungeonPlanRunnerChecks
         public List<bool> ClearModes { get; }=[];
         public List<int> SpecialEntrances { get; }=[];
         public Action? OnBegin { get;set; }
+        public Action? PhaseStarted { get;init; }
+        public Action? PhaseSettling { get;init; }
         public string SettlementStatus { get;set; }="confirmed";
         public bool MissingDrops { get;set; }
         public bool PartialDropDetails { get;set; }
@@ -743,9 +773,9 @@ internal static class DungeonPlanRunnerChecks
                 return Task.FromResult(new MaterialTrialReply(id,"rejected","BagSpaceInsufficient",null));
             if(!Frozen && map.QuotaLimit>0 && (map.QuotaGameId==0 || map.QuotaGameId==map.MapId || map.QuotaGameId==6001))ThemeRemaining--;
             if (!Frozen) Stamina-=map.StaminaCost;
-            SpecialEntrances.Add(map.SpecialEntranceId);ClearModes.Add(map.DoNotClear);var action=OnBegin;OnBegin=null;action?.Invoke();return Task.FromResult(new MaterialTrialReply(id,"entered",null,null));
+            SpecialEntrances.Add(map.SpecialEntranceId);ClearModes.Add(map.DoNotClear);var action=OnBegin;OnBegin=null;action?.Invoke();PhaseStarted?.Invoke();return Task.FromResult(new MaterialTrialReply(id,"entered",null,null));
         }
         public Task<MaterialTrialReply> SettleAsync(ExecutableDungeon map,Guid id,CancellationToken token)
-        { Settles.Add(map.MapId);if(map.MapId==FailMap)return Task.FromResult(new MaterialTrialReply(id,"uncertain","SettlementUnconfirmed",null));return Task.FromResult(new MaterialTrialReply(id,SettlementStatus,SettlementStatus=="confirmed"?null:"SettlementUnconfirmed",null,MissingDrops||SettlementStatus!="confirmed"?null:EmptyNightmareEntry && map.MapId<10000?[]:[new(102000015,"桃木枝",3)],PartialDropDetails:PartialDropDetails)); }
+        { PhaseSettling?.Invoke();Settles.Add(map.MapId);if(map.MapId==FailMap)return Task.FromResult(new MaterialTrialReply(id,"uncertain","SettlementUnconfirmed",null));return Task.FromResult(new MaterialTrialReply(id,SettlementStatus,SettlementStatus=="confirmed"?null:"SettlementUnconfirmed",null,MissingDrops||SettlementStatus!="confirmed"?null:EmptyNightmareEntry && map.MapId<10000?[]:[new(102000015,"桃木枝",3)],PartialDropDetails:PartialDropDetails)); }
     }
 }

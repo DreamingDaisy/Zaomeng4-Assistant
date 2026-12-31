@@ -22,34 +22,62 @@ def game_date():
 STATS=('health','power','wisdom','charm','luck','smart')
 QUESTIONS={int(r['id']):r for r in config('question')}
 
-def transition(row,stats,option):
-    attrs=row['attributeT'+str(option)].split(';');thresholds=row['attributV'+str(option)].split(';')
-    if len(attrs)!=len(thresholds):
-        raise Condition('StateUnverified', detail='题库中的属性与判定门槛数量不符，已停止答题。')
-    success=all(attr=='-1' or attr in STATS and stats[STATS.index(attr)]>=int(threshold) for attr,threshold in zip(attrs,thresholds))
-    prefix='success' if success else 'fail'
-    types=row[prefix+'RewardT'].split(';')[option-1].split(',')
-    values=row[prefix+'RewardV'].split(';')[option-1].split(',')
+def _choice(row,option):
+    attrs=row['attributeT'+str(option)].split(';')
+    thresholds=row['attributV'+str(option)].split(';')
+    if len(attrs)!=len(thresholds) or any(k!='-1' and k not in STATS for k in attrs):
+        raise Condition('StateUnverified', detail='题库中的属性与判定门槛不符，已停止答题。')
+    minimums=tuple((STATS.index(k),int(v)) for k,v in zip(attrs,thresholds) if k!='-1')
+    def outcome(prefix,score):
+        types=row[prefix+'RewardT'].split(';')[option-1].split(',')
+        values=row[prefix+'RewardV'].split(';')[option-1].split(',')
+        if len(types)!=len(values) or any(k!='-1' and k not in STATS for k in types):
+            raise Condition('StateUnverified', detail='题库中的奖励类型与数值不符，已停止答题。')
+        changes=tuple((STATS.index(k),int(v)) for k,v in zip(types,values) if k!='-1')
+        return int(row[score]),changes
+    return minimums,outcome('success','integralSuc'),outcome('fail','integralFail')
+
+
+def _apply(choice,stats):
+    minimums,passed,failed=choice
+    margin=min((stats[k]-v for k,v in minimums),default=0)
+    score,changes=passed if margin>=0 else failed
     new=list(stats)
-    if len(types)!=len(values):
-        raise Condition('StateUnverified', detail='题库中的奖励类型与数值数量不符，已停止答题。')
-    for k,v in zip(types,values):
-        if k in STATS:new[STATS.index(k)]=max(0,new[STATS.index(k)]+int(v))
-    return int(row['integralSuc' if success else 'integralFail']),tuple(new)
+    for k,v in changes:
+        new[k]=max(0,new[k]+v)
+    return score,tuple(new),margin
+
+
+def transition(row,stats,option):
+    score,after,_=_apply(_choice(row,option),stats)
+    return score,after
+
 
 def best_answers(questions,stats):
     if len(questions)>10 or any(q not in QUESTIONS for q in questions) or len(stats)!=6:
         raise Condition('StateUnverified', detail='题单或角色属性不完整，无法计算答题路线。')
+    # Parse once per question instead of splitting the XML fields at each node.
+    rules=[tuple(_choice(QUESTIONS[q],a) for a in range(1,5)) for q in questions]
     @lru_cache(maxsize=200000)
     def search(i,state):
-        if i==len(questions) or state[0]<=0:return 0,()
-        best=(-1,())
-        for answer in range(1,5):
-            score,next_state=transition(QUESTIONS[questions[i]],state,answer)
-            following,path=search(i+1,next_state);candidate=(score+following,(answer,)+path)
-            if candidate[0]>best[0]:best=candidate
+        if i==len(rules) or state[0]<=0:
+            return (0,0,state[0],0,0),()
+        best=None
+        for answer,choice in enumerate(rules[i],1):
+            score,after,margin=_apply(choice,state)
+            future,path=search(i+1,after)
+            # Never trade points for a secondary preference. On equal scores
+            # prefer more questions, health, successes and checks with slack.
+            rank=(score+future[0],1+future[1],future[2],int(margin>=0)+future[3],int(margin>0)+future[4])
+            if best is None or rank>best[0]:
+                best=rank,(answer,)+path
         return best
-    return search(0,tuple(stats))
+    try:
+        rank,path=search(0,tuple(stats))
+        return rank[0],path
+    finally:
+        search.cache_clear()
+
 
 def _check_day(value, day):
     value = wire_uint(value, 7)
@@ -251,6 +279,9 @@ def build(j):
         score, route = plan(current, attributes)
         j.details.append(f'{weekday} · 从第 {start+1} 题开始 · 预计再得 {score} 分 · 最优路线 ' +
                          ' → '.join(map(str, route)))
+        # Keep just the inputs needed to reproduce this plan offline.
+        j.details.append('剩余题单 '+','.join(map(str,progress['ids'][start:]))+
+                         ' · 起始属性（生命、力量、智慧、魅力、幸运、机敏）'+','.join(map(str,progress['stats'])))
 
     def answer(index):
         check_date()
@@ -261,6 +292,7 @@ def build(j):
         current = progress['info']
         option = progress['route'][0]
         expected = progress['route'][1:]
+        expected_gain,expected_stats=transition(QUESTIONS[progress['ids'][index]],progress['stats'],option)
         check_date()
         reply = j.act(ANSWER, {'day':wire_uint(current['currDay'], 7), 'answer':option})
         progress.pop('index')
@@ -319,8 +351,9 @@ def build(j):
                 j.read_rewards(reply)
             if continuing:
                 score, route = plan(nxt, next_attr)
-                if route != expected:
-                    j.details.append('根据实际属性调整剩余路线')
+                if route != expected or progress['stats']!=expected_stats or (
+                        isinstance(tip,dict) and tip.get('integral') is not None and _parse_signed(tip['integral'])!=expected_gain):
+                    j.details.append(f'根据实际属性调整剩余路线，预计再得 {score} 分')
             else:
                 progress['ended'] = True
                 j.details.append('本局已结束，未重开。')

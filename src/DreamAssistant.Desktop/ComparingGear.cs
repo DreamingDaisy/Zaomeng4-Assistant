@@ -29,7 +29,7 @@ public partial class MainWindow
 
     private EquipmentOrganizerRow? CompareGear(string kind,EquipmentOrganizerRow[] visible,EquipmentOrganizerRow? initial)
     {
-        var dialog=new AppDialog(this,kind+"属性对比",Math.Min(1220,SystemParameters.WorkArea.Width-36));
+        var dialog=new AppDialog(this,kind+"属性对比",1220);
         var all=visible.Select(row=>new GearComparisonRow(row)).ToArray();
         var stats=OriginalStats.Concat(GameInventoryItem.AttributeNames.Keys.Except(OriginalStats)
                 .Where(k=>visible.Any(row=>row.Item.Attributes.ContainsKey(k))))
@@ -46,7 +46,7 @@ public partial class MainWindow
         tools.Children.Add(summary);
         dialog.Body.Children.Add(tools);
         var table=new DataGrid {
-            Height=Math.Clamp(100+all.Length*36,220,Math.Max(220,Math.Min(540,SystemParameters.WorkArea.Height-380))),
+            Height=Math.Clamp(100+all.Length*36,220,Math.Max(220,Math.Min(540,WindowSizing.Area(this).Height-380))),
             HeadersVisibility=DataGridHeadersVisibility.Column,ColumnHeaderHeight=36,RowHeight=36,
             IsReadOnly=true,SelectionUnit=DataGridSelectionUnit.FullRow,SelectionMode=DataGridSelectionMode.Single,
             CanUserAddRows=false,CanUserDeleteRows=false,CanUserReorderColumns=false,CanUserResizeRows=false,

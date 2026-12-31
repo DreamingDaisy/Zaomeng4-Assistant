@@ -100,6 +100,37 @@ class CraftChecks(unittest.TestCase):
         self.assertEqual(count, 541)
         self.assertEqual(coverage,{"equipment":317,"treasure":224})
 
+    def test_tanwang_jade_uses_the_same_mold_cost_and_exact_product(self):
+        actions = InventoryActions()
+        key = "119400037-0"
+        ingredients = [{"id": item, "count": count} for item, count in
+                       [(119400037, 1), (179600027, 15), (179600029, 20)]]
+        record = {"spirit": 2000, "itemsBag": {"items": ingredients},
+                  "equipsBag": {"itemCount": 2, "items": []}}
+        def snapshot():
+            return actions.snapshot(1, record, {"isPassword": 0})
+        for row in ingredients:
+            row["count"] -= 1
+            self.assertNotIn(key, snapshot().get("craftKeys", {}))
+            row["count"] += 1
+        record["spirit"] = 1999
+        self.assertNotIn(key, snapshot().get("craftKeys", {}))
+        record["spirit"] = 2000
+        target = actions.take(snapshot()["craftKeys"][key]["key"], 1, record)
+        self.assertTrue(target.available(record))
+        self.assertEqual(target.request(), (MAKE, {"makeId": 119400037}))
+        product = {"id": 213024001, "entityId": "new-jade"}
+        after = {"spirit": 0, "itemsBag": {"items": []},
+                 "equipsBag": {"itemCount": 2, "items": [product]}}
+        self.assertEqual(target.result(after), "new-jade")
+        product["id"] = 212013041
+        self.assertIsNone(target.result(after))
+        self.gear = [{"id": k, "entityId": str(k)} for k in (213024001, 212013041, 212023041)]
+        rows = self.read()["equipment"]["rows"]
+        self.assertEqual([r["category"] for r in rows], ["灵钰", "饰品", "饰品"])
+        self.assertEqual([r["equipmentPart"] for r in rows], ["ornamentMo"] * 3)
+        self.assertFalse(self.calls)
+
     def test_huanxiang_only_open_armor_recipes_use_their_own_scroll_and_both_materials(self):
         names = ["幻响玄甲", "幻响梵裟", "幻响镇铠", "幻响风衫", "幻响云袍", "幻响音裳", "幻响灵衣"]
         actions = InventoryActions()

@@ -159,9 +159,13 @@ public static class VisibleRoutineCatalog
         return $"{now.Day.DayNumber}|{WeekendAvailable(now)}|{string.Join(",",tasks)}|{string.Join(",",maps)}|{EventGuide.Stamp(now)}";
     }
 
-    public static RoutinePlan Template(Catalog catalog,bool allActivities,RoutineMoment now) => InSeason(
-        allActivities ? DailyExecutionCatalog.CreateCurrentTemplate(catalog)
-                      : DailyExecutionCatalog.CreateDailyTemplate(catalog), now);
+    public static RoutinePlan Template(Catalog catalog,bool allActivities,RoutineMoment now)
+    {
+        if (!allActivities) return InSeason(DailyExecutionCatalog.CreateDailyTemplate(catalog),now);
+        var plan=DailyExecutionCatalog.ClaimsLast(DailyExecutionCatalog.CreateCurrentTemplate(catalog));
+        DailyExecutionCatalog.NewAdventure(plan.Tasks.Single(t=>t.DefinitionId=="RCP-008"));
+        return InSeason(plan,now);
+    }
 
     public static bool IsInSeason(TaskInstance task, RoutineMoment now) => InactiveReason(task, now) == null;
 

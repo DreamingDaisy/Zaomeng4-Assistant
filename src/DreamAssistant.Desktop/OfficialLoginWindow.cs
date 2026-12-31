@@ -51,6 +51,7 @@ public sealed class OfficialLoginWindow : Window
         if (owner is { IsLoaded: true, IsVisible: true }) Owner = owner;
         Title = "官方账号登录 · 造梦行囊";
         Width = 1120; Height = 800; MinWidth = 800; MinHeight = 600;
+        WindowSizing.Attach(this);
         WindowStartupLocation = Owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResizeWithGrip;
         // WebView2 is an HWND child; transparent/layered WPF windows cannot host it.
@@ -235,6 +236,7 @@ public sealed class OfficialLoginWindow : Window
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.CanResizeWithGrip, AllowsTransparency = false,
             FontFamily = FontFamily
         };
+        WindowSizing.Attach(popup);
         popup.SetResourceReference(BackgroundProperty, "CardBrush");
         var origin = Label(DisplayOrigin(e.Uri), 13, true);
         var layout = BrowserWindowShell.Create(popup, origin);

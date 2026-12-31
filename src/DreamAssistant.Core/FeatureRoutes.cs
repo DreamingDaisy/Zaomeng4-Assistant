@@ -10,8 +10,8 @@ public static class FeatureRoutes
     public static string Category(ButtonDefinition feature) => feature.OriginalControlId switch
     {
         370002554 => "其他操作 / 羽毛背包",
-        >=370330716 and <=370330722 or 370330882 or 370392054 => "宠物坐骑 / 捕捉宠物",
-        >=370747515 and <=370747519 or 370747524 or 370747898 => "宠物坐骑 / 捕捉坐骑",
+        370330724 => "宠物坐骑 / 宠物背包",
+        370747513 => "宠物坐骑 / 坐骑背包",
         369412258 or 372144961 or 372144960 or 372144924 or 372144846 or 372144847 or 372144848 or 372144851 => "账号与存档",
         371523088 or 369733213 or 369733214 or 369523009 or 369393079 or 371302663 or 371302686 => "副本刷取 / 快捷入口",
         _ => feature.Group
@@ -44,8 +44,8 @@ public static class FeatureRoutes
             _ when location.Area=="account" => new("account","账号存档","通过官方网页登录并授权。可用登录方式以网页为准。"),
             _ when location.Area=="inventory" => new("inventory",location.Group,"打开对应物资页面，刷新背包后核对当前存档。",location.Group),
             _ when location.Area=="companions" => new("companions",location.Group,
-                id is 370747898 or 370392054 ? "前台捕捉运行时按 F8，或在捕捉窗口点击停止并关闭。" :
-                "打开对应背包或捕捉设置。只有主动准备并在游戏窗口按 F8 后才会操作。",location.Group),
+                "打开对应背包，查看资质、筛选个体或手动管理出战和放生。",location.Group),
+            _ when location.Area=="retired" => new("retired","已移除","仅保留原版对照记录，无可执行入口。"),
             _ => new("reference","资料","没有匹配的功能入口。")
         };
     }

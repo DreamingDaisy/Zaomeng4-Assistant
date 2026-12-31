@@ -73,6 +73,9 @@ public static class ExecutionPresentation
     {
         if (run.Status == "partial" && MissingLivenessChecks(run) is > 0 and var missing)
             return $"未全部完成 · 活跃记录有 {missing} 项待核实";
+        if(run.Status!="running" && run.Tasks.All(IsSkipped) &&
+            run.Tasks.Any(t=>t.DailySteps!.Any(s=>DailyHistory.DiceSkip(s)!=null)))
+            return run.Tasks.Count==1 ? TaskState(run.Tasks[0]) : "本批没有可执行的步骤，已跳过";
         if(run.Status!="running" && run.Tasks.All(IsSkipped) && run.Tasks.Any(NoMatchingWanted))
             return run.Tasks.Count==1 ? "没有符合条件的悬赏，已跳过" : "本批没有需要执行的任务，已跳过";
         if(run.Status!="running" && run.Tasks.All(IsSkipped) && run.Tasks.Any(HasLockedGate))
@@ -107,6 +110,9 @@ public static class ExecutionPresentation
             if(shop.Any(s=>s.Outcome=="NoAvailableAttempts"))return task.Confirmed==0 ? "已跳过 · 暂无可购买商品或次数" : "其余商品或次数不可用";
             if(shop.Any(s=>s.Outcome=="AlreadyCompleted"))return task.Confirmed==0 ? "已跳过 · 今日购买已达标":"已补足今日购买次数";
         }
+        if (task.Status=="completed" && task.DailySteps is {Count:>0} steps &&
+            steps.Select(DailyHistory.DiceSkip).Where(s=>s!=null).Distinct().ToArray() is {Length:>0} dice)
+            return (IsSkipped(task) ? "已跳过 · " : "已完成可执行步骤 · ") + string.Join("，",dice);
         if(IsSkipped(task) && task.Name.Contains("群组"))return "已签到 · 无需重复执行";
         if(IsSkipped(task))return task.DailySteps!.Any(s=>s.Outcome=="NoAvailableAttempts") ? "已跳过 · 免费次数已用完" : "已跳过 · 无需重复执行";
         if(task.Status=="completed" && task.Planned>task.Confirmed)

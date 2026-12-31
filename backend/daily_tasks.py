@@ -153,14 +153,20 @@ class DailyTasks:
                 # Also returned on a timeout or malformed response, without any replay.
                 result.update(outcome='StateUnverified',detail='周末双倍领取回执未核实，请在游戏内查看三项加成，勿重复提交。')
             if session is not None and key.startswith('liveness-'):
+                from daily_conditions import (active_save, refresh_activity, activity_receipt,
+                                              liveness_condition, has_liveness_data)
+                from resource_projection import free_item_slots
                 if index == 0:
-                    session.read_resources(True)
-                    if hasattr(session, 'capture_record'):
-                        session.capture_record(fields=('liveness',))
+                    self.activity_save = active_save(session)
+                    refresh_activity(session, self.activity_save)
                 self.uncertain=True
-                from daily_conditions import liveness_condition, has_liveness_data
-                state=session.daily_scene.get('curRecord',{}).get('liveness')
+                if active_save(session) != self.activity_save:
+                    raise ValueError('activity save changed')
+                record=session.daily_scene.get('curRecord',{})
+                state=copy.deepcopy(record.get('liveness'))
                 condition=liveness_condition(spec,state)
+                if not condition and free_item_slots(record) == 0:
+                    condition=('InsufficientResources','道具背包已满，请腾出空间后再领取活跃奖励。')
                 if condition:
                     outcome,detail=condition
                     # Only skip a preflight with no request. Transport failures,
@@ -176,7 +182,29 @@ class DailyTasks:
                     result.update(status='rejected',code=0,outcome=outcome,detail=detail)
                     self.next_step+=1;self.uncertain=False
                     return copy.deepcopy(result)
+            if session is not None and key=='grid-dice':
+                from daily_conditions import dice_claim_condition, dice_grant
+                condition=dice_claim_condition(send)
+                if condition:
+                    outcome='NoAvailableAttempts' if condition[0]=='ConditionNotMet' else condition[0]
+                    result.update(status='rejected',code=0,outcome=outcome,detail=condition[1])
+                    self.next_step+=1;self.uncertain=False
+                    return copy.deepcopy(result)
             reply=send(spec['route'],copy.deepcopy(spec['body']))
+            if session is not None and key=='grid-dice' and isinstance(reply,dict) and reply.get('code')==200:
+                if not dice_grant(reply):
+                    result.update(outcome='StateUnverified',detail='免费骰子回执未核实，请核对背包，未重复领取。')
+                    return copy.deepcopy(result)
+                result['detail']=f"已领取免费骰子 {reply['itemNum']} 枚。未投掷。"
+            if (session is not None and key.startswith('liveness-') and isinstance(reply,dict)
+                    and type(reply.get('code')) is int and reply['code']==200):
+                result.update(outcome='StateUnverified',detail='活跃奖励已提交，未能核实最新积分或存档。已停止领取，请刷新核对，勿重复提交。')
+                detail=activity_receipt(session,self.activity_save,state,spec,copy.deepcopy(reply))
+                self.uncertain=True
+                if detail is None:
+                    return copy.deepcopy(result)
+                result.pop('outcome')
+                result['detail']=detail
         except Exception:
             self.uncertain=True
             return copy.deepcopy(result)
@@ -215,8 +243,6 @@ class DailyTasks:
                 detail=f"周末双倍领取被拒（代码 {reply['code']}）。{detail}本次未重试。"
             result.update(outcome=outcome,detail=detail)
             self.trace('DailyRejected',route=spec['route'],code=reply['code'],reason=detail)
-        elif session is not None and key.startswith('liveness-') and isinstance(reply.get('liveness'),dict):
-            session.daily_scene['curRecord']['liveness']=copy.deepcopy(reply['liveness'])
         if spec['projection']=='reward':
             for field in ('items','equips','add','reward','item'):
                 value=reply.get(field)

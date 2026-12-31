@@ -140,6 +140,7 @@
       <DataTrigger Binding="{Binding Slot}" Value="weapon"><Setter TargetName="Slot" Property="Text" Value=" · 第一心法武器"/></DataTrigger>
       <DataTrigger Binding="{Binding Slot}" Value="weaponTwo"><Setter TargetName="Slot" Property="Text" Value=" · 第二心法武器"/></DataTrigger>
       <DataTrigger Binding="{Binding Slot}" Value="armor"><Setter TargetName="Slot" Property="Text" Value=" · 防具"/></DataTrigger>
+      <DataTrigger Binding="{Binding Slot}" Value="lingyu"><Setter TargetName="Slot" Property="Text" Value=" · 灵钰"/></DataTrigger>
       <DataTrigger Binding="{Binding Slot}" Value="ornament"><Setter TargetName="Slot" Property="Text" Value=" · 饰品"/></DataTrigger>
       <DataTrigger Binding="{Binding Kind}" Value="treasure"><Setter TargetName="Slot" Property="Text" Value="{Binding Variants.Count, StringFormat='法宝 · {0} 种配方'}"/></DataTrigger>
     </DataTemplate.Triggers>
@@ -236,7 +237,7 @@
   <DataTemplate x:Key="CompanionName">
     <DockPanel Margin="8,0,4,0">
       <Image x:Name="Portrait" Width="28" Height="28" Margin="0,0,6,0" Source="{Binding Portrait}" />
-      <TextBlock Text="{Binding Companion.Name}" ToolTip="{Binding Companion.Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <TextBlock Text="{Binding NameLabel}" ToolTip="{Binding NameLabel}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
     </DockPanel>
     <DataTemplate.Triggers>
       <DataTrigger Binding="{Binding Portrait}" Value="{x:Null}"><Setter TargetName="Portrait" Property="Visibility" Value="Collapsed"/></DataTrigger>

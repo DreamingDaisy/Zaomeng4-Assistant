@@ -8,21 +8,21 @@ namespace DreamAssistant.Desktop;
 
 public partial class MainWindow
 {
-    private void EditQuickDailyOptions(AppDialog owner,TaskInstance task)
+    private bool EditQuickDailyOptions(AppDialog owner,TaskInstance task)
     {
         var draft=task.Copy();
         var dialog=new AppDialog(owner,TaskLabel(task)+" · 执行设置",640);
         BuildDailyOptions(dialog.Body,draft,()=>{});
         dialog.AddAction("取消",DialogChoice.Cancel);
         dialog.Actions.Children.Add(Button("应用设置",()=>{
-            if (!EditsValid()) return;
+            if (!EditsValid() || !ReadyToRoll(dialog,draft)) return;
             var issue=validator.Validate(new RoutinePlan{Tasks=[draft]}).FirstOrDefault();
             if (issue!=null) { Notice(issue.Message);return; }
             task.Settings=draft.Settings;
             task.Daily=draft.Daily;
             dialog.Finish(DialogChoice.Primary);
         },true));
-        try { dialog.ShowDialog(); }
+        try { dialog.ShowDialog(); return dialog.Choice==DialogChoice.Primary; }
         finally { inputErrors.RemoveWhere(k=>k.StartsWith(draft.InstanceId.ToString(),StringComparison.Ordinal)); }
     }
 
@@ -33,13 +33,16 @@ public partial class MainWindow
         var context=AccountState.ResourceContext;
         var now=RoutineNow;
         var plan=QuickDailyPlan.Draft(catalog,profile,context?.Save);
-        var visibleTasks=VisibleRoutineCatalog.VisibleTasks(plan,now);
+        // Leave the persisted quick layout intact. The view and the disposable
+        // execution copy must have the same order, including across midnight.
+        var ordered=DailyExecutionCatalog.ClaimsLast(plan);
+        var visibleTasks=VisibleRoutineCatalog.VisibleTasks(ordered,now);
         var visibleIds=visibleTasks.Select(t=>t.DefinitionId).ToHashSet();
         RoutinePlan? confirmedPlan=null;
         string? confirmedCosts=null;
-        RoutinePlan ExecutionPlan(RoutineMoment at)=>QuickDailyPlan.ForExecution(plan,at);
+        RoutinePlan ExecutionPlan(RoutineMoment at)=>QuickDailyPlan.ForExecution(ordered,at);
         bool SameContext()=>ReferenceEquals(profile,state.ActiveProfile) && AccountState.ResourceContext==context;
-        var dialog=new AppDialog(this,"一键日常 · "+profile.Name,Math.Min(950,SystemParameters.WorkArea.Width-20));
+        var dialog=new AppDialog(this,"一键日常 · "+profile.Name,950);
         string scope=context==null ? "离线模板 · 首次进入的存档可沿用任务选择和次数，执行需进入存档。" :
             $"当前存档 · {IdentityLabel(AccountState.SelectedSave?.CharacterName)} · 槽位 {AccountState.SelectedSave?.Slot} · "+
             (QuickDailyPlan.HasSave(profile,context.Save)?"已读取专属配置":profile.QuickDaily==null?
@@ -52,7 +55,7 @@ public partial class MainWindow
         var help=Button("说明必看",()=>AppDialog.ShowMessage(dialog,"一键日常说明",
             "每个本地档案按账号、区服和游戏存档分别保存日常，不改动当前执行方案。未进入存档时编辑离线模板，不覆盖已保存的存档配置。新存档从模板沿用任务和参数，需重新核对道具、贡献、点券、分解和出战队伍。按列表从上到下执行。点击设置可检查消耗权限、出战宠物和等待时间。\n\n"+
             "执行可能消耗体力、灵魂、道具、挑战次数或已授权的点券。守卫须弥山可另行勾选分解羽毛。请核对存档与各项设置，执行中可在运行监视器请求停止。"));
-        var search=new TextBox {Tag="搜索任务名称",MaxLength=64};
+        var search=new TextBox {Tag="搜索任务名称或冒险棋盘",MaxLength=64};
         AutomationProperties.SetName(search,"一键日常搜索");
         DockPanel.SetDock(help,Dock.Right);toolbar.Children.Add(help);
         DockPanel.SetDock(selected,Dock.Right);toolbar.Children.Add(selected);
@@ -62,7 +65,7 @@ public partial class MainWindow
         dialog.Body.Children.Add(status);
         var list=new StackPanel();
         var scroll=Scroll(list);
-        scroll.Height=Math.Min(528,Math.Max(180,SystemParameters.WorkArea.Height-390));
+        scroll.Height=Math.Min(528,Math.Max(180,WindowSizing.Area(this).Height-390));
         dialog.Body.Children.Add(scroll);
         var rows=new List<(TaskInstance Task,FrameworkElement Row)>();
         var invalid=new HashSet<TaskInstance>();
@@ -79,10 +82,13 @@ public partial class MainWindow
         void Refresh()
         {
             int enabled=visibleTasks.Count(t=>t.Enabled);
+            string query=search.Text.Trim();
             foreach(var (item,row) in rows)
                 row.Visibility=visibleIds.Contains(item.DefinitionId) &&
                     ((!selected.IsChecked.GetValueOrDefault() || item.Enabled) &&
-                    TaskLabel(item).Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase) || invalid.Contains(item))
+                    (TaskLabel(item).Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                     DailyExecutionCatalog.IsAdventure(item) && AdventureSearch.Contains(query,StringComparison.OrdinalIgnoreCase)) ||
+                     invalid.Contains(item))
                     ? Visibility.Visible : Visibility.Collapsed;
             foreach(var (task,box) in countFields)
             {
@@ -93,7 +99,10 @@ public partial class MainWindow
                 roundLabels[task].Visibility=hint==null ? Visibility.Collapsed : Visibility.Visible;
             }
             var reason=Reason();
-            status.Text=$"已选 {enabled}/{visibleTasks.Count} 项  ·  "+(reason??"按下列顺序执行，开始前请核对消耗。");
+            int hidden=enabled-rows.Count(r=>r.Task.Enabled && r.Row.Visibility==Visibility.Visible);
+            status.Text=$"已选 {enabled}/{visibleTasks.Count} 项  ·  "+
+                (hidden>0 ? $"其中 {hidden} 项被筛选隐藏，仍会执行。 " : "")+
+                (reason??"按列表顺序执行，开始前请核对消耗。");
             save.IsEnabled=invalid.Count==0 && SameContext();
             start.IsEnabled=captureDirectory==null && context!=null && reason==null && context==AccountState.ResourceContext;
         }
@@ -106,7 +115,15 @@ public partial class MainWindow
             var number=MonoText($"{rows.Count+1:00}");
             number.VerticalAlignment=VerticalAlignment.Center;
             Add(numbered,number,0);Add(numbered,check,1);Add(line,numbered,0);
-            check.Checked+=(_,_)=>{ task.Enabled=true; Refresh(); };
+            TextBlock? adventureNote=null;
+            check.Checked+=(_,_)=>{
+                if (DailyExecutionCatalog.AdventureBlocker(task)!=null)
+                {
+                    if (!EditQuickDailyOptions(dialog,task)) { check.IsChecked=false; return; }
+                    if (adventureNote!=null) adventureNote.Text=DailyExecutionCatalog.AdventureSummary(task);
+                }
+                task.Enabled=true; Refresh();
+            };
             check.Unchecked+=(_,_)=>{ task.Enabled=false; Refresh(); };
             var choices=new List<FrameworkElement>();
             ComboBox? tier=null,rohanTarget=null;
@@ -155,10 +172,15 @@ public partial class MainWindow
                     Add(line,input,2);
                 }
             }
+            TextBlock? teamNote=null;
             if (choices.Count>0) Add(line,FormGrid(choices,choices.Count),1);
             else
             {
                 var note=HelpText(DailyExecutionCatalog.IsPrepared(task) ? DailyHint(task) : "按顺序领取免费奖励。");
+                if(DailyExecutionCatalog.IsAdventure(task))
+                { adventureNote=note; note.Text=DailyExecutionCatalog.AdventureSummary(task); }
+                if (DailyExecutionCatalog.Definition(task)?.Operation=="pet-arena")
+                { teamNote=note; note.Text=Summary(task); }
                 note.VerticalAlignment=VerticalAlignment.Center;
                 Add(line,note,1);
             }
@@ -175,9 +197,12 @@ public partial class MainWindow
                 };
                 Add(line,reset,3);
             }
-            if (DailyExecutionCatalog.IsPrepared(task) && task.DefinitionId!="RCP-007")
+            if ((DailyExecutionCatalog.IsPrepared(task) || DailyExecutionCatalog.IsAdventure(task)) && task.DefinitionId!="RCP-007")
             {
-                var settings=Button("设置",()=>{ EditQuickDailyOptions(dialog,task); Refresh(); });
+                var settings=Button("设置",()=>{ EditQuickDailyOptions(dialog,task);
+                    if(adventureNote!=null)adventureNote.Text=DailyExecutionCatalog.AdventureSummary(task);
+                    if(teamNote!=null)teamNote.Text=Summary(task);
+                    Refresh(); });
                 settings.Padding=new(6,4,6,4);
                 Add(line,settings,3);
             }
@@ -222,7 +247,7 @@ public partial class MainWindow
             var activeIds = executable.Tasks.Where(t => t.Enabled).Select(t => t.DefinitionId).ToArray();
             if (activeIds.SequenceEqual(expectedIds)) return true;
             now = freshNow;
-            visibleTasks = VisibleRoutineCatalog.VisibleTasks(plan, now);
+            visibleTasks = VisibleRoutineCatalog.VisibleTasks(ordered, now);
             visibleIds = visibleTasks.Select(t => t.DefinitionId).ToHashSet();
             Refresh();
             AppDialog.ShowMessage(dialog, "活动档期已变化", "日期跨日后部分限时日常已到期并从本次执行中移除，请重新核对已选项目后再点「开始执行」。");
@@ -234,7 +259,7 @@ public partial class MainWindow
             if (!ReconcileWindow(RoutineNow, beforeIds, out var executable)) return;
             var tasks=executable.Tasks.Where(t=>t.Enabled).ToList();
             if (!tasks.All(CheckDailyTeam)) return;
-            var warnings=PlanSafety.Preview(executable,CostLabel);
+            var warnings=PlanSafety.Preview(executable,CostLabel,KnownDiceStock);
             var confirm=AppDialog.Review(dialog,"确认执行一键日常",
                 $"本地档案 {profile.Name} · {IdentityLabel(AccountState.Account?.DisplayName)} · {IdentityLabel(AccountState.SelectedSave?.CharacterName)}\n"+
                 string.Join(" → ",tasks.Select(t=>t.DefinitionId=="RCP-020" || DailyExecutionCatalog.RoundHint(t)!=null ? TaskLabel(t)+"（"+Summary(t)+"）" : TaskLabel(t)))+"\n\n将保存本次配置并执行，可能消耗体力、灵魂和挑战次数。"+
@@ -255,7 +280,7 @@ public partial class MainWindow
         void UpdateRotation()
         {
             now = RoutineNow;
-            visibleTasks = VisibleRoutineCatalog.VisibleTasks(plan, now);
+            visibleTasks = VisibleRoutineCatalog.VisibleTasks(ordered, now);
             visibleIds = visibleTasks.Select(t=>t.DefinitionId).ToHashSet();
             Refresh();
         }

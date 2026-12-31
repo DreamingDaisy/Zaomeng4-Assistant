@@ -54,6 +54,22 @@ def free_item_slots(record):
     return max(0, capacity - len(rows))
 
 
+def dice_stock(record):
+    """Estimate only. The worker still re-reads the bag before spending."""
+    from inventory_projection import bag_rows, uint
+    from daily_conditions import DIE_ID
+    rows = bag_rows(record.get('itemsBag'))
+    if rows is None:
+        return None
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict) or not (item := uint(row.get('id'))) or not (count := uint(row.get('count'))):
+            return None
+        if item == DIE_ID:
+            total += count
+    return total if total <= 2147483647 else None
+
+
 def history_counts(history):
     if not isinstance(history, list) or len(history) > 10000:
         return None
@@ -209,7 +225,8 @@ def project_resources(scene, rid, observed_at):
     passed = passed_map_ids(record)
     if passed is not None:
         result['passedMapIds'] = sorted(passed)
-    for key, value in (('playerLevel', player_level(record)), ('freeItemSlots', free_item_slots(record))):
+    for key, value in (('playerLevel', player_level(record)), ('freeItemSlots', free_item_slots(record)),
+                       ('diceStock', dice_stock(record))):
         if value is not None:
             result[key] = value
     return result

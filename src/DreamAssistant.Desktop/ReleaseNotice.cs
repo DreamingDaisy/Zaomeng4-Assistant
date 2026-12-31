@@ -16,6 +16,14 @@ public partial class MainWindow
     private sealed record PastReleaseNotice(string Version, string Date, string Title, string Body);
 
     private const string LocalNews = """
+        - 修复了近期 Issues 中反馈的多个问题。
+        - 优化了部分功能的执行逻辑与界面体验。
+        - 精简了部分功能，修复了其他已知 Bug。
+
+        感谢大家的使用与反馈！如遇问题或有改进建议，欢迎通过 GitHub Issues 反馈。❤️
+        """;
+
+    private const string NewYearNews = """
         元旦快乐！本次更新已适配游戏官方 V59.7 版本。
 
         - 新增噩梦魔音幽谷及相关日常、支线任务。
@@ -71,6 +79,11 @@ public partial class MainWindow
     private static readonly PastReleaseNotice[] PreviousNotices =
     [
         new(
+            "0.77.3",
+            "2026-12-30",
+            "元旦活动与 V59.7 适配",
+            NewYearNews),
+        new(
             "0.77.2",
             "2026-12-28",
             "悬赏与周末双倍修复",
@@ -113,7 +126,7 @@ public partial class MainWindow
             """)
     ];
 
-    private const string AnnouncementIconPattern = @"(🎄|✨|🎁|🎉|🔥|🎲)\uFE0F?";
+    private const string AnnouncementIconPattern = @"(🎄|✨|🎁|🎉|🔥|🎲|❤)\uFE0F?";
 
     private static TextBlock BuildRichAnnouncementText(string text)
     {
@@ -180,6 +193,10 @@ public partial class MainWindow
                 Shape(red, "M1 6 H23 V12 H1 Z M3 13 H16 V23 H3 Z");
                 Shape(gold, "M10 6 H14 V23 H10 Z M12 7 C-5 7 9 -7 12 5 C15 -7 29 7 12 7 Z");
                 Shape("#FFE376", "M10 6 H14 V12 H10 Z");
+                break;
+            case "❤":
+                Shape(red, "M12 22 C10 20 1 14 1 8 A6 6 0 0 1 12 5 A6 6 0 0 1 23 8 C23 14 14 20 12 22 Z");
+                Shape("#FF9797", "M4 9 C3 6 6 3 9 5 C6 5 5 7 4 9 Z");
                 break;
             case "🎉":
                 Shape(gold, "M1 23 L6 6 18 18 Z");
@@ -251,7 +268,7 @@ public partial class MainWindow
             if(onlyUnread && hidden)return;
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
-        var window=new AppDialog(this,"版本公告",Math.Min(728, SystemParameters.WorkArea.Width)){ShowActivated=captureDirectory==null};
+        var window=new AppDialog(this,"版本公告",728){ShowActivated=captureDirectory==null};
         releaseNotice=window;
         var header = VersionHeader("造梦行囊", noticeVersion, 18);
         var celebration = AnnouncementIcon("🎉");
@@ -337,7 +354,7 @@ public partial class MainWindow
             timeline.Children.Add(expander);
         }
 
-        timelineScroll.MaxHeight = Math.Max(240, Math.Min(790, SystemParameters.WorkArea.Height - 320));
+        timelineScroll.MaxHeight = Math.Max(240, Math.Min(790, WindowSizing.Area(this).Height - 320));
         timelineScroll.Padding = new(0, 0, 4, 0);
         window.Body.Children.Add(timelineScroll);
 

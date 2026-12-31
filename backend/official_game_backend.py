@@ -334,7 +334,7 @@ def open_pinned_socket(host, port, gate=False, timeout=5):
 
 
 class GiftObservation:
-    """Only retain the two V59.6 activity markers for this scene."""
+    """Only retain the public holiday reward flags for this save and scene."""
     def __init__(self, identity, scene_generation=0):
         self.scene_generation = scene_generation
         self.identity = identity
@@ -346,10 +346,17 @@ class GiftObservation:
         if not west_reward.matches_save(data, self.identity):
             return
         flags = data.get('activeList')
-        key = f'{self.identity}_1468'
         if not isinstance(flags, dict):
             return
-        self.flags = {k:flags[k] for k in ('1468', key) if k in flags}
+        # ActivityModelManager checks both the activity and record-specific keys.
+        # A later partial push for another event must not erase a positive flag.
+        keys=('1468',f'{self.identity}_1468','1471',f'{self.identity}_1471')
+        filtered={k:flags[k] for k in keys if k in flags}
+        for key in keys[2:]:
+            old=(self.flags or {}).get(key)
+            if old in ('1',1) and type(old) in (int,str):
+                filtered[key]=old
+        self.flags=filtered
         self.ready.set()
 
     def read(self, identity):
@@ -385,7 +392,17 @@ class RecordObservation:
                 self.shop_ready.set()
             if 'clientStore' in data:
                 store = data['clientStore']
-                self.clientStore = {'SYS_SET': store.get('SYS_SET')} if isinstance(store, dict) else None
+                # Keep only the two settings used by the assistant. These can
+                # arrive in separate pushes during the same scene generation.
+                if isinstance(store,dict):
+                    patch={k:store[k] for k in ('SYS_SET','petArena') if k in store}
+                    if 'petArena' in patch:
+                        team=patch['petArena']
+                        patch['petArena']=(list(team) if isinstance(team,list) and len(team)<=3 and
+                            all(isinstance(i,str) and len(i)<=96 for i in team) else None)
+                    self.clientStore=(self.clientStore or {}) | patch if self.store_ready.is_set() else patch
+                else:
+                    self.clientStore=None
                 self.store_ready.set()
             if isinstance(data.get('task'), dict):
                 self.task = data['task']
@@ -410,7 +427,10 @@ class RecordObservation:
             updates = {}
             for key, ready in observed:
                 if ready.is_set():
-                    updates[key] = getattr(self, key)
+                    value = getattr(self,key)
+                    if key=='clientStore' and isinstance(value,dict) and isinstance(record.get(key),dict):
+                        value={k:record[key][k] for k in ('SYS_SET','petArena') if k in record[key]} | value
+                    updates[key]=value
                     ready.clear()
             return dict(record, **updates) if updates else record
 
@@ -1521,11 +1541,14 @@ class OfficialGameSession:
             if set(request)-{'id','command'}:raise BackendError('InvalidRequest')
             if not self.snapshot()['connected'] or self.selected is None:raise BackendError('SaveUnavailable')
             self.read_resources(True)
-            from daily_competition import pets
+            from daily_competition import pets,automatic_team
             from daily_runtime import Context,Condition
-            try:rows=pets(Context(self))
+            self.capture_record(fields=('clientStore',))
+            ctx=Context(self)
+            try:rows=pets(ctx)
             except Condition:raise BackendError('ResourceUnverified')
-            return {'session':self.snapshot(),'pets':rows}
+            source,team=automatic_team(ctx.record,rows)
+            return {'session':self.snapshot(),'pets':rows,'teamSource':source,'team':team}
         if name in ("material-begin","material-settle"):
             if not self.snapshot()["connected"] or self.selected is None:
                 raise BackendError("SaveUnavailable")

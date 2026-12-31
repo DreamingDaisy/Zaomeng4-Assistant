@@ -31,7 +31,7 @@ if added not in source and added in by_id:
 if not (len(catalog)==len(routes)==len(source)==370 and source.keys()==by_id.keys()==current.keys()):
     raise ValueError("Missing or duplicate control IDs")
 destinations = {"stage":"副本刷取","quick":"副本刷取","routine":"日常任务","inventory":"物资管理",
-    "template":"日常任务","account":"账号存档","survival":"日常任务","companions":"宠物坐骑",
+    "template":"日常任务","account":"账号存档","survival":"日常任务","companions":"宠物坐骑","retired":"已移除",
     "stop":"运行监视","west":"副本刷取","farming-help":"副本刷取","treasure-help":"物资管理"}
 rows=[]
 for control, old in source.items():
@@ -54,8 +54,8 @@ for control, old in source.items():
                 371302663:"扩展位置，原版未见直接选关或开始回调",371302686:"扩展位置，原版未见直接选关或开始回调"}.get(control,"已接主线范围，解锁进度待实机")
     elif page=="account" and control not in (369412258,372144961):
         status="官方网页入口，登录方式依网页"
-    elif page=="companions" and route.get("group","").startswith("捕捉"):
-        status="前台识别，实景效果待核"
+    elif page=="retired":
+        status="已移除，仅保留历史对照"
     elif page=="template":
         status="独立配置，执行待实机"
     elif page=="west":

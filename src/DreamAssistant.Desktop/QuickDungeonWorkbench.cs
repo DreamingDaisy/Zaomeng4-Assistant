@@ -22,7 +22,7 @@ public partial class MainWindow
         var initial = options.FirstOrDefault(s => s.Map.ControlId == (saved?.StageId ?? draft?.StageId) &&
             s.VariantId==(saved?.VariantId ?? draft?.VariantId ?? "default")) ?? options.First();
         if(slot>0 && saved==null && !initial.IsMainline)initial=options.First(s=>s.IsMainline);
-        var dialog = new AppDialog(this, title, Math.Min(640, SystemParameters.WorkArea.Width));
+        var dialog = new AppDialog(this, title, 640);
         var first = new ComboBox { ItemsSource = options, SelectedItem = initial, IsTextSearchEnabled = true };
         var last = new ComboBox { ItemsSource = options, SelectedItem = options.Last() };
         var count = MonoInput((saved?.Count ?? 1).ToString());
@@ -256,6 +256,7 @@ public partial class MainWindow
             }
             UpdateStageStatus(stageStatus, (first.SelectedItem as QuickStage)?.Map);
             routePreview.Clear();
+            if(range)save.ToolTip=null;
             save.IsEnabled = run.IsEnabled = false;
             if (first.SelectedItem is not QuickStage start || last.SelectedItem is not QuickStage end)
             {
@@ -288,14 +289,21 @@ public partial class MainWindow
                 return;
             }
             if (DungeonExecutionCatalog.PlanBlocker(plan, RoutineNow) is { } error) { summary.Text = error; return; }
-            save.IsEnabled = !range || Plan.Tasks.Count + plan.Tasks.Count <= 500;
+            var capacity=range ? TaskCapacityReason(plan.Tasks.Count) : null;
+            save.IsEnabled = capacity==null;
+            if(range)
+            {
+                save.ToolTip=capacity;
+                ToolTipService.SetShowOnDisabled(save,true);
+            }
             var reason = CurrentPlanBlocker(plan);
             run.ToolTip = reason;
             ToolTipService.SetShowOnDisabled(run,true);
             run.IsEnabled = reason == null && context != null;
             summary.Text = (range ? $"共 {plan.Tasks.Count} 关，按主线顺序运行。" :
                 $"共 {plan.Tasks[0].Settings.RepeatCount} 次。{start.Map.RouteLabel ?? start.Map.Name}") +
-                " 不追加点券，资源不足时停止。" + (reason == null ? "" : "\n" + reason);
+                " 不追加点券，资源不足时停止。" + (reason == null ? "" : "\n" + reason)+
+                (capacity==null ? "" : "\n"+capacity);
         }
         mode.SelectionChanged+=(_,_)=>Update();
         query.Click+=async (_,_)=>{
@@ -415,7 +423,7 @@ public partial class MainWindow
         }
         if (dialog.Choice == DialogChoice.Secondary)
         {
-            if (range && Plan.Tasks.Count + plan.Tasks.Count <= 500)
+            if (range && CanAppendTasks(plan.Tasks.Count))
             {
                 Plan.Tasks.AddRange(plan.Tasks);
                 selectedTask = plan.Tasks[0];

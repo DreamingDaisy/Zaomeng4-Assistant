@@ -8,11 +8,21 @@ namespace DreamAssistant.Desktop;
 public partial class MainWindow
 {
     private string routineGroup = "普通任务";
-    private string routineQuery = "";
+    private string manualRoutineQuery = "";
+    private (string Group,string Query)? routineJump;
+    private string routineQuery
+    {
+        get => routineJump?.Query ?? manualRoutineQuery;
+        set { routineJump=null; manualRoutineQuery=value; }
+    }
     private string inventoryGroup = "道具背包";
-    private string companionGroup = "捕捉宠物";
+    private string companionGroup = "宠物背包";
     private StackPanel? routineItems;
-    private string? catalogCaptureTarget;
+    private static readonly string[] RoutineGroups=["普通任务","生存大冒险","悬赏任务","联盟增益","次数重置","方案任务库","九转炼丹"];
+    private static readonly string[] InventoryGroups=["道具背包","装备背包","羽毛背包","极限装备","法宝合成","商城兑换"];
+    private static readonly string[] CompanionGroups=["宠物背包","坐骑背包"];
+    private static string InventoryTitle(string group)=>group=="极限装备"?"装备打造":group;
+    private static string RoutineTitle(string id,string name)=>id is "RCP-008" or "BTN-370062314"?"冒险骰子":name;
 
     private void RenderRoutineHub()
     {
@@ -36,7 +46,7 @@ public partial class MainWindow
         var templateText = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
         templateText.Children.Add(Text("懒人一键日常", 15, true));
         var templateCount = VisibleRoutineCatalog.Template(catalog, false, RoutineNow).Tasks.Count;
-        var templateHint = Text($"可导入当期 {templateCount} 项日常，含神秘商店、守卫须弥山和 4399 骰子。", 12, false, "MutedBrush");
+        var templateHint = Text($"可导入当期 {templateCount} 项日常，含神秘商店、守卫须弥山和冒险骰子。", 12, false, "MutedBrush");
         templateHint.Margin = new(0, 4, 0, 0);
         templateText.Children.Add(templateHint);
         Add(template, templateText, 1);
@@ -54,10 +64,15 @@ public partial class MainWindow
         templateCard.Margin = new(0, 0, 0, 12);
         Add(content, templateCard, 0);
         var groups = new WrapPanel();
-        foreach (string label in new[] { "普通任务", "生存大冒险", "悬赏任务", "联盟增益", "次数重置", "方案任务库", "九转炼丹" })
+        foreach (string label in RoutineGroups)
         {
             if(label=="九转炼丹" && !AlchemyOpen) continue;
-            var chip = TabButton(label, () => { if (!EditsValid()) return; routineGroup = label; RenderPage(); }, routineGroup == label);
+            var chip = TabButton(label, () => {
+                if (!EditsValid()) return;
+                routineJump=null;
+                routineGroup=label;
+                RenderPage();
+            }, routineGroup == label);
             groups.Children.Add(chip);
         }
         Add(content, SegmentedTrack(groups), 0, 1);
@@ -70,10 +85,11 @@ public partial class MainWindow
     private static readonly string[] RoutineOrder =
     [
         "一键福禄寿", "守卫须弥山", "一键竞技场", "一键斗宠大会", "联盟每日贡献", "神秘商店三次", "师徒学艺一次",
-        "领取时光之礼", "冒险领取骰子", "领取活跃奖励", "VIP日常礼包", "周末双倍加成", "螺旋地狱五次",
-        "消耗十亿灵魂", "使用十个馒头", "一键拯救NPC", "投掷4399骰子", "投掷9981骰子", "投掷2026骰子", "领取迷宫礼包"
+        "领取时光之礼", "冒险骰子", "领取活跃奖励", "VIP日常礼包", "周末双倍加成", "螺旋地狱五次",
+        "消耗十亿灵魂", "使用十个馒头", "一键拯救NPC", "领取迷宫礼包"
     ];
 
+    private const string AdventureSearch="冒险骰子 冒险领取骰子 4399 冒险 9981 冒险 2026 冒险 4399冒险 9981冒险 2026冒险 投掷4399骰子 投掷9981骰子 投掷2026骰子";
     private void RefreshRoutineItems()
     {
         if (routineItems is null || page != "routine") return;
@@ -110,13 +126,13 @@ public partial class MainWindow
             }
             var recipes = catalog.Tasks.Where(t => VisibleRoutineCatalog.IsVisible(t.Id, now) &&
                 (routineGroup == "方案任务库" || t.Id is "RCP-017" or "RCP-018"));
-            foreach (var definition in recipes.Where(t => t.Name.Contains(routineQuery, StringComparison.OrdinalIgnoreCase)).OrderBy(t => t.OriginalOrder))
+            foreach (var definition in recipes.Where(t => (t.Id=="RCP-008"?AdventureSearch:t.Name).Contains(routineQuery, StringComparison.OrdinalIgnoreCase)).OrderBy(t => t.OriginalOrder))
             {
                 var task = definition.Create();
                 var flow = DailyExecutionCatalog.Find(task);
-                var text = DailyExecutionCatalog.IsPrepared(task) ? DailyHint(task) :
+                var text = DailyExecutionCatalog.IsPrepared(task) || DailyExecutionCatalog.IsAdventure(task) ? DailyHint(task) :
                     flow is not null ? $"包含 {flow.Steps.Count} 项操作。" : "查看此任务的设置。";
-                items.Add(LibraryCard(definition.Name, "日常任务 · " + definition.Group, text, "配置并加入",
+                items.Add(LibraryCard(RoutineTitle(definition.Id,definition.Name), "日常任务 · " + definition.Group, text, "配置并加入",
                     () => EditRecipe(definition), () => EditRecipe(definition, true),
                     PageBadge(r => RecipeCardStatus(r, definition, task))));
             }
@@ -148,7 +164,8 @@ public partial class MainWindow
             }
             foreach (var button in VisibleRoutineCatalog.VisibleButtons(catalog, now)
                 .Where(b => FeatureOrganization.Locate(b) is var placement && placement.Area == "routine" && placement.Group == routineGroup &&
-                    b.Name.Contains(routineQuery, StringComparison.OrdinalIgnoreCase)))
+                    !DailyExecutionCatalog.IsLegacyDice(b.Id) &&
+                    (b.Id=="BTN-370062314" ? AdventureSearch : b.Name).Contains(routineQuery, StringComparison.OrdinalIgnoreCase)))
             {
                 var placement = FeatureOrganization.Locate(button);
                 string note = routineGroup switch
@@ -158,25 +175,26 @@ public partial class MainWindow
                     _ => "查看此项目的功能资料。"
                 };
                 var draft = placement.CanQueue ? FeatureOrganization.CreateAction(button) : null;
+                if (draft?.DefinitionId=="BTN-370062314")DailyExecutionCatalog.NewAdventure(draft);
                 var live = draft == null ? null : DailyExecutionCatalog.Find(draft);
-                bool prepared=draft is not null && DailyExecutionCatalog.IsPrepared(draft);
+                bool prepared=draft is not null && (DailyExecutionCatalog.IsPrepared(draft) || DailyExecutionCatalog.IsAdventure(draft));
                 if (prepared) note = DailyHint(draft!);
                 else if (live is { Steps.Count: 1 })
                     note = button.Name switch
                     {
                         "领取时光之礼" => "领取当前存档可用的时光之礼奖励。",
-                        "冒险领取骰子" => "领取本日可用的冒险骰子。",
                         _ => "按当前存档状态执行此项日常任务。"
                     };
                 else if (live is not null)
-                    note = $"包含 {live.Steps.Count} 项操作。" + (live.Key == "liveness-shortcut" ? "仅领取已完成任务的活跃度及达标宝箱。" : "");
+                    note = $"包含 {live.Steps.Count} 项操作。" + (live.Key == "liveness-shortcut" ? "仅领取已完成任务的活跃度及达标宝箱。建议放在方案末尾。" : "");
                 var status = PageBadge(r => draft == null ? r.Resolve(button) : r.Resolve(draft));
-                var card = LibraryCard(button.Name, "单项任务 · " + placement.Group, OnTimeBoatPage ? "" : note,
+                var title=RoutineTitle(button.Id,button.Name);
+                var card = LibraryCard(title, "单项任务 · " + placement.Group, OnTimeBoatPage ? "" : note,
                     placement.CanQueue ? "配置并加入" : "查看资料",
                     draft is null ? null : () => { if (prepared) EditDailyOperation(draft,false); else AddToCurrentPlan(draft.Copy()); },
                     draft is null ? () => StartUnavailableFeature(button.Name) : () => { if (prepared) EditDailyOperation(draft,true); else StartStandalone(draft); },
                     status);
-                int order = routineGroup == "普通任务" ? Array.IndexOf(RoutineOrder, button.Name) : 0;
+                int order = routineGroup == "普通任务" ? Array.IndexOf(RoutineOrder, title) : 0;
                 entries.Add((order < 0 ? int.MaxValue : order, button.OriginalControlId, card));
             }
             foreach (var entry in entries.OrderBy(e => e.Order).ThenBy(e => e.Tie))
@@ -286,7 +304,8 @@ public partial class MainWindow
     {
         if (!EditsValid()) return;
         var task = definition.Create(); task.Enabled = true;
-        var dialog = new AppDialog(this, "配置任务 · " + definition.Name, 680);
+        if(definition.Id=="RCP-008")DailyExecutionCatalog.NewAdventure(task);
+        var dialog = new AppDialog(this, "配置任务 · " + TaskLabel(task), 680);
         var intro = runDirect ? "设置完成后即可运行本项。" : "将任务添加到方案「" + Plan.Name + "」。";
         var note = Text(intro, 12, false, "MutedBrush");
         note.Margin = new Thickness(0, 0, 0, 20); dialog.Body.Children.Add(note);
@@ -294,6 +313,9 @@ public partial class MainWindow
         void Finish(DialogChoice choice)
         {
             if (!EditsValid() || choice==DialogChoice.Secondary && !CheckDailyTeam(task)) return;
+            if (!ReadyToRoll(dialog,task))return;
+            if (choice==DialogChoice.Primary && TaskCapacityReason(1) is { } full)
+            { AppDialog.ShowMessage(dialog,"方案容量不足",full); return; }
             if (task.DefinitionId=="RCP-020" && DailyExecutionCatalog.RouteLimit(task)!=null) return;
             if (CheckPlanInputs(new RoutinePlan { Tasks = [task] })) dialog.Finish(choice);
         }
@@ -301,13 +323,14 @@ public partial class MainWindow
         var run = Button("单独启动", () => Finish(DialogChoice.Secondary), runDirect); run.Margin = new Thickness(8, 0, 0, 0); run.IsDefault = runDirect; dialog.Actions.Children.Add(run);
         void CheckTier()
         {
-            var reason = HasInputErrors(task) ? "请修正标红的参数。" : DailyExecutionCatalog.RouteLimit(task);
+            var reason = HasInputErrors(task) ? "请修正标红的参数。" : DailyExecutionCatalog.AdventureBlocker(task) ?? DailyExecutionCatalog.RouteLimit(task);
             join.IsEnabled = reason == null;
             join.ToolTip = reason;
             var gate = reason ?? Badges.Resolve(task)?.Blocker;
             run.IsEnabled = gate == null;
             run.ToolTip = gate;
-            note.Text = runDirect && gate != null ? gate : intro;
+            note.Text = runDirect && gate != null && DailyExecutionCatalog.AdventureBlocker(task)==null ? gate : intro;
+            ToolTipService.SetShowOnDisabled(join,true);
             ToolTipService.SetShowOnDisabled(run,true);
         }
         BuildRecipeFields(dialog.Body, task, CheckTier);
@@ -328,9 +351,9 @@ public partial class MainWindow
         var root = PageLayout("物资管理", "清点背包库存、推算打造材料与核对商城兑换");
         var body = new DockPanel();
         var tabs = new WrapPanel();
-        foreach (string group in new[] { "道具背包", "装备背包", "羽毛背包", "极限装备", "法宝合成", "商城兑换" })
+        foreach (string group in InventoryGroups)
         {
-            var button = TabButton(group == "极限装备" ? "装备打造" : group, () => { if (!EditsValid()) return; inventoryGroup = group; RenderPage(); }, inventoryGroup == group);
+            var button = TabButton(InventoryTitle(group), () => { if (!EditsValid()) return; inventoryGroup = group; RenderPage(); }, inventoryGroup == group);
             tabs.Children.Add(button);
         }
         var track = SegmentedTrack(tabs);
@@ -353,155 +376,16 @@ public partial class MainWindow
     }
     private void RenderCompanions()
     {
-        var root = PageLayout("宠物坐骑", "按资质与属性筛选宠物坐骑，管理当前档案捕捉条件");
+        var root = PageLayout("宠物坐骑", "查看资质与属性，筛选并管理出战和放生");
         var body = new DockPanel(); var tabs = new WrapPanel();
-        foreach (string group in new[] { "捕捉宠物", "宠物背包", "捕捉坐骑", "坐骑背包" })
+        foreach (string group in CompanionGroups)
         {
             var button = TabButton(group, () => { if (!EditsValid()) return; companionGroup = group; RenderPage(); }, companionGroup == group); tabs.Children.Add(button);
         }
         var track = SegmentedTrack(tabs);
         DockPanel.SetDock(track, Dock.Top);
         body.Children.Add(track);
-        if (companionGroup is "宠物背包" or "坐骑背包")
-        {
-            body.Children.Add(BuildCompanionBagPane(companionGroup == "坐骑背包"));
-            Add(root, body, 0, 1);
-            return;
-        }
-        var panel = new StackPanel();
-        panel.Children.Add(Elevated(BuildCompanionCaptureSettings(companionGroup == "捕捉坐骑"), 20));
-        panel.Children.Add(SourceActions("companions", companionGroup));
-        body.Children.Add(Scroll(panel)); Add(root, body, 0, 1);
-    }
-
-    private UIElement BuildCompanionCaptureSettings(bool mounts)
-    {
-        var profile = state.ActiveProfile;
-        var saved = mounts ? profile.MountCapture : profile.PetCapture;
-        var panel = new StackPanel();
-        panel.Children.Add(Text(mounts ? "坐骑捕捉条件" : "宠物捕捉条件", 16, true));
-        var subtitle = Text("留空项自动跳过，保存后仅作用于当前本地档案", 12, false, "MutedBrush");
-        subtitle.Margin = new Thickness(0, 5, 0, 16);
-        panel.Children.Add(subtitle);
-
-        string[] targets = ["不限品种", .. CompanionCaptureSettings.Targets(mounts)];
-        var target = new ComboBox { ItemsSource = targets, SelectedIndex = Math.Max(0, Array.IndexOf(targets, catalogCaptureTarget ?? saved?.Target)) };
-        catalogCaptureTarget=null;
-        System.Windows.Automation.AutomationProperties.SetName(target, "目标品种");
-        panel.Children.Add(Field("目标品种", target));
-        var source = Text("", 12, false, "MutedBrush");
-        source.Margin = new(0, 0, 0, mounts ? 12 : 6);
-        panel.Children.Add(source);
-        void ShowSource()
-        {
-            var species = CaptureSpecies.Find(target.SelectedItem as string, mounts);
-            if (species == null) { source.Text = "选择具体目标可查看捕捉地点、道具和资质范围。"; return; }
-            string label = mounts ? species.Name : $"{species.YoungName} → {species.Name}";
-            string tool = mounts ? (species.ToolId == 0 ? "普通捕捉" : species.Tool) : "木灵、火灵或紫金葫芦";
-            source.Text = $"{label} · {species.Area} · {tool}\n" +
-                $"捕捉地点  {species.OriginalLocation}\n"+CaptureRanges.For(species).Label;
-        }
-        target.SelectionChanged += (_,_) => ShowSource();
-        ShowSource();
-        if (!mounts)
-        {
-            var babyHint = Text("仅宝宝开启时，背包中无法确定身份的宠物会列为待核。", 12, false, "MutedBrush");
-            babyHint.Margin = new(0, 0, 0, 12);
-            panel.Children.Add(babyHint);
-        }
-        var attempts = NumberInput("尝试次数", saved?.Attempts);
-        var health = NumberInput("最低生命资质", saved?.Health);
-        var attack = NumberInput("最低攻击资质", saved?.Attack);
-        var defense = NumberInput("最低防御资质", saved?.Defense);
-        var potential = NumberInput("最低潜力", saved?.Potential);
-        var bone = NumberInput("最低根骨", saved?.Bone);
-        var spirit = NumberInput("最低灵力", saved?.Spirit);
-        var baby = new CheckBox { Content = "仅宝宝", IsChecked = saved?.BabyOnly == true };
-        if (!mounts)
-        {
-            baby.VerticalAlignment = VerticalAlignment.Center;
-            baby.Margin = new Thickness(4, 8, 0, 0);
-            panel.Children.Add(FormGrid([Field("尝试次数", attempts), baby], columns: 3));
-        }
-        var fields = new List<FrameworkElement>
-        {
-            Field("最低生命资质", health), Field("最低攻击资质", attack), Field("最低防御资质", defense)
-        };
-        if (mounts) fields.Insert(0, Field("尝试次数", attempts));
-        else fields.AddRange([Field("最低潜力", potential), Field("最低根骨", bone), Field("最低灵力", spirit)]);
-        panel.Children.Add(FormGrid(fields, columns: mounts ? 2 : 3));
-        var status = Text("", 12, false, "MutedBrush");
-        CompanionCaptureSettings? ReadRule(bool persist)
-        {
-            if (!EditsValid()) return null;
-            if (!TryRead(attempts, out int? count) || count == 0 || !TryRead(health, out int? minHealth) ||
-                !TryRead(attack, out int? minAttack) || !TryRead(defense, out int? minDefense) ||
-                !TryRead(potential, out int? minPotential) || !TryRead(bone, out int? minBone) || !TryRead(spirit, out int? minSpirit))
-            {
-                status.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
-                status.Text = "尝试次数须为正整数，其余条件可填写非负整数。";
-                return null;
-            }
-
-            string? species = target.SelectedIndex > 0 ? (string)target.SelectedItem : null;
-            var settings = mounts ? new CompanionCaptureSettings(count, minHealth, minAttack, minDefense, Target: species)
-                : new CompanionCaptureSettings(count, minHealth, minAttack, minDefense, minPotential, minBone, minSpirit, baby.IsChecked == true, species);
-            if (!persist) return settings;
-            var previous = mounts ? profile.MountCapture : profile.PetCapture;
-            if (mounts) profile.MountCapture = settings; else profile.PetCapture = settings;
-            if (TrySave())
-            {
-                status.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
-                (mounts ? mountBagFilters : petBagFilters).ApplyProfile = profile.ProfileId;
-                status.Text = "已保存，打开对应背包即可核对。";
-                return settings;
-            }
-            else if (mounts) profile.MountCapture = previous;
-            else profile.PetCapture = previous;
-            return null;
-        }
-        var save = Button("保存本地捕捉条件", () => ReadRule(true), true);
-        save.HorizontalAlignment = HorizontalAlignment.Left;
-        var actions = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        status.VerticalAlignment = VerticalAlignment.Center;
-        actions.Children.Add(save);
-        actions.Children.Add(status);
-        panel.Children.Add(actions);
-        panel.Children.Add(BuildCaptureActions(mounts,()=>ReadRule(true),()=>ReadRule(false)));
-        return panel;
-
-        static TextBox NumberInput(string label, int? value)
-        {
-            var input = new TextBox { Text = value?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", MaxLength = 10 };
-            input.SetResourceReference(Control.FontFamilyProperty, "MonoFont");
-            System.Windows.Automation.AutomationProperties.SetName(input, label);
-            return input;
-        }
-
-        static bool TryRead(TextBox input, out int? value)
-        {
-            string text = input.Text.Trim();
-            value = null;
-            if (text.Length == 0) return true;
-            if (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int parsed)) return false;
-            value = parsed;
-            return true;
-        }
-    }
-
-    private Border SourceActions(string area, string group)
-    {
-        var panel = new StackPanel();
-        foreach (var button in catalog.Buttons.Where(b => FeatureOrganization.Locate(b) is var p && p.Area == area && p.Group == group).OrderBy(b => b.OriginalControlId))
-        {
-            var link = Button(button.Name,()=>OpenFeature(button));
-            link.Margin = new Thickness(0, 6, 0, 0);
-            link.HorizontalAlignment=HorizontalAlignment.Left;
-            panel.Children.Add(link);
-        }
-        var source = Button("查看全部功能资料", () => Go("catalog")); source.Margin = new Thickness(0, 20, 0, 0); source.HorizontalAlignment = HorizontalAlignment.Left; panel.Children.Add(source);
-        var reference = Card(new Expander { Header = "原版功能资料", Content = panel }, new Thickness(14, 6, 14, 6));
-        reference.Margin = new Thickness(0, 12, 0, 0);
-        return reference;
+        body.Children.Add(BuildCompanionBagPane(companionGroup == "坐骑背包"));
+        Add(root, body, 0, 1);
     }
 }

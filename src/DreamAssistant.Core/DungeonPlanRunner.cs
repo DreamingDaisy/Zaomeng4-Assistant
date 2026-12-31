@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace DreamAssistant.Core;
@@ -308,8 +309,12 @@ public static class ExecutionCapacity
 {
     public const int Limit=10000;
     public const string LimitReason="已达到单次运行 10000 步或轮上限，剩余内容未执行。";
-    public static string? Check(IReadOnlyList<TaskInstance> tasks)
+    public static string? Check(IReadOnlyList<TaskInstance> tasks,Action<TaskInstance,string>? report=null)
     {
+        const string order="手动停止的任务请放在方案末尾，确保前面的任务可以依次完成。";
+        const string capacity="单次方案最多执行 10000 步或轮，请减少次数或拆分方案。";
+        string? first=null;
+        bool exceeded=false;
         long known=0;
         for(int i=0;i<tasks.Count;i++)
         {
@@ -317,15 +322,27 @@ public static class ExecutionCapacity
             if(task.Kind=="dungeon")
             {
                 if(task.Settings.RepeatMode=="manual" && i!=tasks.Count-1)
-                    return "手动停止的任务请放在方案末尾，确保前面的任务可以依次完成。";
+                {
+                    if(report==null)return order;
+                    first??=order;
+                    report(task,order);
+                }
                 known+=task.Settings.RepeatMode=="fixed" ? task.Settings.RepeatCount : 1;
             }
+            else if (DailyExecutionCatalog.IsAdventure(task) && task.Daily.AdventureMode is "roll" or "claim-roll")
+                known+=Math.Min(task.Daily.Count,task.Daily.ItemLimit)+(task.Daily.AdventureMode=="claim-roll"?1:0);
             else if(DailyExecutionCatalog.BattleRounds(task) is int rounds)
                 known+=(long)rounds*(task.DefinitionId=="RCP-019" && task.Daily.DisassembleFeathers ? 2 : 1);
             else known+=DailyExecutionCatalog.Find(task)?.Steps.Count??1;
-            if(known>Limit) return "单次方案最多执行 10000 步或轮，请减少次数或拆分方案。";
+            if(known>Limit && !exceeded)
+            {
+                if(report==null)return capacity;
+                first??=capacity;
+                report(task,capacity);
+                exceeded=true;
+            }
         }
-        return null;
+        return first;
     }
 }
 
@@ -471,6 +488,38 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
     public bool StopRequested => Volatile.Read(ref stop) != 0;
     public void RequestStop() { Interlocked.Exchange(ref stop,1); stopWait.Cancel(); }
     public event Action<DungeonExecutionRecord>? Changed;
+    // The configured delay is a minimum interval for this phase. Timer wakeups
+    // may be early, so measure elapsed time independently of the timer queue.
+    private async Task WaitForSettlementAsync(int milliseconds, CancellationToken token)
+    {
+        if (delay != null)
+        {
+            // Tests can supply a virtual delay instead of wall-clock time.
+            await delay(milliseconds, token);
+            return;
+        }
+        var required = TimeSpan.FromMilliseconds(milliseconds);
+        var started = Stopwatch.GetTimestamp();
+        var remaining = required;
+        do
+        {
+            await Task.Delay((int)Math.Ceiling(remaining.TotalMilliseconds), token);
+            token.ThrowIfCancellationRequested();
+            remaining = required - Stopwatch.GetElapsedTime(started);
+        } while (remaining > TimeSpan.Zero);
+    }
+
+    // A zero-stock roll and an unavailable free claim share a skip code. Only a
+    // roll is subject to the user's shortage policy. The first claim is step 0,
+    // including when stock is prepared in a separate invocation after claiming.
+    private static bool IsAdventureRoll(TaskInstance task,int position) =>
+        DailyExecutionCatalog.IsAdventure(task) && (task.Daily.AdventureMode switch
+        {
+            "roll" or "stock" => true,
+            "claim-roll" or "claim-stock" => position>0,
+            _ => false
+        });
+
     public async Task<DungeonExecutionRecord> RunAsync(RoutinePlan source)
     {
         if (Interlocked.Exchange(ref started,1) != 0) throw new InvalidOperationException("方案已启动。");
@@ -508,6 +557,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                 // Both entries claim the same liveness ledger. A refresh of the
                 // save cannot prove that a timed-out claim was never applied.
                 _ when DailyExecutionCatalog.IsLiveness(operation) => "liveness",
+                "grid-dice" or "dice-9981" or "dice-2026" => "dice-4399",
                 "quest-wanted" => "wanted",
                 "quest-shenyu" => "wanted-shenyu",
                 _ => operation
@@ -560,10 +610,13 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                     }
                     if(Expired())continue;
                     var invocation=Guid.NewGuid();
+                    bool claimStock=tasks[index].Daily.AdventureMode=="claim-stock" && DailyExecutionCatalog.IsAdventure(tasks[index]);
+                    int offset=0;
                     state=state with { TaskIndex=index,Round=0,Stage="正在读取日常条件 · "+flow.Name };Publish();
                     using(var preparationTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(120)))
                         flow=await dailyBackend!.PrepareAsync(tasks[index],invocation,preparationTimeout.Token);
                     if(flow.Steps.Count is <1 or >10000)throw new InvalidDataException("日常步骤数量无效。");
+                    if(claimStock && flow.Steps.Count!=1)throw new InvalidDataException("冒险领取步骤数量无效。");
                     UpdateTask(index,t=>t with { Name=flow.Name,Planned=flow.Steps.Count });Publish();
                     for(int step=0;step<flow.Steps.Count;step++)
                     {
@@ -574,7 +627,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         bool reserveFee=tasks[index].Settings.AllowPointCurrency;
                         var pending=new DailyStepRecord(id,spec.Name,"pending",null,null,PointsSpent:reserveFee?null:0,PointStatus:reserveFee?"pending":"free");
                         UpdateTask(index,t=>t with { Attempts=t.Attempts+1,UnknownPointCharges=t.UnknownPointCharges+(reserveFee?1:0),Status="running",DailySteps=(t.DailySteps??[]).Append(pending).ToArray() });
-                        state=state with { Round=step+1,Stage=$"{flow.Name} · {step+1}/{flow.Steps.Count} · {spec.Name}" };
+                        state=state with { Round=offset+step+1,Stage=$"{flow.Name} · {offset+step+1}/{offset+flow.Steps.Count} · {spec.Name}" };
                         Publish(); // Persist this pending mutation before the backend call.
                         if(StopRequested)
                         {
@@ -640,7 +693,8 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         { UpdateTask(index,t=>t with { Status="uncertain" });state=state with { Status="uncertain",Reason="点券支出未确认，已停止后续任务。" };goto End; }
                         // These actions would repeat the same purchase, rival selection,
                         // or vote. Independent stages and individual claims keep their own steps.
-                        bool repeatedTarget = operation is "spend-souls" or "arena" or "pet-arena" or "likes";
+                        bool repeatedTarget = operation is "spend-souls" or "arena" or "pet-arena" or "likes" ||
+                            (operation=="dice-4399" && (reply.StopSameOperation || reply.Code is >0));
                         if (reply.Status=="rejected" && (repeatedTarget || operation is "wanted" or "wanted-shenyu" or "weekend-buff"))
                         {
                             bool skipped = DailyHistory.IsSkip(reply.Outcome);
@@ -698,6 +752,15 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                                 Publish();break;
                             }
                         }
+                        bool outOfDice=reply is { Status:"rejected",Code:0,Outcome:"NoAvailableAttempts" } &&
+                            IsAdventureRoll(tasks[index],offset+step);
+                        if (outOfDice && tasks[index].Settings.OnInsufficient=="stop")
+                        {
+                            const string reason="骰子不足，已按设置停止方案。";
+                            UpdateTask(index,t=>t with {Status="insufficient",EndReason=reason});
+                            state=state with {Status="partial",Reason=reason};
+                            goto End;
+                        }
                         // Each star has its own free attempt. Exhausting one does not exhaust the others.
                         bool independentTargets=(operation=="quest-daily" && reply.Code==0) || DailyExecutionCatalog.IsAllGuardian(tasks[index]) ||
                             tasks[index].DefinitionId=="RCP-001" ||
@@ -714,8 +777,33 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                         }
                         Publish();
                         int wait=Math.Max(spec.DelayAfterMs,DailyExecutionCatalog.IsPrepared(tasks[index])?tasks[index].Settings.BetweenRoundsMs:0);
-                        if(wait>0 && !StopRequested && state.Attempts<ExecutionCapacity.Limit && (step+1<flow.Steps.Count || index+1<tasks.Count))
+                        // The official bulk-claim timer follows a submission, never a local skip.
+                        if (reply.Status=="confirmed" && DailyExecutionCatalog.IsLiveness(flow.Key))
+                            wait=Math.Max(wait,1000);
+                        if (reply.Status=="confirmed" && tasks[index].Daily.AdventureMode!=null)
+                            wait=Math.Max(wait,500);
+                        bool readStock=claimStock && offset==0 &&
+                            (reply.Status=="confirmed" || (reply.Status=="rejected" && reply.Code==0 && reply.Outcome=="AlreadyCompleted"));
+                        if(wait>0 && !StopRequested && state.Attempts<ExecutionCapacity.Limit && (readStock || step+1<flow.Steps.Count || index+1<tasks.Count))
                         {try{await Wait(wait,stopWait.Token);}catch(OperationCanceledException)when(StopRequested){break;}}
+                        if(readStock && !StopRequested)
+                        {
+                            // Never estimate a grant or consume before the claim is journaled.
+                            // Re-read stock on the same save under a fresh, roll-only invocation.
+                            if(state.Attempts>=ExecutionCapacity.Limit){StopAtLimit();break;}
+                            if(Expired())break;
+                            var rolls=tasks[index].Copy();
+                            rolls.Daily.AdventureMode="stock";
+                            invocation=Guid.NewGuid();
+                            state=state with {Stage="正在核对领取后的骰子库存"};Publish();
+                            using var readTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                            flow=await dailyBackend.PrepareAsync(rolls,invocation,readTimeout.Token);
+                            if(flow.Steps.Count is <1 or >9999 || flow.Steps.Count>rolls.Daily.ItemLimit)
+                                throw new InvalidDataException("投掷次数超出授权。");
+                            offset=1;
+                            step=-1;
+                            UpdateTask(index,t=>t with { Planned=offset+flow.Steps.Count });Publish();
+                        }
                     }
                     if(state.Tasks[index].Status is "uncertain" or "partial" or "not-eligible")continue;
                     UpdateTask(index,t=>t with { Status=StopRequested?"stopped":t.DailySteps!.All(s=>s.Status=="confirmed" || DailyHistory.IsSkip(s.Outcome))?"completed":t.Confirmed>0?"partial":"not-eligible" });
@@ -859,7 +947,7 @@ public sealed class DungeonPlanRunner(IDungeonRoundBackend backend,
                             state=state with { Status=current.Status,Reason=current.Reason };current=null;goto End;
                         }
                         state=state with { Stage=(pointIssue?"点券需核对 · 等待当前轮结算 · ":"等待结算 · ")+phaseMap.Name };Publish();
-                        await Wait(Math.Max(task.Settings.SettlementDelayMs,phaseMap.MinimumDelayMs),timeout.Token);
+                        await WaitForSettlementAsync(Math.Max(task.Settings.SettlementDelayMs,phaseMap.MinimumDelayMs),timeout.Token);
                         state=state with { Stage="正在结算 · "+phaseMap.Name };Publish();
                         var result=await backend.SettleAsync(phaseMap,current.RunId,timeout.Token);
                         if (result.RunId != current.RunId) throw new InvalidDataException("结算标识不匹配。");

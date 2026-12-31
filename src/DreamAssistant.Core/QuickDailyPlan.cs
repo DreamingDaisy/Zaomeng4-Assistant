@@ -6,6 +6,7 @@ public static class QuickDailyPlan
     {
         var plan=DailyExecutionCatalog.CreateCurrentTemplate(catalog);
         plan.Name="一键日常";
+        DailyExecutionCatalog.NewAdventure(plan.Tasks.Single(t=>t.DefinitionId=="RCP-008"));
         plan.Tasks.RemoveAll(DailyExecutionCatalog.IsLocalSurvival);
         return plan;
     }
@@ -75,7 +76,8 @@ public static class QuickDailyPlan
         var notes=new List<string>();
         if(task.Settings.AllowPointCurrency)notes.Add($"点券上限 {task.Settings.PointBudget:N0}");
         if(task.Settings.AllowActivityItems)notes.Add("允许消耗活动道具（数量以实际关卡为准）");
-        if(task.Daily.AllowItems)notes.Add($"道具上限 {task.Daily.ItemLimit:N0}");
+        if(task.Daily.AllowItems)
+            notes.Add(task.Daily.AdventureMode!=null ? "已允许消耗骰子" : $"道具上限 {task.Daily.ItemLimit:N0}");
         if(task.Daily.AllowContribution)notes.Add($"贡献上限 {task.Daily.ContributionBudget:N0}");
         if(task.Daily.DisassembleFeathers)notes.Add("通关后分解雪鸟、蓝凫、紫燕之羽");
         if(task.Daily.ReceiveAlchemyMaterials is bool receive)

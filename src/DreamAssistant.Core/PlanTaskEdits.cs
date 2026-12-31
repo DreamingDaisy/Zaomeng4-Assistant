@@ -5,6 +5,29 @@ public sealed record TaskRemoval(Guid PlanId, IReadOnlyList<RemovedPlanTask> Ite
 
 public static class PlanTaskEdits
 {
+    public static bool DeleteCurrent(LocalProfile profile, Guid expected, Func<bool> save)
+    {
+        int index = profile.Plans.FindIndex(p => p.PlanId == expected);
+        if (index < 0 || profile.ActivePlanId != expected) return false;
+        // Keep the bound collection untouched until the new selection can be persisted.
+        var previous = profile.Plans;
+        var remaining = previous.ToList();
+        remaining.RemoveAt(index);
+        if (remaining.Count == 0) remaining.Add(new RoutinePlan { Name = "空白方案" });
+        profile.Plans = remaining;
+        profile.ActivePlanId = remaining[Math.Min(index, remaining.Count - 1)].PlanId;
+        bool saved = false;
+        try { saved = save(); return saved; }
+        finally
+        {
+            if (!saved)
+            {
+                profile.Plans = previous;
+                profile.ActivePlanId = expected;
+            }
+        }
+    }
+
     public static TaskRemoval Remove(RoutinePlan plan, IReadOnlySet<Guid> ids)
     {
         if (ids.Any(id => !plan.Tasks.Any(t => t.InstanceId == id)))

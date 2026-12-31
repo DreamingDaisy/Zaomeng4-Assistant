@@ -18,6 +18,7 @@ public sealed record GameResourceReadback(GameSaveKey Save, DateTimeOffset Obser
     // null = no history supplied. An empty set is a verified new save.
     public IReadOnlySet<int>? PassedMapIds { get; init; }
     public int? FreeItemSlots { get; init; }
+    public int? DiceStock { get; init; }
     public bool? ReceiveAlchemyMaterials { get; init; }
     public IReadOnlyDictionary<string, FeatureQuotaObservation>? FeatureQuotas { get; init; }
 }

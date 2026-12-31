@@ -103,7 +103,8 @@ public partial class MainWindow
         if (snapshot.Revision < shownAccountRevision) return;
         shownAccountRevision = snapshot.Revision;
         RefreshAccountIndicators(); WriteConnectionDiagnostic();
-        if (page == "account") RenderPage();
+        if (page == "account" || page=="history" && (historyContext!=snapshot.ResourceContext ||
+            historySaves==null || !historySaves.SequenceEqual(snapshot.Saves))) RenderPage();
         if (IsInventoryReadbackPage && inventoryPageContext != snapshot.ResourceContext)
             RenderPage();
     });

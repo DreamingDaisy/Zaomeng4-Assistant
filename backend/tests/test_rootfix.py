@@ -330,10 +330,45 @@ class SessionRegression(unittest.TestCase):
             with self.assertRaisesRegex(backend.BackendError, "SaveUnavailable"):
                 self.s.command(ordinary())
 
+    def test_daily_pet_preview_uses_saved_layout_without_exposing_other_settings(self):
+        def response(route,body):
+            if route==backend.ROUTE_SCENE:
+                current=record()
+                current['petList']={'pets':[dict(entityId=f'entity{i};宠物{i}',level=30+i) for i in (1,2,3)]}
+                current['clientStore']={'petTrain':['training'], 'other':'private'}
+                self.s.connection.record_observation.accept({'rid':IDENTITY,
+                    'clientStore':{'petArena':['entity3','entity1','entity2'],'other':'private'}})
+                return dict(code=200,curRecord=current,user={})
+            return self.request(route,body)
+        self.s.connection.request=response
+        data=self.s.command({'command':'daily-pets'})
+        self.assertEqual((data['teamSource'],data['team']),('game',['entity3','entity1','entity2']))
+        self.assertEqual([row['name'] for row in data['pets']],['宠物1','宠物2','宠物3'])
+        self.assertNotIn('clientStore',data['session'])
+        self.assertNotIn('training',repr(data))
+
+    def test_L07_unavailable_dice_read_never_submits_or_locks(self):
+        def response(route,body):
+            self.calls.append(route)
+            return None
+        self.game=response
+        result=self.s.command(daily())
+        self.assertEqual(self.calls,['scene.holidayHandler.getGridActiveInfoNew'])
+        self.assertEqual(result["session"]["recoveryState"], "idle")
+        self.assertEqual(result["daily"]["outcome"], "StateUnverified")
+
     def test_L07_sync_preserves_unknown_daily_receipt(self):
-        self.game = lambda *_: None
+        # Lose the receipt of the mutating claim, after the read-only preflight.
+        def response(route,body):
+            self.calls.append(route)
+            if route.endswith('getGridActiveInfoNew'):
+                return dict(code=200,gridInfo=dict(time=180,gridIds={}))
+            return None
+        self.game=response
         req = daily()
         result = self.s.command(req)
+        self.assertEqual(self.calls,['scene.holidayHandler.getGridActiveInfoNew',
+                                     'scene.holidayHandler.getGridActiveItemNew'])
         self.assertEqual(result["session"]["recoveryState"], "daily-uncertain")
         self.assertEqual(self.s.read_resources(True)["recoveryState"], "idle")
         self.game = lambda *_: self.fail("replayed")

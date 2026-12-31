@@ -7,7 +7,7 @@
     <Deterministic>true</Deterministic>
     <!-- Keep Release symbol references independent of the builder's workspace. -->
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildThisFileDirectory)=/_/</PathMap>
-    <Version>0.77.3</Version>
+    <Version>0.77.4</Version>
   </PropertyGroup>
   <Import Project="../UpdateSource.local.props" Condition="Exists('../UpdateSource.local.props')" />
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'DreamAssistant.Core'">

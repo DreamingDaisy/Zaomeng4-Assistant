@@ -8,6 +8,21 @@ def request(flow='grid-dice',step=0,execution=None):
     return dict(id=1,command='daily-step',workflow=flow,step=step,executionId=execution or str(uuid.uuid4()),runId=str(uuid.uuid4()))
 
 class DailyTests(unittest.TestCase):
+    def test_claim_only_free_dice_read_before_writing_and_no_automatic_roll(self):
+        for grid,expected,attempts in (
+                (dict(time=0,gridIds=[]),'confirmed',2),
+                (dict(time=0,gridIds={'11':0}),'confirmed',2),
+                (dict(time=179,gridIds={'11':1}),'NoAvailableAttempts',1),
+                (dict(time=1000,gridIds={str(i):1 for i in range(11,17)}),'AlreadyCompleted',1),
+                (dict(time=9999,gridIds={'99':1}),'StateUnverified',1)):
+            calls=[]
+            def send(route,body):
+                calls.append((route.split('.')[-1],body))
+                return dict(code=200,gridInfo=grid) if len(calls)==1 else dict(code=200,itemId=143200006,itemNum=1)
+            r=DailyTasks().execute(request(),send,object())
+            self.assertEqual(r.get('outcome',r['status']),expected)
+            self.assertEqual(calls,[('getGridActiveInfoNew',dict(gridKey=4399)),('getGridActiveItemNew',dict(isAll=0))][:attempts])
+
     def test_all_seven_bindings_and_exact_original_payloads(self):
         self.assertEqual(sum(len(f['bindings']) for f in FLOWS.values()),7)
         expected={'time-gift':('scene.playerThirdHandler.timeGift',{'isGem':0}),
@@ -29,7 +44,11 @@ class DailyTests(unittest.TestCase):
             for i in range(len(FLOWS[key]['steps'])):worker.execute(request(key,i,execution),lambda r,p:(calls.append((r,p)) or {'code':200}))
             self.assertEqual([p['id'] for r,p in calls if r.endswith('getLivenessPoint')],ids)
             self.assertEqual([p['id'] for r,p in calls if r.endswith('getReward')],[30,60,90,120,150,450,1050])
-            self.assertTrue(all(p['type']==(1 if r.endswith('getReward') and p['id']>300 else 0) for r,p in calls))
+            for route, body in calls:
+                if route.endswith('getReward'):
+                    self.assertEqual(body,dict(id=body['id'],type=int(body['id']>300)))
+                else:
+                    self.assertEqual(body,dict(id=body['id']))
 
     def test_duplicate_rpc_and_cached_reply_are_not_mutable(self):
         worker=DailyTasks();r=request();calls=[]

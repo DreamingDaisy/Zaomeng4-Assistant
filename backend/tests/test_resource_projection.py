@@ -9,6 +9,16 @@ import official_game_backend as b
 from test_official_game_backend import FakeConnection, fixture_entry_version
 
 class ResourceTests(unittest.TestCase):
+    def test_dice_stock_distinguishes_unknown_empty_and_shared_stacks(self):
+        def project(bag):
+            return p.project_resources({'curRecord':{'itemsBag':bag}}, 3, 1234).get('diceStock')
+        self.assertIsNone(project(None))
+        self.assertIsNone(project({'items':[{'id':143200006, 'count':True}]}))
+        self.assertIsNone(project({'items':[{'id':143200006, 'count':2}, {}]}))
+        self.assertEqual(project({'itemCount':75}), 0)
+        self.assertEqual(project({'items':{'a':{'id':143200006, 'count':2},
+            'b':{'id':'143200006', 'count':'3'},'c':{'id':1,'count':9}}}), 5)
+
     def test_zero_large_balances_and_separate_stamina(self):
         scene={'curRecord':{'spirit':3200000000,'collectPower':125,'sweepEnergy':10},'user':{'gem':0,'vipLevel':0}}
         result=p.project_resources(scene,3,1234)

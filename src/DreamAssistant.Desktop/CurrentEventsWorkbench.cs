@@ -44,12 +44,18 @@ public partial class MainWindow
 
         var drafts = new List<Func<TaskInstance>>();
         var closed = new List<Border>();
+        string skippedSummary="";
+        bool batchValid=false;
+        Action? refreshBatch=null;
         var batch = Button("批量加入免费活动", () =>
         {
             if (RefreshRotation())
             { ShowToast("活动档期已更新，请核对后重新加入", "success"); return; }
-            if (!EditsValid() || loadingEvents || drafts.Count == 0) return;
-            if (Plan.Tasks.Count + drafts.Count > 500) { Notice("方案最多可保存 500 项，请先腾出空间。"); return; }
+            if (!EditsValid() || loadingEvents) return;
+            refreshBatch?.Invoke();
+            if (!batchValid) return;
+            string skipped=skippedSummary;
+            if (!CanAppendTasks(drafts.Count)) return;
             var tasks = drafts.Select(create => create()).ToList();
             var now = RoutineNow;
             if (tasks.Any(t => !VisibleRoutineCatalog.IsInSeason(t, now)))
@@ -57,19 +63,10 @@ public partial class MainWindow
             validator.RequireValid(new RoutinePlan { Tasks = tasks });
             Plan.Tasks.AddRange(tasks);
             MarkDirty();
-            int skipped = closed.Count(b=>b.Tag is CurrentEventSpec {IncludeInBatch:true});
-            if (skipped > 0)
-            {
-                var reason = skipped == 1 && closed.First(b=>b.Tag is CurrentEventSpec {IncludeInBatch:true}).Tag is CurrentEventSpec spec
-                    ? $"「{spec.Name}」（已关闭）" : $"{skipped} 项已关闭活动";
-                ShowToast($"已加入 {tasks.Count} 项当期活动，已自动跳过{reason}", "success");
-                FooterStatus.Text = $"已将 {tasks.Count} 项可参与的当期活动加入当前方案（已自动跳过 {skipped} 项已关闭活动）";
-            }
-            else
-            {
-                ShowToast("已加入当前方案", "success");
-                FooterStatus.Text = $"已将 {tasks.Count} 项当期活动加入当前方案 · Ctrl+S 保存";
-            }
+            refreshBatch?.Invoke();
+            var suffix=skipped.Length==0 ? "" : $"（已自动跳过 {skipped}）";
+            ShowToast($"已加入 {tasks.Count} 项当期活动"+suffix, "success");
+            FooterStatus.Text = $"已将 {tasks.Count} 项当期活动加入当前方案"+suffix+" · Ctrl+S 保存";
         });
         batch.Style = Resource<Style>("AccentTintButton");
         batch.VerticalAlignment = VerticalAlignment.Center;
@@ -86,14 +83,14 @@ public partial class MainWindow
 
         var guides=new StackPanel();
         var taskPanel=new StackPanel();
-        var guideline=HelpText("批量加入仅含免费活动。迷宫寻宝可能消耗灵魂，请单独核对后再添加。");
+        var guideline=HelpText("批量仅加入免费活动，跳过已关闭、已完成和方案已有的活动（含未勾选项）。迷宫寻宝需单独添加。");
         guideline.Margin=new(0,0,0,10);
         taskPanel.Children.Add(guideline);
         var guideHost=new StackPanel();
         guideHost.Children.Add(guides);
         string? renderedStamp=null;
         EventInventory? displayedInventory=null;
-        var cards = new List<(Border Card, Func<TaskInstance> Create, Func<(bool Valid, bool Closed)> Check)>();
+        var cards = new List<(Border Card, Func<TaskInstance> Create, Func<(bool Valid, bool Closed, bool Completed)> Check)>();
         var grid = FormGrid(Array.Empty<FrameworkElement>(), columns: 2);
         void Refresh()
         {
@@ -156,7 +153,7 @@ public partial class MainWindow
             drafts.Clear();
             closed.Clear();
             bool valid = true;
-            int shown=0;
+            int shown=0, completed=0, existing=0, pending=0;
             foreach (var (card, create, check) in cards)
             {
                 var result = check();
@@ -167,15 +164,28 @@ public partial class MainWindow
                     continue;
                 }
                 PlaceField(card, shown++, 2);
-                if(card.Tag is CurrentEventSpec {IncludeInBatch:false})continue;
+                if(card.Tag is not CurrentEventSpec {IncludeInBatch:true} spec)continue;
+                if(result.Completed) { completed++; continue; }
+                if(spec.Id=="weekend" && ReferenceEquals(VisibleEventStatus?.GetValueOrDefault(CurrentEventLiveStatus.WeekendId), WeekendPending))
+                { pending++; continue; }
+                if(Plan.Tasks.Any(t=>t.Kind==spec.Kind && (spec.ControlId is uint id ?
+                    t.Dungeon?.StageId==id : t.DefinitionId==spec.DefinitionId))) { existing++; continue; }
                 drafts.Add(create);
                 valid &= result.Valid;
             }
             for (int i = 0; i < closed.Count; i++) PlaceField(closed[i], shown + i, 2);
-            batch.IsEnabled = !loadingEvents && valid && drafts.Count > 0;
+            batch.IsEnabled = batchValid = !loadingEvents && valid && drafts.Count > 0;
             int skipped=closed.Count(b=>b.Tag is CurrentEventSpec {IncludeInBatch:true});
-            batch.ToolTip = skipped > 0 ? $"自动跳过 {skipped} 项已关闭活动" : null;
-            if (drafts.Count == 0) hint.Text = "当前没有可批量加入的免费活动。";
+            var reasons=new List<string>();
+            if(skipped>0) reasons.Add($"{skipped} 项已关闭活动");
+            if(completed>0) reasons.Add($"{completed} 项已完成或已领取");
+            if(pending>0) reasons.Add($"{pending} 项加成待核实");
+            if(existing>0) reasons.Add($"{existing} 项方案已有");
+            skippedSummary=string.Join("、",reasons);
+            batch.ToolTip = reasons.Count>0 ? $"自动跳过 {skippedSummary}" : null;
+            ToolTipService.SetShowOnDisabled(batch,true);
+            if(!loadingEvents && reasons.Count>0)
+                hint.Text += $" · 可批量加入 {drafts.Count} 项，跳过 {skippedSummary}";
             if(showEventGuide)
                 hint.Text = loadingEvents ? "正在同步活动进度…" :
                     eventInventory!=null && eventsSyncedAt!=default ? $"存档进度读取于 {eventsSyncedAt:HH:mm:ss} · 仅供核对，不自动消费" :
@@ -191,12 +201,12 @@ public partial class MainWindow
             Refresh();
             scroll.ScrollToTop();
         };
-        refreshPageActions = Refresh;
+        refreshBatch = refreshPageActions = Refresh;
         Refresh();
         Add(root,scroll,0,1);
     }
 
-    private Border BuildEventCard(CurrentEventSpec spec, Action refresh, out Func<TaskInstance> create, out Func<(bool Valid, bool Closed)> check)
+    private Border BuildEventCard(CurrentEventSpec spec, Action refresh, out Func<TaskInstance> create, out Func<(bool Valid, bool Closed, bool Completed)> check)
     {
         var body = new DockPanel();
         var content = new StackPanel();
@@ -339,7 +349,14 @@ public partial class MainWindow
                 ? "本轮已经出奖，请在游戏内查看。" : WeekendClaimBlocker(plan.Tasks[0]) ?? status?.Blocker ?? CurrentPlanBlocker(plan);
             start.IsEnabled = valid && captureDirectory == null && blocker == null;
             start.ToolTip = AccountState.ResourceContext == null ? EventLoginHint : status?.Blocker ?? (valid ? blocker : warning.Text);
-            return (valid, status?.Tone == "closed");
+            bool completed=status?.Tone=="completed";
+            // A full bag or level lock can take precedence over the quota badge.
+            if (status?.Tone=="locked" && DungeonExecutionCatalog.Find(plan.Tasks[0]) is { } map)
+            {
+                Badges.Resolve(map,out var quota);
+                completed=quota?.Tone=="completed";
+            }
+            return (valid, status?.Tone=="closed", completed);
         };
         var card = Card(body, new(18, 12, 18, 12), interactive: true);
         card.Margin = new(0, 0, 0, 10);
