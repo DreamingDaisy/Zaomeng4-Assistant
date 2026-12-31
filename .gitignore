@@ -1,12 +1,17 @@
+# .NET 编译输出和中间文件
 **/bin/
 **/obj/
+
+# 用户档案、个人配置和本地测试数据
 **/UserData/
 check-data/
 
+# Python 字节码缓存和本地运行环境
 **/__pycache__/
 *.pyc
 backend/runtime/
 
+# 本地依赖源和开发工具的个人设置
 local-feed/
 .vs/
 *.user
